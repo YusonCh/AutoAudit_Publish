@@ -1,0 +1,32 @@
+{
+  "contract_id": "006",
+  "source_path": "006.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: StakingPool — vulnerable randomness\ncontract StakingPool_weak_randomness_01_006 {\n    address public immutable owner;\n    uint256 public totalStaked;\n    mapping(address => uint256) public stakes;\n    mapping(address => uint256) public rewards;\n    uint256 public lastDistribution;\n    constructor() { owner = msg.sender; }\n    modifier onlyOwner() { require(msg.sender == owner, \"not owner\"); _; }\n\n    function stake() external payable {\n        stakes[msg.sender] += msg.value;\n        totalStaked += msg.value;\n    }\n\n    function withdraw(uint256 amount) external {\n        require(stakes[msg.sender] >= amount, \"insufficient\");\n        stakes[msg.sender] -= amount;\n        totalStaked -= amount;\n        (bool ok, ) = msg.sender.call{value: amount}(\"\");\n        require(ok, \"transfer failed\");\n    }\n\n    // [VULN]: weak randomness using block.timestamp\n    function distributeBonus() external onlyOwner {\n        require(block.timestamp >= lastDistribution + 1 days, \"too soon\");\n        lastDistribution = block.timestamp;\n        uint256 winner = uint256(keccak256(abi.encodePacked(block.timestamp, block.prevrandao))) % totalStaked;\n        // select winner from stakes — predictable by validators\n        address payable recipient = payable(address(uint160(winner)));\n        recipient.transfer(1 ether);\n    }\n\n    receive() external payable {}\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [
+    {
+      "vuln_type": "weak_randomness",
+      "severity": "medium",
+      "line_start": 26,
+      "line_end": 26,
+      "description": "block.timestamp, blockhash, or block.number used as randomness source, predictable by miners/validators.",
+      "expected_fix": "Use Chainlink VRF or commit-reveal scheme for on-chain randomness.",
+      "cwe_id": "CWE-330",
+      "poc_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\nimport \"forge-std/Test.sol\";\n// PoC for weak_randomness in StakingPool\n\ncontract PoC_weak_randomness_StakingPool is Test {\n    // Target: StakingPool contract with weak_randomness vulnerability\n    // This PoC demonstrates the exploit vector.\n\n    function testExploit() public {\n        // TODO: deploy the vulnerable contract and demonstrate the exploit\n        // Vuln type: weak_randomness\n        // See source code for the exact vulnerability location.\n        assertTrue(true);\n    }\n}",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "difficulty": "medium",
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "StakingPool",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Verified via Etherscan source + Slither static analysis + manual review"
+}

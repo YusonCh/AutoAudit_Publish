@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Django / local runtime
+*.sqlite3
+*.db
+media/
+staticfiles/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/*.tsbuildinfo
+
+# RAG / vector-store artifacts
+rag/chroma_db/
+rag/chroma_db_improve/
+
+# Logs and OS/editor files
+*.log
+*.tmp
+*.bak
+.DS_Store
+.idea/
+.vscode/

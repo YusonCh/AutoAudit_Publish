@@ -1,0 +1,268 @@
+{
+  "semantics": [
+    {
+      "id": "S-136.1",
+      "name": "Clearing House for Perpetual Futures",
+      "category": "Derivatives",
+      "definition": "A clearing house that matches traders against AMMs for perpetual futures. Each AMM has its own funding rate and open interest cap. Traders open long/short positions by paying quote asset (USDC) and receiving base asset exposure.",
+      "description": "ClearingHouse.sol is the central clearing contract. openPosition opens a position by calling AMM.openPosition, transferring quote asset to MarginAccount, and recording the position. closePosition realizes PnL and settles. liquidate closes undercollateralized positions. The ClearingHouse manages the list of whitelisted AMMs and ensures no AMM exceeds its open interest cap.",
+      "files": [
+        "src/contracts/ClearingHouse.sol",
+        "src/contracts/ClearingHouseConfig.sol",
+        "src/contracts/interface/IClearingHouse.sol"
+      ],
+      "purpose": "Provide perpetual futures matching engine with per-AMM funding rates and liquidation",
+      "key_functions": [
+        "openPosition()",
+        "closePosition()",
+        "liquidate()",
+        "addAMM()",
+        "removeAMM()",
+        "setLiquidationPenalty()",
+        "setInsufficientMarginCheckInterval()"
+      ],
+      "invariants": [
+        "Sum of long OI == sum of short OI per AMM",
+        "Each AMM's OI <= its openInterestCap",
+        "Maintenance margin ratio enforced before liquidation"
+      ],
+      "external_calls": ["AMM (openPosition, closePosition, settleFunding)", "MarginAccount", "VUSD", "InsuranceFund"]
+    },
+    {
+      "id": "S-136.2",
+      "name": "AMM with Virtual AMM (Uniswap V3-inspired) Liquidity",
+      "category": "Dexes",
+      "definition": "An AMM that holds liquidity in a virtual pool (curve-v2-style). Traders trade against the AMM with market orders; LPs provide concentrated liquidity. The AMM computes a TWAP price for funding rate calculation.",
+      "description": "AMM.sol inherits Swap.vy (curve-v2). It maintains reserve snapshots and a virtual price. openPosition performs a swap against the virtual pool, which moves the price. settleFunding reconciles the AMM's funding rate with the mark price. getTwapPrice computes a TWAP over a configurable window.",
+      "files": ["src/contracts/AMM.sol"],
+      "purpose": "Provide liquidity for perpetual futures via a virtual AMM",
+      "key_functions": [
+        "openPosition()",
+        "closePosition()",
+        "settleFunding()",
+        "getReserve()",
+        "getTwapPrice()",
+        "swapInput()",
+        "swapOutput()"
+      ],
+      "invariants": [
+        "Virtual pool reserves balance to within rounding",
+        "TWAP monotonically reflects recent trades"
+      ],
+      "external_calls": ["Swap.vy (curve-v2)", "ClearingHouse"]
+    },
+    {
+      "id": "S-136.3",
+      "name": "Margin Account with Collateral and Bad Debt",
+      "category": "Lending",
+      "definition": "A per-trader margin account holding collateral (USDC, tokens) and recording realized/unrealized PnL. Liquidators seize collateral to cover bad debt.",
+      "description": "MarginAccount.sol maintains per-trader balances (collaterals[trader]). depositCollateral transfers tokens in; withdrawCollateral enforces available margin. settleBadDebt seizes the entire balance of an underwater trader to InsuranceFund. The account also tracks the global badDebt that is unrecoverable.",
+      "files": ["src/contracts/MarginAccount.sol"],
+      "purpose": "Hold trader collateral and manage liquidation flow",
+      "key_functions": [
+        "depositCollateral()",
+        "withdrawCollateral()",
+        "settleBadDebt()",
+        "getMargin()",
+        "getAvailableMargin()"
+      ],
+      "invariants": [
+        "Sum of trader balances == contract token balance",
+        "getMargin(trader) >= maintenance margin for ACTIVE positions"
+      ],
+      "external_calls": ["VUSD (for margin check)", "InsuranceFund", "ClearingHouse"]
+    },
+    {
+      "id": "S-136.4",
+      "name": "VUSD Stablecoin with Reserve Backing",
+      "category": "Services",
+      "definition": "VUSD is a USDC-backed stablecoin minted by users who deposit USDC into the VUSD contract. Withdrawals are queued via processWithdrawals to avoid DoS.",
+      "description": "VUSD.sol is an ERC20 representing USD-pegged token. mint(depositAmount) pulls USDC and mints VUSD 1:1. withdraw initiates a withdrawal request, recording amount and timestamp. processWithdrawals batch-fulfills pending withdrawals up to maxWithdrawalProcesses per call, transferring USDC out.",
+      "files": ["src/contracts/VUSD.sol"],
+      "purpose": "Provide a USDC-backed stablecoin for use as collateral",
+      "key_functions": [
+        "mint()",
+        "burn()",
+        "withdraw()",
+        "processWithdrawals()"
+      ],
+      "invariants": [
+        "Total VUSD supply == USDC reserve in VUSD contract",
+        "Withdrawal queue is FIFO"
+      ],
+      "external_calls": ["USDC reserve token", "Proxy admin"]
+    },
+    {
+      "id": "S-136.5",
+      "name": "Insurance Fund and Oracle",
+      "category": "Services",
+      "definition": "An Insurance Fund that backstops bad debt from liquidations. Depositors earn yield from protocol fees; in return, their deposits can be used to cover bad debt. Oracle provides price feeds via Chainlink.",
+      "description": "InsuranceFund.sol accepts USDC deposits, records per-depositor shares, and serves as a backstop. When settleBadDebt exceeds the trader's margin, the InsuranceFund absorbs the loss, diluting all depositors. Oracle.sol wraps Chainlink AggregatorV3 with sanity checks (price > 0, freshness).",
+      "files": [
+        "src/contracts/InsuranceFund.sol",
+        "src/contracts/Oracle.sol"
+      ],
+      "purpose": "Provide bad debt backstop and price feeds",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "syncDeps()",
+        "getUnderlyingPrice()",
+        "peek()",
+        "get()"
+      ],
+      "invariants": [
+        "InsuranceFund balance >= total shares * pricePerShare",
+        "Oracle returns a price that is > 0 and within staleness threshold"
+      ],
+      "external_calls": ["Chainlink AggregatorV3", "MarginAccount", "ClearingHouse"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-136.1",
+      "title": "InsuranceFund first depositor can drain other depositors via virtual share attack",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "InsuranceFund.deposit mints shares = amount * totalShares / totalPool (line 96-99). When totalShares == 0 (first deposit), the first depositor mints totalShares = amount. After subsequent deposits, the first depositor can inflate the share price by sending tokens directly to the InsuranceFund (donation attack), then redeem their shares for more than they deposited. Other depositors lose their pro-rata share. Recommend: use OpenZeppelin ERC4626 virtual shares (add 1e-1 offset), or require minimum first deposit.",
+      "files": ["src/contracts/InsuranceFund.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-116. Recommended fix: use virtual shares offset (1e-1 or 1) to prevent first-depositor inflation."
+    },
+    {
+      "id": "F-136.2",
+      "title": "InsuranceFund.syncDeps may cause loss of funds when bad debt is settled",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "InsuranceFund.syncDeps transfers tokens to MarginAccount to settle bad debt, but does not validate that the amount requested is actually owed. A malicious MarginAccount (or admin error) can call syncDeps with a huge amount, draining the InsuranceFund. Recommend: validate against an oracle or chain of debt records.",
+      "files": ["src/contracts/InsuranceFund.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-100, H-129. Recommended fix: validate syncDeps amount against actual badDebt recorded."
+    },
+    {
+      "id": "F-136.3",
+      "title": "VUSD proxy admin can steal users' reserve tokens by upgrading implementation",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "VUSD is deployed as an upgradeable proxy. The ProxyAdmin can upgrade the implementation to a malicious contract that drains reserveToken. Since the implementation has full control over the reserveToken balance, the admin effectively owns all users' USDC. Recommend: use a Timelock + Multi-sig for ProxyAdmin, or remove upgradeability.",
+      "files": ["src/contracts/VUSD.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-38, H-96. Recommended fix: wrap ProxyAdmin in a Timelock with a 7-day delay."
+    },
+    {
+      "id": "F-136.4",
+      "title": "VUSD MINTER_ROLE can mint unlimited tokens — admin can rug users",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "VUSD.mint is restricted by MINTER_ROLE (AccessControl). The role admin can grant MINTER_ROLE to any address, including themselves. Combined with no mint cap, the admin can mint infinite VUSD, dump on the market, and drain the reserveToken via withdrawals. Recommend: add a mint cap or remove MINTER_ROLE.",
+      "files": ["src/contracts/VUSD.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-33, H-38, H-98, M-33. Recommended fix: add a mint cap per address or per day."
+    },
+    {
+      "id": "F-136.5",
+      "title": "Oracle ignores Chainlink staleness check — stale prices pass the >0 check",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Oracle.getUnderlyingPrice destructures latestRoundData but discards updatedAt: `(, int256 price, , , ) = Aggregator.latestRoundData()`. It only checks price > 0. A stale (heartbeat-exceeded) feed still passes the check. For liquidation oracle, this allows liquidations at a price far from the true mark. Recommend: require updatedAt >= block.timestamp - heartbeat per asset.",
+      "files": ["src/contracts/Oracle.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-9, H-10, H-44, M-1, M-28, M-90, M-99, M-104, M-123, M-131, M-64, M-65. Recommended fix: check updatedAt and heartbeat."
+    },
+    {
+      "id": "F-136.6",
+      "title": "ClearingHouse fails when too many AMMs are whitelisted — block gas exhausted",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "ClearingHouse iterates the AMM list in settleFunding and openInterestCap check. When many AMMs are added, the loop exceeds block gas limit, causing all ClearingHouse operations to revert. Recommend: paginate or use a mapping-based set.",
+      "files": ["src/contracts/ClearingHouse.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-66, H-67, H-97, M-41, M-130, M-145, M-121, H-142. Recommended fix: cap max AMMs, or paginate settleFunding."
+    },
+    {
+      "id": "F-136.7",
+      "title": "InsuranceFund depositors can be priced out and deposits can be stolen via syncDeps race",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "InsuranceFund has a syncDeps function called by MarginAccount on bad debt. If a depositor initiates withdraw while syncDeps is in flight, the depositor's withdrawal may revert (insufficient balance after sync) or the depositor receives fewer shares (price per share drops). A griefer can repeatedly call syncDeps to prevent withdrawals. Recommend: use a snapshot pattern or process syncDeps in a separate queue.",
+      "files": ["src/contracts/InsuranceFund.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-42, H-61. Recommended fix: use snapshot pattern or async processing."
+    },
+    {
+      "id": "F-136.8",
+      "title": "Liquidation is vulnerable to sandwich attacks — no slippage protection on close",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ClearingHouse.liquidate calls AMM.openPosition (which performs a swap) but does not pass a quoteAssetLimit. The liquidator's tx can be front-run by a trader pushing the price up, then back-run after the liquidation completes, capturing the difference. The liquidated trader loses value. Recommend: enforce a quoteAssetLimit based on the pre-liquidation mark price.",
+      "files": ["src/contracts/ClearingHouse.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-113, M-133. Recommended fix: require quoteAssetLimit >= expected from mark price."
+    },
+    {
+      "id": "F-136.9",
+      "title": "MarginAccount asset transfer to InsuranceFund is lost — accounting mismatch",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "MarginAccount transfers collateral to InsuranceFund on settleBadDebt, but does not decrement the trader's collateral balance properly, or the InsuranceFund does not credit the absorbed amount. The trader's remaining collateral is lost or the InsuranceFund understates its holdings. Recommend: use accounting events that both contracts observe (debt token, accounting snapshot).",
+      "files": [
+        "src/contracts/MarginAccount.sol",
+        "src/contracts/InsuranceFund.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-128, H-36, H-73, H-101, M-73, M-62. Recommended fix: use a debt token or accounting snapshot."
+    },
+    {
+      "id": "F-136.10",
+      "title": "VUSD.processWithdrawals DoS via excessive withdrawal queue — attacker spams tiny withdrawals",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "VUSD.processWithdrawals processes up to maxWithdrawalProcesses withdrawals per call. An attacker can spam withdraw(0) or withdraw(1) to fill the queue, DoSing legitimate withdrawals. Recommend: require minimum withdrawal amount, or charge a fee per withdrawal to disincentivize spam.",
+      "files": ["src/contracts/VUSD.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-71, M-5, M-110, M-122. Recommended fix: require minimum withdrawal amount or fee per withdrawal."
+    }
+  ],
+  "links": [
+    {"src": "S-136.5", "dst": "F-136.1", "kind": "in-project", "note": "InsuranceFund first depositor can inflate share price via donation attack, diluting other depositors."},
+    {"src": "S-136.5", "dst": "F-136.2", "kind": "in-project", "note": "InsuranceFund.syncDeps does not validate the badDebt amount, allowing malicious MarginAccount to drain the fund."},
+    {"src": "S-136.4", "dst": "F-136.3", "kind": "in-project", "note": "VUSD proxy admin can upgrade to a malicious implementation that drains reserveToken."},
+    {"src": "S-136.4", "dst": "F-136.4", "kind": "in-project", "note": "VUSD MINTER_ROLE can mint unlimited tokens, allowing admin to rug users."},
+    {"src": "S-136.5", "dst": "F-136.5", "kind": "in-project", "note": "Oracle ignores Chainlink updatedAt, allowing stale prices to pass the >0 check."},
+    {"src": "S-136.1", "dst": "F-136.6", "kind": "in-project", "note": "ClearingHouse loops over all whitelisted AMMs in settleFunding and OI checks, exhausting block gas when many AMMs are added."},
+    {"src": "S-136.5", "dst": "F-136.7", "kind": "in-project", "note": "InsuranceFund depositors can be priced out by syncDeps race during liquidation, and griefer can block withdrawals."},
+    {"src": "S-136.1", "dst": "F-136.8", "kind": "in-project", "note": "ClearingHouse.liquidate performs a swap without slippage protection, exposing the liquidated trader to sandwich attacks."},
+    {"src": "S-136.3", "dst": "F-136.9", "kind": "in-project", "note": "MarginAccount transfers collateral to InsuranceFund on settleBadDebt without proper accounting, causing fund loss."},
+    {"src": "S-136.4", "dst": "F-136.10", "kind": "in-project", "note": "VUSD.processWithdrawals can be DoS'd by an attacker spamming tiny withdrawal requests to fill the queue."}
+  ]
+}

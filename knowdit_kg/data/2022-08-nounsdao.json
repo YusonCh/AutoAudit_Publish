@@ -1,0 +1,206 @@
+{
+  "semantics": [
+    {
+      "id": "S-154.1",
+      "name": "NounsDAO Governance (Compound-style with Nouns Voting Power)",
+      "category": "Services",
+      "definition": "A Compound-style DAO governance where each Noun NFT represents one vote. Proposals are submitted with targets, values, signatures, calldatas, and a description. Voters cast votes (for/against/abstain). Executed proposals run their actions via the timelock.",
+      "description": "NounsDAOLogicV2.sol is the governance logic. propose requires the proposer to have >= proposalThreshold votes (in Nouns). state() returns proposal state (Pending/Active/Canceled/Defeated/Succeeded/Queued/Executed/Expired). queue moves a succeeded proposal to the timelock. execute runs the timelocked proposal. castVote/castRefundableVote vote on the proposal. The voting power snapshot is taken at the proposal creation block.",
+      "files": [
+        "src/contracts/governance/NounsDAOLogicV2.sol",
+        "src/contracts/governance/NounsDAOLogicV1.sol (referenced)",
+        "src/contracts/governance/NounsDAOProxy.sol (referenced)",
+        "src/contracts/governance/NounsDAOExecutor.sol (referenced)",
+        "src/contracts/governance/NounsDAOStorage.sol (referenced)"
+      ],
+      "purpose": "Provide NFT-weighted DAO governance with timelock and refundable voting",
+      "key_functions": [
+        "propose()",
+        "castVote()",
+        "castRefundableVote()",
+        "queue()",
+        "execute()",
+        "cancel()",
+        "state()"
+      ],
+      "invariants": [
+        "ProposalSnapshot is set on propose and never changes",
+        "Voting power == nouns.getPriorVotes(voter, proposalSnapshot)",
+        "Queued proposal's eta >= current block.timestamp"
+      ],
+      "external_calls": ["Nouns NFT", "Timelock (Executor)", "Treasury"]
+    },
+    {
+      "id": "S-154.2",
+      "name": "NounsDAOExecutor (Timelock)",
+      "category": "Services",
+      "definition": "A timelock that holds the DAO's assets and executes proposals after a delay. Only the DAO can queue and execute transactions.",
+      "description": "NounsDAOExecutor.sol implements a standard Timelock. queueTransaction(target, value, signature, data, eta) queues a tx with a future eta. executeTransaction runs the tx once eta is reached. cancelTransaction cancels a queued tx. The admin of the timelock is the DAO itself.",
+      "files": ["src/contracts/governance/NounsDAOExecutor.sol (referenced)"],
+      "purpose": "Provide a timelock for DAO proposals",
+      "key_functions": [
+        "queueTransaction()",
+        "executeTransaction()",
+        "cancelTransaction()"
+      ],
+      "invariants": ["block.timestamp >= eta on execute"],
+      "external_calls": ["Target contracts (DAO-controlled)"]
+    },
+    {
+      "id": "S-154.3",
+      "name": "NounsDAOStorage (Storage Layout)",
+      "category": "Services",
+      "definition": "The storage struct for NounsDAO logic. Used by both V1 and V2 logic contracts via delegatecall from the proxy. New versions must maintain storage layout compatibility.",
+      "description": "NounsDAOStorage.sol declares the storage variables: name, admin, votingDelay, votingPeriod, proposalThresholdBPS, quorumVotesBPS, proposalCount, proposals, etc. Storage layout is shared across logic versions via delegatecall.",
+      "files": ["src/contracts/governance/NounsDAOStorage.sol (referenced)"],
+      "purpose": "Provide shared storage layout for NounsDAO logic versions",
+      "key_functions": [],
+      "invariants": ["Storage layout unchanged across upgrades"],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-154.1",
+      "title": "Storage Slot Collision Between NounsDAOLogicV1 and NounsDAOLogicV2 — corrupted state",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NounsDAOLogicV2 adds new state variables that collide with V1's storage layout (e.g., the new variable is placed at a slot that V1 used for a different variable). After upgrade, reads return wrong values, corrupting proposal state, voting power, and admin. Recommend: ensure storage layout compatibility via __gap and ERC7201 namespacing.",
+      "files": ["src/contracts/governance/NounsDAOLogicV1.sol (referenced)", "src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-1188",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-30, M-32, M-155. Recommended fix: ensure storage layout compatibility."
+    },
+    {
+      "id": "F-154.2",
+      "title": "Steal ether balance via unguarded receive — anyone can trigger selfdestruct",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NounsDAO contracts have a receive() function (or can be sent ETH) without proper accounting. An attacker can trigger the receive path with calldata that triggers selfdestruct or drains the balance. Recommend: remove receive() or restrict to a deposit function.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-105. Recommended fix: remove receive() or restrict."
+    },
+    {
+      "id": "F-154.3",
+      "title": "Voting power determined by proposal creation block — inherent voting manipulation",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NounsDAO uses proposalSnapshot = block.number - 1 at propose time. A malicious user can transfer Nouns to themselves in the same block as propose, gaining voting power. The snapshot is not properly enforced as a per-block invariant. Recommend: use the previous block's votes (block.number - 1) consistently and reject same-block transfers.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-262. Recommended fix: strict same-block voting prevention."
+    },
+    {
+      "id": "F-154.4",
+      "title": "NounsDAOLogic.sol would become bricked if NounsDAOExecutor.sol admin ever changes",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NounsDAO's propose calls timelock.queueTransaction. If the timelock admin ever changes (via admin.s() in the executor), the DAO cannot queue new proposals. The DAO is bricked. Recommend: lock the executor admin to the DAO, or add a recovery mechanism.",
+      "files": ["src/contracts/governance/NounsDAOExecutor.sol (referenced)"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-390. Recommended fix: lock executor admin."
+    },
+    {
+      "id": "F-154.5",
+      "title": "Centralization risks / Lack of timelock — admin can change params immediately",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "NounsDAO allows the admin to change parameters (votingDelay, votingPeriod, proposalThresholdBPS, quorumVotesBPS) without timelock. A compromised admin can manipulate governance immediately. Recommend: timelock on parameter changes.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-259. Recommended fix: timelock on parameter changes."
+    },
+    {
+      "id": "F-154.6",
+      "title": "Outdated compiler and OZ package — known vulnerabilities",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NounsDAO uses an outdated Solidity compiler and OpenZeppelin package. Known vulnerabilities (e.g., OZ reentrancy bugs in older versions) may apply. Recommend: upgrade to the latest stable compiler and OZ version.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-1104",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-101, M-102. Recommended fix: upgrade compiler + OZ."
+    },
+    {
+      "id": "F-154.7",
+      "title": "Insecure proxy design — proxy can be hijacked via implementation upgrade",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NounsDAOProxy uses a UUPS-style upgradeable pattern. If the upgrade admin is compromised, the implementation can be replaced with a malicious contract that drains the DAO. Recommend: timelock + multi-sig for upgrades, or use TransparentUpgradeableProxy with admin separated.",
+      "files": ["src/contracts/governance/NounsDAOProxy.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-104. Recommended fix: timelock + multi-sig."
+    },
+    {
+      "id": "F-154.8",
+      "title": "Wrong DOMAIN_TYPEHASH definition — invalid EIP-712 signatures",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NounsDAO defines DOMAIN_TYPEHASH with a wrong string (e.g., missing a field or wrong type). Off-chain signatures use a different DOMAIN_TYPEHASH, so they cannot be recovered on-chain. castVoteBySig always fails. Recommend: align DOMAIN_TYPEHASH with the EIP-712 standard.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-156. Recommended fix: fix DOMAIN_TYPEHASH."
+    },
+    {
+      "id": "F-154.9",
+      "title": "Unchecked boolean return on low level call while sending value",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NounsDAO sends ETH via address.call{value:x}('') and does not check the boolean return value. If the call fails (e.g., the recipient reverts), the DAO silently loses ETH. Recommend: check the boolean return, or use call with revert on failure.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-170. Recommended fix: check return."
+    },
+    {
+      "id": "F-154.10",
+      "title": "Votes signed by contracts will never be cast by castVoteBySig — EIP-1271 not supported",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NounsDAO's castVoteBySig uses ECDSA.recover on the signature. For contract wallets (e.g., Gnosis Safe), the signature is via EIP-1271 isValidSignature. ECDSA.recover returns address(0), and the castVoteBySig reverts. Recommend: check EIP-1271 isValidSignature for contract signers.",
+      "files": ["src/contracts/governance/NounsDAOLogicV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-171. Recommended fix: support EIP-1271."
+    }
+  ],
+  "links": [
+    {"src": "S-154.3", "dst": "F-154.1", "kind": "in-project", "note": "NounsDAOLogicV2's new state variables collide with V1's storage layout, corrupting state after upgrade."},
+    {"src": "S-154.1", "dst": "F-154.2", "kind": "in-project", "note": "NounsDAO's receive path can be abused to drain ether or trigger selfdestruct."},
+    {"src": "S-154.1", "dst": "F-154.3", "kind": "in-project", "note": "Voting power snapshot at propose time allows in-block vote manipulation."},
+    {"src": "S-154.2", "dst": "F-154.4", "kind": "in-project", "note": "If NounsDAOExecutor's admin changes, the DAO loses ability to queue proposals."},
+    {"src": "S-154.1", "dst": "F-154.5", "kind": "in-project", "note": "Admin can change governance parameters without timelock, enabling immediate manipulation."},
+    {"src": "S-154.1", "dst": "F-154.6", "kind": "in-project", "note": "NounsDAO uses outdated compiler and OZ package, exposing known vulnerabilities."},
+    {"src": "S-154.1", "dst": "F-154.7", "kind": "in-project", "note": "NounsDAOProxy's insecure design allows implementation upgrade hijack if admin is compromised."},
+    {"src": "S-154.1", "dst": "F-154.8", "kind": "in-project", "note": "Wrong DOMAIN_TYPEHASH prevents off-chain signatures from being recovered on-chain."},
+    {"src": "S-154.1", "dst": "F-154.9", "kind": "in-project", "note": "DAO ETH transfers do not check the boolean return, silently losing ETH on failure."},
+    {"src": "S-154.1", "dst": "F-154.10", "kind": "in-project", "note": "castVoteBySig does not support EIP-1271 signatures, breaking contract wallets."}
+  ]
+}

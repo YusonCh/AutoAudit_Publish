@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-092",
+  "source_path": "092.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.22;\n// Archetype: BatchAuction\n// Vulnerability: frontrun_inflation - tx.origin used for authorization\n\ncontract BatchAuction_frontrun_inflation_092 {\n    address public owner;\n    mapping(address => uint256) public bids;\n    constructor() { owner = msg.sender; }\n    function bid() external payable { bids[msg.sender] += msg.value; }\n    // [VULN]: tx.origin for auth - MEV bots can front-run\n    function claimRefund() external {\n        require(tx.origin == owner);\n        uint256 amount = bids[msg.sender];\n        bids[msg.sender] = 0;\n        (bool ok,) = msg.sender.call{value: amount}(\"\");\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.22",
+  "vulnerabilities": [
+    {
+      "vuln_type": "frontrun_inflation",
+      "severity": "medium",
+      "cwe_id": "CWE-841",
+      "description": "tx.origin used for authorization, front-runnable",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "BatchAuction",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. tx.origin used for authorization, front-runnable."
+}

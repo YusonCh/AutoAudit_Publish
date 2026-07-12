@@ -1,0 +1,557 @@
+{
+  "_trace": {
+    "project": "2021-07-wildcredit",
+    "audit_date": "2021-07",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol", "lines": 577, "purpose": "Core lending pair: deposit, borrow, repay, withdraw, liquidate, interest accrual, LP token management"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/RewardDistribution.sol", "lines": 295, "purpose": "Reward distribution: pool management, reward accrual, stake-to-earn mechanism"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/Controller.sol", "lines": 171, "purpose": "Protocol controller: risk parameters, fee configuration, oracle routing"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/LPTokenMaster.sol", "lines": 114, "purpose": "LP token (ERC1167 clone master): mint/burn, ERC20-like transfer with health checks"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/InterestRateModel.sol", "lines": 58, "purpose": "Interest rate model: piecewise linear borrow rate based on utilization, fixed block-time assumption of 13.2s"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/UniswapV3Oracle.sol", "lines": 112, "purpose": "Price oracle: Uniswap V3 TWAP + Chainlink ETH price, token price in USD"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/TransferHelper.sol", "lines": 36, "purpose": "ERC20 transfer utilities and WETH wrap/unwrap"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/external/ERC20.sol", "lines": 89, "purpose": "Base ERC20 implementation (Ownable-based, used by no contract directly)"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/external/Math.sol", "lines": 24, "purpose": "Math library: max, min, average, ceilDiv"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/external/Ownable.sol", "lines": 39, "purpose": "Ownable access control base contract"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/external/Address.sol", "lines": 189, "purpose": "Address library: isContract, sendValue, functionCall variants"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/external/Clones.sol", "lines": 78, "purpose": "ERC1167 minimal proxy clone library"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILendingPair.sol", "lines": 37, "purpose": "ILendingPair interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IController.sol", "lines": 26, "purpose": "IController interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IRewardDistribution.sol", "lines": 7, "purpose": "IRewardDistribution interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IInterestRateModel.sol", "lines": 11, "purpose": "IInterestRateModel interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILPTokenMaster.sol", "lines": 14, "purpose": "ILPTokenMaster interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IPriceOracle.sol", "lines": 8, "purpose": "IPriceOracle interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IPairFactory.sol", "lines": 7, "purpose": "IPairFactory interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILinkOracle.sol", "lines": 8, "purpose": "ILinkOracle interface (Chainlink)"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapPriceConverter.sol", "lines": 14, "purpose": "IUniswapPriceConverter interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IFeeRecipient.sol", "lines": 9, "purpose": "IFeeRecipient interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IFeeConverter.sol", "lines": 15, "purpose": "IFeeConverter interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapV3Pool.sol", "lines": 20, "purpose": "IUniswapV3Pool interface (slot0)"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapV3Factory.sol", "lines": 11, "purpose": "IUniswapV3Factory interface (getPool)"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapPair.sol", "lines": 9, "purpose": "IUniswapPair interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapRouter.sol", "lines": 35, "purpose": "IUniswapRouter interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IERC20.sol", "lines": 17, "purpose": "IERC20 interface"},
+      {"path": "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IWETH.sol", "lines": 11, "purpose": "IWETH interface"},
+      {"path": "c4_data/reports/2021-07-wildcredit.md", "lines": 1719, "purpose": "Full Code4rena audit report with 122 findings across H/M/L/I/G severities"}
+    ],
+    "key_architecture_observations": [
+      "LendingPair.sol (L1-577): Core architecture is a two-token isolated lending pair; each token in the pair (tokenA/tokenB) has its own ERC1167-cloned LP token. Interest accrues via a simple-interest cumulativeInterestRate index per token (L33, L456-459), not a compound rebasing token like Aave. The LP token acts as a 'lazy-evaluated rebasing token' where balance increases on each accrueAccount call but totalSupply only increases for the individual user, not globally.",
+      "LendingPair.sol (L187-195, L355-361): accrueAccount calls _distributeReward BEFORE accrue(), meaning reward distribution uses stale cumulativeInterestRate. This is the root of H-116: reward shares are computed against an outdated total supply/debt, giving early-accruers more than their fair share.",
+      "LendingPair.sol (L456-459): _accrueInterest only updates cumulativeInterestRate; it does NOT increase totalDebt. The totalDebt is only increased per-user in _accrueAccountDebt (L410-415), and only for the account being accrued. This is the root of H-115: borrow utilization is distorted because totalDebt is not globally updated on each accrual.",
+      "LendingPair.sol (L246-289): liquidateAccount calls _accrueAccountInterest directly WITHOUT calling accrue() first. The cumulativeInterestRate is never advanced to current block, so the liquidatee's pending interest is computed using a stale index. This allows borrowers to skip unpaid interest via self-liquidation (H-122).",
+      "LendingPair.sol (L246-289): liquidateAccount transfers supplyOutput tokens directly via _safeTransfer from the contract's own balance. If all tokens are lent out, the contract may have insufficient balance for the liquidation payout (H-123).",
+      "LendingPair.sol (L556-557): accountBorrowUSD is computed as debtOf[_token][_account] * tokenPrice / 1e18 WITHOUT accounting for pending (un-accrued) interest. An account near the borrow minimum at last accrual could already be over the minimum when interest is included.",
+      "LPTokenMaster.sol (L64-67): The underlying() function resolves which token the LP token represents by checking which of tokenA or tokenB's lpToken address matches 'this'. This is fragile but avoids storing an explicit token reference in the clone.",
+      "LPTokenMaster.sol (L69-88): The _transfer function calls pair.accrueAccount on both sender and recipient. Since the LPTokenMaster is a clone, the pair is always msg.sender's owner. This triggers interest accrual on every transfer, which is gas-intensive but ensures health checks reflect current state.",
+      "LPTokenMaster.sol (L69-88): _transfer performs checkAccountHealth on the sender but then checks borrowBalance == 0 on the RECIPIENT (L84), blocking the recipient from holding LP tokens if they have any borrow position. This is the reverse of the deposit restriction check in LendingPair._deposit (L448).",
+      "InterestRateModel.sol (L17-18): LOW_RATE and HIGH_RATE are hardcoded as 20%/year and 1000%/year based on 13.2s block time. Ethereum block times range 13.0-30.27s, making actual rates deviate from intended (M-142).",
+      "InterestRateModel.sol (L23-24): supplyRatePerBlock is computed as borrowRatePerBlock * (100e18 - SYSTEM_RATE) / 100e18. Since SYSTEM_RATE = 50e18 (50%), suppliers receive exactly half of the borrow rate per block. This is a flat split regardless of actual utilization, which is suboptimal but simple.",
+      "RewardDistribution.sol (L181-183): migrateRewards allows the owner to transfer any amount of reward token out without distributing pending rewards first. Any unclaimed pending rewards are effectively stolen from depositors (L-102).",
+      "RewardDistribution.sol (L256-267): _stakedTotal for supply pools subtracts feeRecipient's LP balance, correctly excluding it. For borrow pools, it returns totalDebt (not totalDebt - feeDebt), since feeRecipient never has debt. The totalStaked denominator can be zero if all supply is in feeRecipient, causing division-by-zero-like 0 reward rate.",
+      "UniswapV3Oracle.sol (L93-94): ethPrice() uses wethOracle.latestAnswer() (the deprecated Chainlink API) instead of latestRoundData. No staleness check, no round completeness check. Prices could be stale or negative (M-75, M-143).",
+      "UniswapV3Oracle.sol (L77-91): tokenPrice combines Uniswap V3 TWAP with Chainlink ETH price. It requires a pairToken<>WETH pool at 0.3% fee to exist with sufficient liquidity. Low-liquidity tokens can have easily manipulated TWAP prices (L-118).",
+      "UniswapV3Oracle.sol (L101-102): isPoolValid reads observationCardinality (uint16) from slot0(), not observationCardinalityNext. A pool can be 'valid' but have no new observations available if cardinality was increased but slot0 not updated (L-54).",
+      "Controller.sol (L49-61): Constructor sets liqFeeSystemDefault and liqFeeCallerDefault WITHOUT checking that their sum <= MAX_LIQ_FEES. Later, setLiqParamsToken (L74) and setLiqParamsDefault (L87) both check this. A misconfigured deployment could set invalid fees (L-24).",
+      "Controller.sol (L27): minBorrowUSD is declared but never initialized in the constructor. If setMinBorrowUSD is not called before any borrow, minBorrowUSD = 0, allowing borrow of dust amounts (L-25).",
+      "Controller.sol (L35): feeRecipient is declared but never initialized in the constructor. LendingPair.feeRecipient() proxies to controller.feeRecipient() which returns address(0) until set. The first depositor interest would be sent to address(0) (L-33).",
+      "TransferHelper.sol (L19-22): _safeTransferFrom calls transferFrom and then checks _amount > 0 AFTER the transfer. For fee-on-transfer tokens, the actual received amount < _amount, and the check passes but the contract is underfunded. For tokens with transfer callback (ERC777), the check is insufficient (L-67, L-80).",
+      "TransferHelper.sol (L25-30): _wethWithdrawTo uses a low-level .call to transfer ETH with no reentrancy guard. While _checkMinReserve is called after in LendingPair._wethWithdrawTo (L479), the ETH transfer itself is unprotected. External contracts receiving ETH can re-enter before the reserve check (M-71).",
+      "LendingPair.sol (L468-473): _safeTransfer uses raw .transfer() which reverts on non-standard ERC20 (no return). For USDT and similar tokens that don't return bool, this always fails. The 'Safe' prefix is misleading.",
+      "LendingPair.sol (L147-154, L156-169): repayAll and repayAllETH take no explicit amount; they repay the entire debtOf[token][account]. A mempool observer can front-run by borrowing more against the incoming repayment, effectively draining the repayAll caller's funds (L-125).",
+      "LendingPair.sol (L63-64): initialize() only checks that tokenA == address(0) (not yet initialized) and that neither token is address(0). There is no check that tokenA != tokenB, no check that token decimals are reasonable, and the function is not access-controlled (can be front-run by anyone) (M-72, L-58).",
+      "LendingPair.sol (L401-403): In _accrueAccountSupply, supplyInterest is split as: newSupplyAccount = supplyInterest * _lpRate / 100e18 and newSupplySystem = supplyInterest * _systemRate / 100e18. Due to integer division truncation, newSupplyAccount + newSupplySystem may be less than supplyInterest, causing a small perpetual loss to users (L-37)."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-206.1",
+      "name": "WildCredit Lending Pair",
+      "category": "Lending",
+      "definition": "An isolated two-token lending market where users can deposit one token to earn supply interest and/or borrow the other token with collateral in the deposited token. Each LendingPair is a standalone contract clone deployed via Factory, managing its own LP tokens, debt tracking, interest accrual, and liquidation for a specific token pair (e.g., WETH/DAI).",
+      "description": "WildCredit is a peer-to-pool lending protocol modelled after Compound but with important differences: (1) each lending pair holds exactly two tokens and operates as a mini market; (2) LP tokens are ERC1167 clones of LPTokenMaster, representing the depositor's share; (3) interest accrues via a cumulativeInterestRate index using simple interest (not compound); (4) the protocol supports ETH via WETH wrapper in TransferHelper; (5) rewards are distributed by a separate RewardDistribution contract via a stake-to-earn model.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LPTokenMaster.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/Controller.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/TransferHelper.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILendingPair.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILPTokenMaster.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IController.sol"
+      ],
+      "purpose": "Core lending market mechanism: deposit to earn, borrow against collateral, repay, withdraw, and liquidate underwater positions.",
+      "key_functions": [
+        "LendingPair.initialize (L57-73): Initialize pair with LPTokenMaster, Controller, tokenA, tokenB; deploys ERC1167 clones for each token's LP token",
+        "LendingPair.deposit/depositRepay (L90-96, L75-81): Transfer tokens in, mint LP tokens to account, update account interest snapshot",
+        "LendingPair.borrow (L139-145, L426-436): Check no LP token balance (cannot borrow the supplied token), mint debt tokens, enforce health factor and borrow limits",
+        "LendingPair.repay/repayAll (L171-177, L147-154): Burn debt tokens, no health check needed",
+        "LendingPair.withdraw/withdrawAll (L114-137, L417-424): Burn LP tokens, check health after withdrawal",
+        "LendingPair.liquidateAccount (L246-289): Repay borrower's debt, burn/seize LP tokens, pay liquidator a fee in supply tokens; does NOT call accrue() first (bug)",
+        "LendingPair.accrue (L179-185): Update cumulativeInterestRate for both tokens; does NOT update totalDebt",
+        "LendingPair.accrueAccount (L187-195): Distribute reward, accrue, update account interest snapshot; reward distribution happens BEFORE accrue (bug)",
+        "LendingPair._accrueInterest (L456-460): Simple interest: cumulativeInterestRate += borrowRatePerBlock * blocksElapsed",
+        "LendingPair._accrueAccountSupply (L399-408): Mint LP tokens for account's share of interest + system fee",
+        "LendingPair._accrueAccountDebt (L410-415): Mint additional debt tokens for borrower's accumulated interest",
+        "LPTokenMaster.transfer (L32-35): On every LP token transfer, trigger accrueAccount on both sender and recipient via the lending pair"
+      ],
+      "invariants": [
+        "accountHealth = (supplyCredit_tokenA + supplyCredit_tokenB) / (borrowBalance_tokenA + borrowBalance_tokenB) >= LIQ_MIN_HEALTH (1e18) at all times after any state-changing operation",
+        "LP token totalSupply = total deposits + accrued supply interest - system fees; supply + debt are always balanced (no under-collateralization by construction)",
+        "MIN_RESERVE (1000 wei) of each token must always remain in the contract to prevent rounding exploits and ensure liquidations can proceed",
+        "A user with a non-zero debtOf for a token cannot deposit that same token (L448), and a user with non-zero LP token balance cannot borrow that same token (L428)"
+      ],
+      "external_calls": [
+        "IController (L66, L302-304): Risk parameter lookups (colFactor, liq fees, minBorrowUSD, deposit/borrow limits), price oracle, feeRecipient",
+        "ILPTokenMaster (L365-367, L372, L419): Mint/burn LP tokens on deposit/withdraw/interest accrual",
+        "IRewardDistribution (L356-361): distributeReward on both tokens whenever an account accrues",
+        "IInterestRateModel (L483-484, L566-567): borrowRatePerBlock, systemRate, supplyRatePerBlock",
+        "IPriceOracle / UniswapV3Oracle (L525-526): tokenPrice for health check and token value conversion",
+        "IERC20 token transfer/transferFrom (L470, L80, L95, L103, L285-286): ERC20 token movements"
+      ]
+    },
+    {
+      "id": "S-206.2",
+      "name": "Cumulative Interest Rate Index (Lazy-evaluated Rebasing LP Token)",
+      "category": "Lending",
+      "definition": "A variable cumulativeInterestRate[_token] stores the running total of simple interest per unit of principal (100e18 = 100%). Each user's LP token balance implicitly represents their principal plus all accrued but unclaimed interest. When an account accrues, new LP tokens are minted for the delta between current and snapshot cumulativeInterestRate, and the snapshot is updated.",
+      "description": "Unlike Compound's cToken (compound interest with rate coefficient) or Aave's scaledBalance (rebasing on every tx), WildCredit uses a simple-interest index that only advances on explicit accrueAccount calls. The LP token totalSupply increases per-user on each accrual, not globally. The system rate (50%) is taken as LP tokens minted to the feeRecipient on each accrual. The design avoids iterating all depositors on each block but introduces the critical flaw that totalDebt and totalSupply are only updated for the specific account being accrued.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/InterestRateModel.sol"
+      ],
+      "purpose": "Track and distribute interest without global iteration; LP token acts as share凭证.",
+      "key_functions": [
+        "LendingPair._accrueInterest (L456-460): cumulativeInterestRate[_token] += borrowRatePerBlock(_token) * blocksElapsed",
+        "LendingPair._newInterest (L574-576): balance * (cumulativeInterestRate - accountInterestSnapshot) / 100e18",
+        "LendingPair._accrueAccountSupply (L399-408): Mint newSupplyAccount (LP tokens) = interest * _lpRate / 100e18; mint newSupplySystem to feeRecipient",
+        "LendingPair._accrueAccountDebt (L410-415): Mint newDebt = _pendingBorrowInterest to borrower's debtOf",
+        "LendingPair.accountInterestSnapshot (L395-396): Stores per-account, per-token snapshot of cumulativeInterestRate after each accrual",
+        "InterestRateModel.borrowRatePerBlock (L27-43): Piecewise linear: 0-80% utilization = LOW_RATE (20%/yr scaled), >80% = interpolated up to HIGH_RATE (1000%/yr scaled)"
+      ],
+      "invariants": [
+        "cumulativeInterestRate only increases (simple interest accumulation)",
+        "accountInterestSnapshot[token][account] <= cumulativeInterestRate[token] always",
+        "LP token balanceOf(account) * cumulativeInterestRate[token] / accountInterestSnapshot[token][account] = current implied principal + accrued interest",
+        "totalDebt[token] = sum of all debtOf[token][account] for all accounts"
+      ],
+      "external_calls": [
+        "IInterestRateModel.borrowRatePerBlock (L484): Uses utilization = totalDebt / LPToken.totalSupply; both values are only updated for the specific accrued account"
+      ]
+    },
+    {
+      "id": "S-206.3",
+      "name": "ERC1167 LP Token Clones (LPTokenMaster)",
+      "category": "Lending",
+      "definition": "A single LPTokenMaster contract serves as the implementation master for all LP tokens across all lending pairs. Each LendingPair clones the master at deployment (LendingPair._createLpToken, L462-466), getting a unique address. Each clone stores its owner (= lendingPair address) and resolves its underlying token by querying the lending pair.",
+      "description": "This clone pattern drastically reduces deployment gas costs and contract size. The LPTokenMaster is a minimal ERC20 with mint/burn/transfer, but its transfer function (L69-88) always triggers pair.accrueAccount on both sender and recipient, and enforces that the recipient has zero borrow balance in that token. This creates an interesting invariant: you cannot transfer LP tokens to someone who owes that token, and you cannot receive LP tokens for a token you have borrowed.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LPTokenMaster.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/external/Clones.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILPTokenMaster.sol"
+      ],
+      "purpose": "Gas-efficient, isolated LP token per (lendingPair, token) pair via ERC1167 minimal proxy.",
+      "key_functions": [
+        "LPTokenMaster.initialize (L26-30): Set owner to deployer (lendingPair), set initialized flag; called once per clone",
+        "LPTokenMaster.mint/burn (L48-54): OnlyOwner (lendingPair) can mint/burn LP tokens",
+        "LPTokenMaster.transfer (L32-35, L69-88): Triggers pair.accrueAccount on sender+recipient; checks recipient has zero borrow balance in underlying token; enforces health on sender",
+        "LPTokenMaster.underlying (L64-67): Returns underlying token address by checking which of tokenA or tokenB has this as its lpToken",
+        "LendingPair._createLpToken (L462-466): Clones LPTokenMaster, calls initialize on clone"
+      ],
+      "invariants": [
+        "Each clone's owner is always its unique LendingPair contract",
+        "LPTokenMaster is never transferable ownership; the clone's owner cannot change after initialize()",
+        "A user cannot hold LP tokens for a token they have non-zero debtOf for (enforced at transfer destination)",
+        "Transfer always triggers interest accrual on both parties"
+      ],
+      "external_calls": [
+        "ILendingPair.accrueAccount (L75-76): Called on every LP token transfer for both sender and recipient",
+        "ILendingPair.checkAccountHealth (L81): Enforced on LP token sender",
+        "ILendingPair.borrowBalance (L84): Checked on LP token recipient"
+      ]
+    },
+    {
+      "id": "S-206.4",
+      "name": "Stake-to-Earn Reward Distribution (RewardDistribution)",
+      "category": "Yield",
+      "definition": "A separate contract RewardDistribution distributes a protocol reward token (WILD) to lenders and borrowers of each lending pair. Reward pools are keyed by (lendingPair, token, isSupply). Allocation points (points) determine each pool's share of totalRewardPerBlock. Rewards accrue via accRewardsPerToken (multiplied by 1e12), similar to MasterChef.",
+      "description": "RewardDistribution is owner-only for pool management. Lending pairs call distributeReward(msg.sender, token) from their accrueAccount function, which updates the caller's reward snapshot. The design has a known deviation: because pools are not all accrued on each addPool/setReward/setTotalRewardPerBlock call, pending rewards can shift. The contract uses a feeRecipient exclusion pattern: the system's interest income (in LP tokens) goes to feeRecipient, and its reward stake is explicitly excluded from reward calculations (_stakedTotal subtracts feeRecipientBalance).",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/RewardDistribution.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IRewardDistribution.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IPairFactory.sol"
+      ],
+      "purpose": "Distribute WILD token rewards to active lenders and borrowers as yield incentives.",
+      "key_functions": [
+        "RewardDistribution.distributeReward (L70-75): Called by lending pair; only callable by lending pair (verified via factory + isContract check); distributes for both supply and borrow positions",
+        "RewardDistribution._distributeReward (L196-208): Accrues pool reward, transfers pending reward to account, updates rewardSnapshot",
+        "RewardDistribution.addPool (L78-112): Owner adds a (pair, token, isSupply) pool with allocation points",
+        "RewardDistribution.setReward (L115-129): Update allocation points for an existing pool; does NOT check if pool exists",
+        "RewardDistribution.migrateRewards (L181-183): Owner transfers reward tokens to arbitrary address; no pending reward distribution required (bug)",
+        "RewardDistribution._stakedTotal (L256-267): For supply: totalSupply - feeRecipientBalance; for borrow: totalDebt; feeRecipient's LP tokens are excluded from supply reward pool",
+        "RewardDistribution._onlyLendingPair (L281-290): Verifies msg.sender is a contract AND is registered in factory as pairByTokens(msg.sender.tokenA, msg.sender.tokenB)"
+      ],
+      "invariants": [
+        "Pools are unique per (pair, token, isSupply) tuple, enforced by require(added == false) at addPool",
+        "totalPoints = sum of all pool allocation points; used to compute per-pool reward rate",
+        "rewardSnapshot[pid][account] is always <= pool.accRewardsPerToken (updated on every distributeReward call)",
+        "feeRecipient never receives reward tokens (its staked amount is 0)"
+      ],
+      "external_calls": [
+        "IERC20.transfer (L182, L189, L191): Transfer reward tokens to accounts and during migration",
+        "IPairFactory.pairByTokens (L284): Verify lending pair is registered",
+        "ILendingPair.tokenA/tokenB/lpToken/totalDebt (L257-265): Query pair state for reward calculation"
+      ]
+    },
+    {
+      "id": "S-206.5",
+      "name": "Uniswap V3 TWAP + Chainlink Price Oracle",
+      "category": "Services",
+      "definition": "UniswapV3Oracle provides token/USD prices by combining Uniswap V3 TWAP (time-weighted average price) for token<>pairToken and pairToken<>WETH routes with Chainlink's WETH/USD price. The oracle is owner-controlled: pools must be manually added with sufficient observation cardinality.",
+      "description": "The oracle design chains three price sources: (1) Uniswap V3 TWAP for _token<>pairToken via uniPriceConverter.assetToAssetThruRoute; (2) Uniswap V3 TWAP for pairToken<>WETH; (3) Chainlink WETH/USD via latestAnswer(). The token price in USD is: TWAP(token->WETH) * Chainlink(WETH/USD). This creates a dependency on pairToken having deep WETH liquidity at 0.3% fee. The oracle uses the deprecated latestAnswer() API with no staleness check.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/UniswapV3Oracle.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapV3Pool.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapV3Factory.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/ILinkOracle.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IUniswapPriceConverter.sol"
+      ],
+      "purpose": "Provide tamper-resistant on-chain price feeds for all tokens, used by Controller for health checks and liquidation thresholds.",
+      "key_functions": [
+        "UniswapV3Oracle.tokenPrice (L77-91): Main entry point; calls uniPriceConverter for TWAP, multiplies by ethPrice(); validates pool before use",
+        "UniswapV3Oracle.ethPrice (L93-94): Returns Chainlink latestAnswer() * 1e10 (scaling to 1e18); deprecated API with no staleness check",
+        "UniswapV3Oracle.addPool (L44-58): Owner adds a (token, pairToken, poolFee) tuple; requires pool is valid (sufficient observations)",
+        "UniswapV3Oracle.isPoolValid (L97-103): Checks pool exists AND observationCardinality >= minObservations; reads slot0().observationCardinality (current, not next)",
+        "UniswapV3Oracle._validatePool (L109-111): Internal validation used by tokenPrice and addPool; reverts if pool is invalid",
+        "UniswapV3Oracle.tokenSupported (L105-107): Returns true if pools[token].pairToken != address(0)"
+      ],
+      "invariants": [
+        "tokenPrice always returns a value > 0 if pool exists and is valid",
+        "Only owner can add/remove pools or change parameters",
+        "Pools are immutable once added (no fee or pairToken updates)"
+      ],
+      "external_calls": [
+        "IUniswapV3Factory.getPool (L98): Query pool address by token pair and fee",
+        "IUniswapV3Pool.slot0 (L101): Read observationCardinality for validity check",
+        "ILinkOracle.latestAnswer (L94): Read Chainlink WETH/USD price",
+        "IUniswapPriceConverter.assetToAssetThruRoute (L81-88): Uniswap V3 TWAP computation"
+      ]
+    },
+    {
+      "id": "S-206.6",
+      "name": "Controller (Risk Orchestrator)",
+      "category": "Services",
+      "definition": "Controller is the risk configuration hub for the entire WildCredit protocol. It stores all risk parameters (colFactor, liq fees, deposit/borrow limits), references the price oracle, interest rate model, reward distribution, and fee recipient. LendingPair and RewardDistribution query Controller for all risk decisions.",
+      "description": "The Controller follows an Ownable pattern where the owner can modify all risk parameters at any time without timelock or governance. Key observations: (1) feeRecipient and minBorrowUSD are not initialized in the constructor, leaving them at zero until explicitly set; (2) the constructor does not validate that liq fee defaults satisfy MAX_LIQ_FEES; (3) there is no input validation on setter parameters beyond basic range checks; (4) all setter functions are immediately effective with no delay.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/Controller.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/interfaces/IController.sol"
+      ],
+      "purpose": "Centralized risk parameter management; acts as the single source of truth for all protocol risk configuration.",
+      "key_functions": [
+        "Controller.constructor (L49-61): Sets interest rate model, liq fee defaults; does NOT initialize feeRecipient or minBorrowUSD; does NOT validate fee defaults against MAX_LIQ_FEES",
+        "Controller.setFeeRecipient (L63-67): Sets feeRecipient; requires address is a contract",
+        "Controller.setLiqParamsToken (L69-81): Sets per-token liq fees with MAX_LIQ_FEES check",
+        "Controller.setLiqParamsDefault (L83-93): Sets default liq fees with MAX_LIQ_FEES check",
+        "Controller.setColFactor (L141-146): Sets collateral factor per token (max 99e18 = 99%); no lower bound check",
+        "Controller.setDepositLimit/setBorrowLimit (L123-135): Sets per-(pair, token) limits; requires both addresses are contracts",
+        "Controller.setMinBorrowUSD (L137-139): Sets minimum borrow in USD terms; no lower bound",
+        "Controller.liqFeeSystem/liqFeeCaller (L148-154): Return token-specific fee if set, else default",
+        "Controller.tokenPrice (L160-162): Proxy to priceOracle.tokenPrice",
+        "Controller.tokenSupported (L164-166): Proxy to priceOracle.tokenSupported"
+      ],
+      "invariants": [
+        "LIQ_MIN_HEALTH = 1e18 (exactly 1.0x health factor required for solvent accounts)",
+        "MAX_COL_FACTOR = 99e18 (99% max collateral factor)",
+        "MAX_LIQ_FEES = 50e18 (50% max total liquidation fee)",
+        "depositsEnabled and borrowingEnabled are global toggles, not per-pair or per-token"
+      ],
+      "external_calls": [
+        "IInterestRateModel: borrowRatePerBlock, supplyRatePerBlock, systemRate",
+        "IPriceOracle: tokenPrice, tokenSupported",
+        "IRewardDistribution: rewardDistribution reference"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-206.1",
+      "title": "Non-continuous interest accrual causes incorrect totalDebt and LP totalSupply",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "LendingPair._accrueInterest (L456-459) only updates the cumulativeInterestRate index; it does NOT increase totalDebt. totalDebt is only incremented when _accrueAccountDebt is called for a specific account. This means the borrow utilization rate (used in InterestRateModel.borrowRatePerBlock at L28-29) uses stale, per-user-updated totalDebt, leading to incorrect borrow rates. The fix requires totalDebt to increase by the FULL new interest amount on every accrue() call, not by the individual user's interest only.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-115. Recommended fix: in _accrueInterest, also do totalDebt[_token] += totalDebt[_token] * newInterest / 100e18 (the full interest), not just per-user minting in _accrueAccountDebt. Consider using a Compound-style interest-bearing token approach where total supply is tracked separately from the rebasing LP balance."
+    },
+    {
+      "id": "F-206.2",
+      "title": "Reward distribution executes before interest accrual, distorting reward shares",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "LendingPair.accrueAccount (L187-195) calls _distributeReward BEFORE accrue(). This means reward shares are computed against LP token totalSupply values that do NOT yet reflect the interest just earned in the current transaction. A user who accrues frequently gets a larger proportional share of rewards than a user who accrues rarely, even if both deposited at the same time. The correct order is: accrue() first (to update global state), then _distributeReward().",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-116. Recommended fix: swap the order in accrueAccount: call accrue() first, then _accrueAccountInterest(), then _distributeReward(). Also fix F-206.1 so totalSupply is correct before reward distribution."
+    },
+    {
+      "id": "F-206.3",
+      "title": "liquidateAccount skips interest accrual, allowing interest-free debt via self-liquidation",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "LendingPair.liquidateAccount (L246-289) calls _accrueAccountInterest directly without calling accrue() first. This means the cumulativeInterestRate index is never updated to the current block. The liquidatee's pending interest is computed using the stale cumulativeInterestRate from their last accrueAccount call. An underwater borrower can self-liquidate repeatedly to skip unpaid interest, as the health check (L263) uses un-accrued debt.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-122. Recommended fix: replace the two direct _accrueAccountInterest calls in liquidateAccount with accrueAccount(_account) and accrueAccount(feeRecipient())."
+    },
+    {
+      "id": "F-206.4",
+      "title": "liquidateAccount may revert when all supply tokens are lent out (insufficient balance for payout)",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "LendingPair.liquidateAccount (L286) calls _safeTransfer to send supplyOutput tokens to the liquidator. The contract only maintains MIN_RESERVE of each token; all other tokens are lent out. If utilization is high, the contract may not hold enough supply tokens to pay the liquidator, causing liquidation to always revert. This creates insolvency risk: once a borrower becomes underwater and all tokens are lent out, no one can liquidate them.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-703",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-123. Recommended fix: instead of transferring actual supply tokens, mint LP supply tokens to msg.sender (the seized LP tokens from the borrower). This avoids depending on the contract having sufficient token balance."
+    },
+    {
+      "id": "F-206.5",
+      "title": "Single-step ownership transfer with no timelock exposes critical functions to immediate hijack",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Controller, RewardDistribution, UniswapV3Oracle, and LPTokenMaster all use Ownable.sol's single-step transferOwnership. If the owner address is set to an incorrect address (typo, ENS, wrong account), the protocol immediately and irreversibly loses all admin control. The Owner can change all risk parameters, drain reward tokens, remove oracle pools, and disable deposits/borrowing.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/Controller.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/RewardDistribution.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/UniswapV3Oracle.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/external/Ownable.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-82. Recommended fix: implement a two-step transferOwnership with an acceptOwnership pattern, or a timelock delay for critical changes."
+    },
+    {
+      "id": "F-206.6",
+      "title": "UniswapV3Oracle uses deprecated Chainlink latestAnswer() with no staleness validation",
+      "severity": "Medium",
+      "category": "Block Manipulation",
+      "summary": "UniswapV3Oracle.ethPrice (L93-94) uses wethOracle.latestAnswer(), the deprecated Chainlink API. It provides no staleness check (updateTime), no round completeness check (answeredInRound), and no rawPrice > 0 check. A stale or negative Chainlink answer would propagate to all token prices, enabling systematic under-collateralized borrowing and invalid liquidations.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/UniswapV3Oracle.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-75, M-143, M-22. Recommended fix: use latestRoundData with checks: require(rawPrice > 0), require(updateTime != 0), require(answeredInRound >= roundId), and optionally a max staleness of e.g. 1 hour."
+    },
+    {
+      "id": "F-206.7",
+      "title": "TransferHelper uses unsafe raw transfer/transferFrom instead of SafeERC20",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "TransferHelper._safeTransferFrom (L19-22) and LendingPair._safeTransfer (L468-473) use raw IERC20.transfer/transferFrom calls with no SafeERC20 wrapper. These fail silently for non-standard ERC20 tokens (no return value like USDT), return false for failure (not revert), and do not handle fee-on-transfer or rebasing tokens correctly. The 'Safe' naming is misleading. Additionally, _safeTransferFrom checks _amount > 0 AFTER the transfer, meaning fee-on-transfer tokens are accepted as full amount.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/TransferHelper.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-20",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-120, M-121, M-141, L-67, L-106. Recommended fix: use OpenZeppelin SafeERC20 library for all ERC20 interactions."
+    },
+    {
+      "id": "F-206.8",
+      "title": "LPTokenMaster.transferFrom has no allowance check before deducting",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "LPTokenMaster.transferFrom (L42-46) calls _transfer and then _approve with allowance - _amount. While Solidity 0.8+ prevents underflow on the subtraction, the function allows a spender to transfer more tokens than approved if the approval was set to 0 and the sender has a balance (standard ERC20 approve race condition). The _transfer also does not check if msg.sender == _sender (no self-transfer optimization).",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LPTokenMaster.sol"
+      ],
+      "cwe": "CWE-120",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-96, I-78. Recommended fix: use increaseAllowance/decreaseAllowance pattern from OpenZeppelin, or use SafeERC20.safeTransferFrom."
+    },
+    {
+      "id": "F-206.9",
+      "title": "migrateRewards drains reward token balance without distributing pending rewards",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "RewardDistribution.migrateRewards (L181-183) allows the owner to transfer any amount of reward tokens to an arbitrary address. Pending rewards tracked by accRewardsPerToken are not distributed before the migration. All unclaimed rewards for all accounts are effectively stolen. This is especially dangerous because the owner can be changed via transferOwnership with no delay.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/RewardDistribution.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-93, L-102. Recommended fix: either (a) require rewardToken.balanceOf(address(this)) == totalPendingRewards before migrate, or (b) implement a two-step migration with notification period."
+    },
+    {
+      "id": "F-206.10",
+      "title": "initialize() functions on LendingPair and LPTokenMaster are permissionless and front-runnable",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "LendingPair.initialize (L57-73) has no access control; any address can call it after factory deployment. If the factory does not initialize pairs atomically with deployment, an attacker can front-run by calling initialize with their own parameters. Similarly, LPTokenMaster.initialize (L26-30) has no access control and sets owner = msg.sender; a front-run can claim ownership of the clone. This would corrupt the LP token's relationship with its lending pair.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LPTokenMaster.sol"
+      ],
+      "cwe": "CWE-269",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-72, L-114, I-62. Recommended fix: use the pattern where initialize() checks that msg.sender == factory address, or use OZ Initializable with proxy pattern."
+    },
+    {
+      "id": "F-206.11",
+      "title": "Interest rate model hardcodes 13.2s block time assumption; actual rates deviate on network congestion",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "InterestRateModel (L17-18) defines LOW_RATE = 20%/year and HIGH_RATE = 1000%/year scaled by 13.2 seconds per block (365*86400/13.2 blocks per year). Ethereum block times range from ~13.0s (normal) to 30.27s (Berlin hardfork uncle rates). A block time of 20s instead of 13.2s means actual annual rates are ~34% lower than designed. The impact on borrow rate distorts the utilization curve and affects the entire protocol's interest rate economics.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/InterestRateModel.sol"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-142. Recommended fix: use block.timestamp-based calculation (blocksElapsed * ratePerSecond) instead of block.number-based, accepting that block.timestamp is manipulable by miners. Alternatively, make rate constants owner-adjustable with a time-weighted average block time oracle."
+    },
+    {
+      "id": "F-206.12",
+      "title": "pendingSupplyInterest does not call accrue first, returning inaccurate pending interest",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "LendingPair.pendingSupplyInterest (L291-295) computes newInterest using _newInterest with the current cumulativeInterestRate but does NOT call accrue() first. The returned value only reflects interest accrued up to the last accrueAccount call for the specific account, not the current block. An off-chain actor reading this value would underestimate or overestimate actual earned interest.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-124. Recommended fix: call accrue() inside pendingSupplyInterest before computing _newInterest."
+    },
+    {
+      "id": "F-206.13",
+      "title": "repayAll and repayAllETH are vulnerable to front-running via debt inflation",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "LendingPair.repayAll (L147-154) and repayAllETH (L156-169) determine the repay amount from the current debtOf[token][account] at execution time, not at transaction entry. A mempool observer monitoring a repayAll call can front-run by calling borrow() to increase the target's debt, causing the repayAll to repay the inflated amount. This drains the repayer's tokens to cover debt the borrower intentionally accumulated.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-346",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-125. Recommended fix: use repay() with an explicit amount capped at the intended repay amount (looked up off-chain), or add a minimum time-lock between borrow and repay for the same account."
+    },
+    {
+      "id": "F-206.14",
+      "title": "Controller constructor does not validate liq fee defaults against MAX_LIQ_FEES; deployment with invalid fees possible",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "Controller constructor (L49-61) sets liqFeeSystemDefault and liqFeeCallerDefault without checking their sum <= MAX_LIQ_FEES (50e18). In contrast, setLiqParamsToken (L74) and setLiqParamsDefault (L87) both perform this check. If the deployer accidentally passes values whose sum exceeds MAX_LIQ_FEES, the protocol operates with invalid fee parameters from day one.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/Controller.sol"
+      ],
+      "cwe": "CWE-1289",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-24. Recommended fix: add require(_liqFeeSystemDefault + _liqFeeCallerDefault <= MAX_LIQ_FEES, 'Controller: fees too high') in the constructor."
+    },
+    {
+      "id": "F-206.15",
+      "title": "minBorrowUSD and feeRecipient are not initialized in Controller constructor; zero-value misconfiguration risks",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "Controller.sol declares minBorrowUSD (L27) and feeRecipient (L35) but the constructor (L49-61) never assigns either. As a result: (1) minBorrowUSD = 0 allows borrowing dust amounts if setMinBorrowUSD is not called before first borrow; (2) feeRecipient = address(0) means all system fee LP tokens minted to feeRecipient in _accrueAccountSupply (L406) are permanently lost (sent to address(0)). LendingPair.feeRecipient() (L302-304) returns address(0) until Controller.setFeeRecipient is called.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/Controller.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicates of L-25 (minBorrowUSD) and L-33 (feeRecipient). Recommended fix: add both as constructor parameters, or set sensible defaults (e.g., feeRecipient = msg.sender, minBorrowUSD = 100e18)."
+    },
+    {
+      "id": "F-206.16",
+      "title": "No reentrancy guard on external calls in deposit/borrow/withdraw/repay/liquidate",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "LendingPair performs external token transfers (ERC20 transfer/transferFrom, ETH .call in _wethWithdrawTo) before state updates and without a reentrancy guard. While most functions follow CEI (Checks-Effects-Interactions), _wethWithdrawTo (TransferHelper L25-30) uses a low-level .call for ETH transfer with no guard, and the return value of _safeTransfer in _wethWithdrawTo is not checked before _checkMinReserve. An attacker contract could re-enter via received ETH callbacks before reserve is validated.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol",
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/TransferHelper.sol"
+      ],
+      "cwe": "CWE-361",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-71. Recommended fix: add nonReentrant modifier (OpenZeppelin ReentrancyGuard) to all external entry points: deposit, depositRepay, withdraw, withdrawAll, borrow, repay, repayAll, liquidateAccount, withdrawBorrow, withdrawBorrowETH."
+    },
+    {
+      "id": "F-206.17",
+      "title": "_accrueAccountSupply rounding causes perpetual small loss to suppliers",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In LendingPair._accrueAccountSupply (L399-408), supplyInterest is split via two separate integer divisions: newSupplyAccount = supplyInterest * _lpRate / 100e18 and newSupplySystem = supplyInterest * _systemRate / 100e18. Due to Solidity integer division truncation, newSupplyAccount + newSupplySystem is always <= supplyInterest, with the difference (potentially up to 2 wei per accrual) permanently lost. Over time and many accruals, this accumulates.",
+      "files": [
+        "c4_data/contracts/2021-07-wildcredit/src/contracts/LendingPair.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-37. Recommended fix: compute newSupplySystem = supplyInterest - newSupplyAccount to eliminate the second division and ensure no dust loss."
+    }
+  ],
+  "links": [
+    {"src": "S-206.1", "dst": "S-206.2", "kind": "in-project", "note": "LendingPair uses cumulativeInterestRate as its core interest tracking mechanism; _accrueInterest updates the index and _accrueAccountSupply/burnDebt apply it per-account"},
+    {"src": "S-206.1", "dst": "S-206.3", "kind": "in-project", "note": "Each LendingPair clones LPTokenMaster twice (once per token) in initialize(); LP tokens represent depositor shares and trigger health checks on every transfer"},
+    {"src": "S-206.1", "dst": "S-206.6", "kind": "in-project", "note": "LendingPair queries Controller for colFactor, tokenPrice, liq fees, deposit/borrow limits, and feeRecipient on every state-changing operation"},
+    {"src": "S-206.1", "dst": "S-206.4", "kind": "in-project", "note": "LendingPair.accrueAccount calls _distributeReward (which calls RewardDistribution) on every user interaction; rewards are distributed in WILD token for both supply and borrow positions"},
+    {"src": "S-206.2", "dst": "F-206.1", "kind": "in-project", "note": "H-115: cumulativeInterestRate is updated globally but totalDebt only increases per-account in _accrueAccountDebt, distorting utilization and borrow rates"},
+    {"src": "S-206.2", "dst": "F-206.2", "kind": "in-project", "note": "H-116: _distributeReward is called before accrue() in accrueAccount, so reward shares are computed against stale LP totalSupply values"},
+    {"src": "S-206.2", "dst": "F-206.3", "kind": "in-project", "note": "H-122: liquidateAccount calls _accrueAccountInterest without calling accrue() first, so the cumulativeInterestRate index is never advanced for the liquidation"},
+    {"src": "S-206.2", "dst": "F-206.12", "kind": "in-project", "note": "L-124: pendingSupplyInterest reads cumulativeInterestRate without calling accrue() first, returning a value that does not reflect current block"},
+    {"src": "S-206.2", "dst": "F-206.17", "kind": "in-project", "note": "L-37: In _accrueAccountSupply, two separate integer divisions for splitting supplyInterest between account and system leave rounding dust"},
+    {"src": "S-206.3", "dst": "F-206.8", "kind": "in-project", "note": "M-96: LPTokenMaster.transferFrom uses raw _transfer + _approve without SafeERC20, allowing potential race conditions with ERC20 approve"},
+    {"src": "S-206.3", "dst": "F-206.10", "kind": "in-project", "note": "M-72: LPTokenMaster.initialize has no access control; an attacker can front-run to claim ownership of the clone"},
+    {"src": "S-206.4", "dst": "F-206.9", "kind": "in-project", "note": "M-93: migrateRewards allows owner to drain all reward tokens without first distributing pending rewards to depositors"},
+    {"src": "S-206.5", "dst": "F-206.6", "kind": "in-project", "note": "M-75: ethPrice() uses deprecated latestAnswer() without staleness checks; a stale Chainlink price propagates to all token prices"},
+    {"src": "S-206.6", "dst": "F-206.14", "kind": "in-project", "note": "L-24: Controller constructor does not validate liq fee defaults against MAX_LIQ_FEES, unlike setLiqParamsToken and setLiqParamsDefault"},
+    {"src": "S-206.6", "dst": "F-206.15", "kind": "in-project", "note": "L-25, L-33: minBorrowUSD and feeRecipient are not initialized in constructor, risking zero-value misconfiguration from deployment"},
+    {"src": "S-206.1", "dst": "F-206.4", "kind": "in-project", "note": "H-123: liquidateAccount transfers supplyOutput tokens from contract balance; if all tokens are lent out, the transfer reverts leaving underwater borrowers uneconomic to liquidate"},
+    {"src": "S-206.1", "dst": "F-206.16", "kind": "in-project", "note": "M-71: _wethWithdrawTo uses low-level ETH .call with no reentrancy guard before _checkMinReserve is evaluated"}
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "id": "defivuln_no_revert_on_failure",
+  "slug": "norevertonfailu_norevertonfailu",
+  "vuln_type": "No Revert On Failure",
+  "protocol_name": "No Revert on Failure",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Some tokens do not revert on failure, but instead return false (e.g. ZRX). ZRX transfer return false: function transfer(address _to, uint _value) returns (bool) { //Default assumes totalSupply can't be over max (2^256 - 1). if (balances[msg.sender] >= _value && balances[_to] + _value >= balances[_to]) { balances[msg.sender] -= _value; balances[_to] += _value; Transfer(msg.sender, _to, _value); return true; } else { return false; } } Mitigation: Use OpenZeppelin’s SafeERC20 library and change tra",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\n\n/*\nName: No Revert on Failure\n\nDescription:\nSome tokens do not revert on failure, but instead return false (e.g. ZRX).\n\nZRX transfer return false:\n    function transfer(address _to, uint _value) returns (bool) {\n        //Default assumes totalSupply can't be over max (2^256 - 1).\n        if (balances[msg.sender] >= _value && balances[_to] + _value >= balances[_to]) {\n            balances[msg.sender] -= _value;\n            balances[_to] += _value;\n            Transfer(msg.sender, _to, _value);\n            return true;\n        } else { return false; }\n    }\n\nMitigation:\nUse OpenZeppelin’s SafeERC20 library and change transfer to safeTransfer.\n*/\n\ncontract ContractTest is Test {\n    using SafeERC20 for IERC20;\n    IERC20 constant zrx = IERC20(0xE41d2489571d322189246DaFA5ebDe1F4699F498);\n\n    function setUp() public {\n        vm.createSelectFork(\"mainnet\", 16138254);\n    }\n\n    function testTransfer() public {\n        vm.startPrank(0xef0DCc839c1490cEbC7209BAa11f46cfe83805ab);\n        zrx.transfer(address(this), 123); //return false, do not revert\n        vm.stopPrank();\n    }\n\n    function testSafeTransferFail() public {\n        vm.startPrank(0xef0DCc839c1490cEbC7209BAa11f46cfe83805ab);\n\n        // https://github.com/foundry-rs/foundry/issues/5367 can't vm.expectRevert\n        // vm.expectRevert(\"SafeERC20: ERC20 operation did not succeed\");\n        zrx.safeTransfer(address(this), 123); //revert\n\n        vm.stopPrank();\n    }\n\n    receive() external payable {}\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/Returnfalse.sol",
+    "mitigation": "Use OpenZeppelin’s SafeERC20 library and change transfer to safeTransfer."
+  }
+}

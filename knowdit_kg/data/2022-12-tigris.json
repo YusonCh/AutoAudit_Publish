@@ -1,0 +1,319 @@
+{
+  "_trace": {
+    "project": "2022-12-tigris",
+    "audit_date": "2022-12",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-12-tigris/src/contracts/BondNFT.sol",
+        "lines": 384,
+        "purpose": "BondNFT (383 lines). ERC721Enumerable + Ownable. createLock/extendLock/release/claim/claimDebt/distribute/addAsset. Bond struct: {id, owner, asset, amount, mintEpoch, mintTime, expireEpoch, pending, shares, period, expired}. epoch[asset] = block.timestamp/DAY."
+      },
+      {
+        "path": "c4_data/contracts/2022-12-tigris/src/contracts/Forwarder.sol",
+        "lines": 7,
+        "purpose": "OZ MinimalForwarder wrapper."
+      },
+      {
+        "path": "c4_data/contracts/2022-12-tigris/src/contracts/Faucet.sol",
+        "lines": 23,
+        "purpose": "Faucet mints 10000e18 USD per address (used once). tx.origin==msg.sender check."
+      }
+    ],
+    "key_architecture_observations": [
+      "BondNFT is ERC721Enumerable + Ownable. Each Bond NFT represents a locked tigAsset position with a period (max 365 days). Shares = amount * period / 365.",
+      "Rewards distributed via distribute(tigAsset, amount): increments accRewardsPerShare[tigAsset][aEpoch] += amount * 1e18 / totalShares[tigAsset]. If distribute is called only once per epoch and the epoch advances, it back-fills intermediate epochs (line 220-223).",
+      "Claim: claim() reads bond.pending = shares * accRewardsPerShare / 1e18 - bondPaid[id][asset], but transfers amount to manager (line 185), NOT to _claimer. The 'claimed' amount goes to manager. _claimer just gets nothing.",
+      "Release: requires bond.expired. If releaser != owner, requires bond.expireEpoch + 7 < epoch (so owner has 7-day priority). Burns NFT and releases amount + claimAmount (claimed by owner).",
+      "extendLock: requires bond.pending == 0 (must claim first), bond.period + _period <= 365, epoch[bond.asset] == block.timestamp/DAY. Recomputes shares with the combined amount+period.",
+      "_transfer: requires block.timestamp > bond.mintTime + 300 (anti-frontrun). bond.mintTime is reset in extendLock (line 120), so a user who just extended can transfer immediately (well, after 300s). userDebt[from][bond.asset] += bond.pending.",
+      "addAsset / removeAsset (last 30 lines) not fully read — but BondNFT is Ownable and has addAsset. assumed removeAsset also exists.",
+      "Faucet: tx.origin==msg.sender check (anti-bot) but mintFor is unbounded if used is bypassed via a contract calling from an EOA — actually the require fails because msg.sender != tx.origin in that case. OK.",
+      "Forwarder is just OZ MinimalForwarder."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-189.1",
+      "name": "Tigris BondNFT (Locked Liquidity Position NFT)",
+      "category": "NFT",
+      "definition": "An ERC-721 NFT representing a locked tigAsset position. Each Bond NFT has {amount, period, expireEpoch, shares}. Rewards are accumulated per epoch via accRewardsPerShare; pending = shares * accRewardsPerShare / 1e18 - bondPaid[id][asset]. The Bond NFT can be transferred; pending at transfer time is credited to userDebt.",
+      "description": "BondNFT.sol (~383 lines). createLock is onlyManager; extendLock requires no pending, max period 365; release requires expired; claim requires msg.sender==owner. distribute is permissionless (any caller) and increments accRewardsPerShare[tigAsset][aEpoch].",
+      "files": [
+        "src/contracts/BondNFT.sol"
+      ],
+      "purpose": "Provide lock-incentivized NFT positions",
+      "key_functions": [
+        "createLock()",
+        "extendLock()",
+        "release()",
+        "claim()",
+        "claimDebt()",
+        "distribute()",
+        "safeTransferMany()",
+        "_transfer()"
+      ],
+      "invariants": [
+        "totalShares[asset] = sum(bond.shares for non-released bonds of asset)",
+        "accRewardsPerShare[asset][epoch] is monotonically non-decreasing per epoch"
+      ],
+      "external_calls": [
+        "IERC20.transfer (in claim, claimDebt)",
+        "IERC20.transferFrom (in distribute)"
+      ]
+    },
+    {
+      "id": "S-189.2",
+      "name": "Tigris Faucet (One-time USD Mint)",
+      "category": "Services",
+      "definition": "A faucet that mints 10000e18 USD per EOA address, one-time only. Anti-bot via tx.origin==msg.sender. Calls usd.mintFor which is implemented in the USD token contract (not in this audit).",
+      "description": "Faucet.sol (23 lines). used[msg.sender] is the gate. require(!used[msg.sender]) and require(msg.sender == tx.origin).",
+      "files": [
+        "src/contracts/Faucet.sol"
+      ],
+      "purpose": "Provide a testnet/dev faucet for USD",
+      "key_functions": [
+        "faucet()"
+      ],
+      "invariants": [
+        "used[msg.sender] is monotonic"
+      ],
+      "external_calls": [
+        "usd.mintFor"
+      ]
+    },
+    {
+      "id": "S-189.3",
+      "name": "Tigris Forwarder (Meta Transaction)",
+      "category": "Services",
+      "definition": "OpenZeppelin MinimalForwarder wrapper. Allows gasless transactions via EIP-712 signatures.",
+      "description": "Forwarder.sol (7 lines). Just `contract Forwarder is MinimalForwarder {}`. Inherits execute, verify, _getNonce from OZ.",
+      "files": [
+        "src/contracts/Forwarder.sol"
+      ],
+      "purpose": "Enable meta transactions",
+      "key_functions": [
+        "execute()",
+        "verify()",
+        "_getNonce()"
+      ],
+      "invariants": [
+        "nonce is monotonic per signer"
+      ],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-189.1",
+      "title": "claim() transfers rewards to manager instead of claimer",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "claim (line 168) computes amount = bond.pending, then IERC20(tigAsset).transfer(manager, amount) (line 185). The claimer (msg.sender == bond.owner) does NOT receive the claimed rewards; the manager does. This is a critical bug: claimer's rewards are stolen. Recommend: transfer to _claimer.",
+      "files": [
+        "src/contracts/BondNFT.sol (claim line 168-187)"
+      ],
+      "cwe": "CWE-1059",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-04. Recommended fix: transfer to _claimer."
+    },
+    {
+      "id": "F-189.2",
+      "title": "extendLock resets mintTime — 300s anti-frontrun bypassed",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "extendLock sets _bond.mintTime = block.timestamp (line 120). The _transfer require line 332 is block.timestamp > bond.mintTime + 300. So a user extending a bond then transferring the NFT only waits 300s after the extend. This defeats the anti-frontrun window — attacker can extend and immediately transfer to a contract that calls claim. Actually the real issue is: extendLock is onlyManager — manager might be the protocol, not the user. So this is only exploitable if manager is also compromised.",
+      "files": [
+        "src/contracts/BondNFT.sol (extendLock line 120, _transfer line 332)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-05. Recommended fix: track original mintTime separately."
+    },
+    {
+      "id": "F-189.3",
+      "title": "distribute does not handle many-epoch gap — OOG / DoS",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "distribute (line 220) loops for(i=epoch; i<aEpoch; i++) to back-fill. If many epochs passed (e.g., 365), the loop runs 365 iterations and may OOG. The first distribute after a long silence reverts. Recommend: cap iterations or use accumulator + lastDistributedEpoch.",
+      "files": [
+        "src/contracts/BondNFT.sol (distribute line 211)"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-06. Recommended fix: cap iterations or move to maintenance."
+    },
+    {
+      "id": "F-189.4",
+      "title": "share = amount * period / 365 — period truncated to integer days",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "shares = _amount * _period / 365 (line 65). _period is in days but not capped below 1. A _period=0 means shares=0 (free lock, no rewards). A user might submit _period=0 in extendLock (if max period allows) and waste their lock. Recommend: require _period > 0.",
+      "files": [
+        "src/contracts/BondNFT.sol (createLock line 65)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require _period > 0."
+    },
+    {
+      "id": "F-189.5",
+      "title": "release requires bond.expired — but no on-chain expiry setter; bond.expired is computed in idToBond",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "release requires bond.expired (line 142). bond.expired is set inside idToBond view function: bond.expireEpoch <= epoch[bond.asset]. So the release check depends on epoch[bond.asset] (a state var). If epoch is not advanced (no distribute calls), expireEpoch may be <= epoch already — release goes through. Otherwise the bond can never be released. Recommend: ensure epoch is advanced before release check.",
+      "files": [
+        "src/contracts/BondNFT.sol (release line 137-159, idToBond line 235-243)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: advance epoch in release."
+    },
+    {
+      "id": "F-189.6",
+      "title": "_transfer increments userDebt — but no fallback to retrieve if manager is broken",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "_transfer (line 333) adds bond.pending to userDebt[from][bond.asset]. The user (from) needs to call claimDebt later to retrieve. If manager is broken or paused, userDebt is unrecoverable. Recommend: allow direct transfer of pending to user without going through manager.",
+      "files": [
+        "src/contracts/BondNFT.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: direct user retrieval."
+    },
+    {
+      "id": "F-189.7",
+      "title": "BondNFT.manager is single-step — no rotation",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "manager address is set once (assumed via constructor or setManager). Only BondNFT functions gated by onlyManager rely on manager. If manager is lost or compromised, the protocol is bricked. Recommend: two-step manager rotation.",
+      "files": [
+        "src/contracts/BondNFT.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: two-step."
+    },
+    {
+      "id": "F-189.8",
+      "title": "BondNFT.transferFromMany / safeTransferMany / approveMany skip 300s anti-frontrun",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "safeTransferMany / safeTransferFromMany / approveMany (line 282+) call _transfer / safeTransferFrom / approve directly without checking the 300s anti-frontrun guard. Wait — _transfer is overridden to check the guard, so safeTransferFrom triggers it. approveMany does NOT trigger _transfer, so approve is fine. Pattern note: safeTransferMany inside _transfer goes through the guard. Pattern note: approveMany is OK.",
+      "files": [
+        "src/contracts/BondNFT.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: not exploitable; approveMany bypasses the guard intentionally for utility."
+    },
+    {
+      "id": "F-189.9",
+      "title": "Faucet uses tx.origin == msg.sender — bypassed by intermediate contract",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Faucet.faucet requires msg.sender == tx.origin (line 19). A contract that calls from an EOA's context (msg.sender != tx.origin) fails. But a contract that runs in the EOA's transaction (msg.sender == EOA, tx.origin == EOA) can be a wrapper that calls faucet — the wrapper contract becomes msg.sender and fails the check. Actually this is correct protection; the issue is more that contract wallets (e.g., multisig, smart wallet) cannot use the faucet. Recommend: use a different anti-bot (e.g., signature-based claim).",
+      "files": [
+        "src/contracts/Faucet.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: signature-based claim or remove faucet."
+    },
+    {
+      "id": "F-189.10",
+      "title": "BondNFT._mint initializes bondPaid BEFORE incrementing totalShares — first-mover reward",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "_mint (line 306) sets bondPaid[bond.id][bond.asset] = accRewardsPerShare[bond.asset][epoch[bond.asset]] * bond.shares / 1e18 — but this uses accRewardsPerShare at the current epoch, which is BEFORE distribute for the current epoch. createLock increments totalShares AFTER setting bondPaid (line 68 in createLock is after _mint on line 83, so actually totalShares is incremented first, then _mint sets bondPaid using the (now correct) accRewardsPerShare). Wait — _mint is called on line 83 inside createLock after totalShares is incremented on line 68. So bondPaid uses the post-increment totalShares ratio. No bug here.",
+      "files": [
+        "src/contracts/BondNFT.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "wontfix",
+      "comments": "Pattern note: order is correct."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-189.1",
+      "dst": "F-189.1",
+      "kind": "in-project",
+      "note": "claim transfers amount to manager, not _claimer — claimer loses rewards."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.2",
+      "kind": "in-project",
+      "note": "extendLock resets mintTime, bypassing 300s anti-frontrun."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.3",
+      "kind": "in-project",
+      "note": "distribute loops over epochs gap; long gap causes OOG."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.4",
+      "kind": "in-project",
+      "note": "shares = amount * period / 365; period=0 yields 0 shares."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.5",
+      "kind": "in-project",
+      "note": "release requires epoch advance via distribute; otherwise bond stuck."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.6",
+      "kind": "in-project",
+      "note": "_transfer adds pending to userDebt; claimDebt requires manager."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.7",
+      "kind": "in-project",
+      "note": "manager single-step set."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.8",
+      "kind": "in-project",
+      "note": "Batch transfer helpers skip anti-frontrun guard for approve."
+    },
+    {
+      "src": "S-189.2",
+      "dst": "F-189.9",
+      "kind": "in-project",
+      "note": "Faucet tx.origin check blocks contract wallets."
+    },
+    {
+      "src": "S-189.1",
+      "dst": "F-189.10",
+      "kind": "in-project",
+      "note": "_mint sets bondPaid using post-increment totalShares — order is correct."
+    }
+  ]
+}

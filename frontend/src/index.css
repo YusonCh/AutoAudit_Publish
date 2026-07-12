@@ -1,0 +1,24 @@
+@import "./styles/theme.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply m-0 min-h-screen bg-bg-light text-text-light antialiased dark:bg-bg-dark dark:text-text-dark;
+    font-family: Inter, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-brand-dark ring-offset-2 ring-offset-bg-light dark:ring-offset-bg-dark;
+  }
+}
+
+@layer components {
+  .app-card {
+    @apply rounded-app-md bg-surface-light p-6 shadow-app-card transition-all duration-300 ease-smooth dark:bg-surface-dark;
+  }
+  .app-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+  }
+}

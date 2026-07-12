@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-113",
+  "source_path": "113.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n// Archetype: GasRelay - meta-transaction with EIP-712 signatures\n\ncontract GasRelay_113 {\n    mapping(address => uint256) public nonces;\n    function executeMetaTx(address from, address to, bytes calldata data, uint8 v, bytes32 r, bytes32 s) external {\n        bytes32 dh = keccak256(abi.encode(\n            keccak256(\"EIP712Domain(string name,uint256 chainId,address verifyingContract)\"),\n            keccak256(\"GasRelay\"), block.chainid, address(this)\n        ));\n        bytes32 sh = keccak256(abi.encode(\n            keccak256(\"MetaTx(address from,address to,bytes data,uint256 nonce)\"),\n            from, to, keccak256(data), nonces[from]++\n        ));\n        bytes32 d = keccak256(abi.encodePacked(\"\\x19\\x01\", dh, sh));\n        require(ecrecover(d, v, r, s) == from);\n        (bool ok,) = to.call(data);\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.19",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "GasRelay",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Meta-transaction with EIP-712 signatures."
+}

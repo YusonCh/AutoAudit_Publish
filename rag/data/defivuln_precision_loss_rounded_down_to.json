@@ -1,0 +1,22 @@
+{
+  "id": "defivuln_precision_loss_rounde",
+  "slug": "precisionlossro_precisionlossro",
+  "vuln_type": "Precision Loss - Rounded Down To Zero",
+  "protocol_name": "Precision Loss - Rounded down to zero",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Support all the ERC20 tokens, as those tokens may have different decimal places. For example, USDT and USDC have 6 decimals. So, in the calculations, one must be careful. Mitigation: Avoid any situation that if the numerator is smaller than the denominator, the result will be zero. Rounding down related issues can be avoided in many ways: 1.Using libraries for rounding up/down as expected 2.Requiring result is not zero or denominator is <= numerator 3.Refactor operations for avoiding first divid",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n\n/*\nName: Precision Loss - rounding down to zero\n\nDescription:\nSupport all the ERC20 tokens, as those tokens may have different decimal places. \nFor example, USDT and USDC have 6 decimals. So, in the calculations, one must be careful.\n\nMitigation:  \nAvoid any situation that if the numerator is smaller than the denominator, the result will be zero.\nRounding down related issues can be avoided in many ways:\n    1.Using libraries for rounding up/down as expected\n    2.Requiring result is not zero or denominator is <= numerator\n    3.Refactor operations for avoiding first dividing then multiplying, when first dividing then multiplying, precision lost is amplified\n\n\nREF:\nhttps://twitter.com/1nf0s3cpt/status/1675805135061286914\nhttps://github.com/sherlock-audit/2023-02-surge-judging/issues/244\nhttps://github.com/sherlock-audit/2023-02-surge-judging/issues/122\nhttps://dacian.me/precision-loss-errors#heading-rounding-down-to-zero\n*/\n\ncontract ContractTest is Test {\n    SimplePool SimplePoolContract;\n\n    function setUp() public {\n        SimplePoolContract = new SimplePool();\n    }\n\n    function testRounding_error() public view {\n        SimplePoolContract.getCurrentReward();\n    }\n\n    receive() external payable {}\n}\n\ncontract SimplePool {\n    uint public totalDebt;\n    uint public lastAccrueInterestTime;\n    uint public loanTokenBalance;\n\n    constructor() {\n        totalDebt = 10000e6; //debt token is USDC and has 6 digit decimals.\n        lastAccrueInterestTime = block.timestamp - 1;\n        loanTokenBalance = 500e18;\n    }\n\n    function getCurrentReward() public view returns (uint _reward) {\n        // Get the time passed since the last interest accrual\n        uint _timeDelta = block.timestamp - lastAccrueInterestTime; //_timeDelta=1\n\n        // If the time passed is 0, return 0 reward\n        if (_timeDelta == 0) return 0;\n\n        // Calculate the supplied value\n        // uint _supplied = totalDebt + loanTokenBalance;\n        //console.log(_supplied);\n        // Calculate the reward\n        _reward = (totalDebt * _timeDelta) / (365 days * 1e18);\n        console.log(\"Current reward\", _reward);\n\n        // 31536000 is the number of seconds in a year\n        // 365 days * 1e18 = 31_536_000_000_000_000_000_000_000\n        //_totalDebt * _timeDelta / 31_536_000_000_000_000_000_000_000\n        // 10_000_000_000 * 1 / 31_536_000_000_000_000_000_000_000 // -> 0\n        _reward;\n    }\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/Precision-loss.sol",
+    "mitigation": "Avoid any situation that if the numerator is smaller than the denominator, the result will be zero. Rounding down related issues can be avoided in many ways: 1.Using libraries for rounding up/down as expected 2.Requiring result is not zero or denominator is <= numerator 3.Refactor operations for avoiding first dividing then multiplying, when first dividing then multiplying, precision lost is amplified REF: https://twitter.com/1nf0s3cpt/status/1675805135061286914 https://github.com/sherlock-au..."
+  }
+}

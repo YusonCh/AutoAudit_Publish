@@ -1,0 +1,345 @@
+{
+  "_trace": {
+    "project": "2021-04-meebits",
+    "audit_date": "2021-04",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2021-04-meebits/src/Beebots.sol",
+        "lines": 661,
+        "purpose": "Primary NFT + marketplace contract — all interfaces, SafeMath, ERC721, minting, market logic"
+      },
+      {
+        "path": "c4_data/reports/2021-04-meebits.md",
+        "lines": 1091,
+        "purpose": "Full audit report with 85 findings (High/Medium/Low/Gas/Informational)"
+      }
+    ],
+    "key_architecture_observations": [
+      "Beebots.sol contains three logically distinct subsystems in one contract: (1) ERC721 NFT with custom enumerable and metadata support, (2) a Dutch-auction public sale with time-declining price (line 331-339 getPrice()), and (3) an on-chain p2p marketplace for ETH+NFT swaps with EIP-712-style signed offers (lines 523-647). This tight coupling amplifies risk: a vulnerability in any subsystem affects all three.",
+      "The custom SafeMath library (lines 31-71) uses assert() instead of require() on overflow checks (lines 41, 59, 68), consuming all gas on failure rather than returning unused gas — this is a behavioral deviation from OZ SafeMath and was flagged as L-17.",
+      "The randomIndex() function (lines 307-328) uses block.difficulty + block.timestamp + msg.sender + nonce as entropy source — all manipulable by miners/attackers. The nonce increments but never resets (G-30, H-74, H-85). Additionally, nonce is never read from storage in any other function, making it a dead variable incrementing to infinity (H-52, L-11, L-64, L-80).",
+      "The verify() function (lines 556-576) performs EIP-191 signature verification using ecrecover but never checks that signer != address(0). Since ecrecover returns address(0) on invalid signatures, verify() will return true for any invalid signature when signer is passed as address(0). This is the root cause of the critical arbitrary-transfer finding (H-4, H-77).",
+      "TOKEN_LIMIT is hardcoded to 30 and SALE_LIMIT to 20 (lines 117-118) — these are test values that would produce a nearly-instantaneous sale in production. No guard prevents these from being used as-is in production (H-24, H-25).",
+      "The market's acceptTrade() function (lines 619-647) performs ETH movement via internal ethBalance accounting (not direct transfer), but the withdraw() function (lines 649-654) uses .transfer() with a 2300-gas stipend, which will irreversibly fail for smart-contract wallets post-Berlin hardfork (M-2, L-14, L-19).",
+      "The ownerOf() function (lines 285-287) returns idToOwner[_tokenId] directly without checking if it is address(0), violating ERC-721 spec which requires reverting for non-existent tokens. An uninitialized tokenId returns address(0) as owner — this is the root precondition for the H-4/H-77 exploit.",
+      "The tokenByIndex() function (lines 461-464) uses require(index > 0 && index < TOKEN_LIMIT) which excludes index 0 AND index TOKEN_LIMIT-1, preventing enumeration of the last minted token (H-47, H-48, M-73). The function also simply returns its input unchanged rather than looking up the token at that index (I-16).",
+      "No events are emitted in: pauseMarket() (line 230, H-38), sealContract() (line 235, H-39), devMint() (line 342, H-42), deposit() when value is 0 (line 656, I-58). Missing SaleBegins event parameters (L-37). The SaleBegins event (line 105) takes no parameters, making off-chain sale tracking difficult.",
+      "The mintWithAlphaOrBeta() function (line 355) uses createVia parameter 0 as sentinel for public-sale mint (line 389), but the validation require(_createVia > 0 && _createVia <= 600) correctly rejects 0. However, after sale ends getPrice() returns 0 (line 335), and mint() at line 379 only requires msg.value >= 0, enabling free minting of remaining tokens (M-75, L-53)."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-195.1",
+      "name": "Beebots ERC-721 NFT",
+      "category": "NFT Marketplace",
+      "definition": "Beebots is a Solidity 0.7.6 ERC-721 NFT contract implementing a custom non-fungible token with its own marketplace, Dutch-auction public sale, and community-grant minting program — all bundled into a single smart contract without any external library dependencies beyond inline interfaces.",
+      "description": "The Beebots contract implements the full ERC-721 interface (balanceOf, ownerOf, transferFrom, approve, setApprovalForAll, safeTransferFrom) plus ERC-721 Enumerable (totalSupply, tokenByIndex, tokenOfOwnerByIndex) and ERC-721 Metadata (name, symbol, tokenURI). Ownership is tracked via the idToOwner mapping (line 124). The contract uses a custom SafeMath clone (lines 31-71) and inline interface definitions for IERC165, IERC721, BetaToken, and ERC721TokenReceiver. Token enumeration is broken: tokenByIndex() (line 461) returns its input unchanged rather than looking up the token at a given index, and its bounds check require(index > 0 && index < TOKEN_LIMIT) excludes both index 0 and the last valid index. Owner enumeration uses ownerToIds and idToOwnerIndex to maintain per-owner token lists with O(1) removal via swap-and-pop (lines 416-430). A reentrancy guard (line 174-181) protects all minting entry points.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "purpose": "Core NFT contract holding all token state and business logic for minting, transfers, and trading",
+      "key_functions": [
+        "randomIndex() line 307: pseudo-random token ID selection using keccak256(nonce, msg.sender, block.difficulty, block.timestamp) with swap-and-pop indices tracking",
+        "ownerOf(uint256 _tokenId) line 285: returns idToOwner[_tokenId] with NO zero-address check — violates ERC-721 spec",
+        "transferFrom(address _from, address _to, uint256 _tokenId) line 261: calls _transfer() which uses idToOwner to validate owner",
+        "_mint(address _to, uint createdVia) line 392: internal minting that assigns random ID, updates all mappings, emits Mint and Transfer events",
+        "tokenByIndex(uint256 index) line 461: broken — requires index > 0 && index < TOKEN_LIMIT but returns index unchanged instead of looking up the token"
+      ],
+      "invariants": [
+        "numTokens always equals total count of owned tokens across all owners",
+        "For every non-zero idToOwner entry, idToOwnerIndex[_tokenId] is a valid index into ownerToIds[idToOwner[_tokenId]]",
+        " TOKEN_LIMIT (30) is never exceeded: require(numTokens < TOKEN_LIMIT) at line 394",
+        "SALE_LIMIT (20) is never exceeded: require(numSales < SALE_LIMIT) at line 381",
+        "creatorNftMints[_createVia] is 0 before mintWithAlphaOrBeta and increments by 1 after"
+      ],
+      "external_calls": [
+        "IERC721(alpha).ownerOf(alphaId) at line 364 — checks alpha NFT ownership during community grant minting",
+        "BetaToken(beta).tokenOwner(betaId) at line 370 — checks beta NFT ownership during community grant minting",
+        "ERC721TokenReceiver(_to).onERC721Received() at line 444 — safe-transfer callback to receiving contracts"
+      ]
+    },
+    {
+      "id": "S-195.2",
+      "name": "Dutch Auction Public Sale",
+      "category": "NFT Marketplace",
+      "definition": "A time-decaying Dutch auction where the NFT mint price starts at an admin-set price and linearly decreases to 0 over saleDuration seconds. Once the sale duration expires, getPrice() returns 0, enabling free minting of all remaining tokens.",
+      "description": "The public sale is started by the deployer calling startSale(_price, _saleDuration) (line 215), which records the price, duration, and start timestamp, sets publicSale=true, and emits SaleBegins(). The getPrice() function (lines 331-339) computes: if elapsed > saleDuration return 0; else return (saleDuration - elapsed) * price / saleDuration. This is a pure linear interpolation that reaches 0 at the end of the sale window. The mint() function (line 379) requires msg.value >= salePrice, so after the sale ends anyone can mint remaining tokens for free. This is further exploitable because the nonce used in randomIndex() is never reset between mints, so the 'random' sequence is predictable after observing previous mints. The contract uses .transfer() at line 387 to send the sale price to beneficiary — this will fail for smart-contract buyers.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "purpose": "Dutch auction sale mechanism for minting Beebots NFTs with ETH payment",
+      "key_functions": [
+        "startSale(uint _price, uint _saleDuration) line 215: deployer-only, sets price/duration, marks publicSale=true",
+        "getPrice() line 331: returns (saleDuration - elapsed) * price / saleDuration, or 0 after sale ends",
+        "mint() line 379: payable entry point, checks publicSale + SALE_LIMIT + price, transfers ETH, increments numSales, calls _mint()",
+        "devMint(uint quantity, address recipient) line 342: deployer bulk minting without ETH payment, no event emitted"
+      ],
+      "invariants": [
+        "salePrice monotonically decreases with time (linear decay)",
+        "numSales increments exactly once per successful mint() call",
+        "salePrice is always >= 0"
+      ],
+      "external_calls": [
+        "msg.sender.transfer(msg.value.sub(salePrice)) at line 385 — refunds overpayment to buyer",
+        "beneficiary.transfer(salePrice) at line 387 — payment to project (uses .transfer(), not .call())"
+      ]
+    },
+    {
+      "id": "S-195.3",
+      "name": "On-Chain P2P NFT Marketplace (acceptTrade / tradeValid)",
+      "category": "NFT Marketplace",
+      "definition": "An on-chain OTC marketplace embedded in Beebots.sol enabling trustless p2p swaps of ETH + NFT lists between any two parties. Makers create signed Offer structs; takers call acceptTrade with the signature. The system supports open offers (taker=address(0)), specific-taker offers, ETH-only trades, NFT-only trades, and mixed ETH+NFT trades.",
+      "description": "The market uses EIP-191 signed offers. The Offer struct (lines 523-532) contains: maker, taker, makerWei, makerIds[], takerWei, takerIds[], expiry, salt. hashOffer() (line 534) hashes the packed offer (with separate keccak of the token-ID arrays to prevent front-running via array mutation). hashToVerify() (line 552) wraps the offer hash in the Ethereum signed-message prefix. verify() (line 556) recovers the signer via ecrecover and compares it to the expected signer. The critical vulnerability is in verify(): it never checks signer != address(0), so when ecrecover returns address(0) for an invalid signature, verify() returns true. Combined with ownerOf() returning address(0) for unminted tokens, tradeValid() (line 578) can be made to return true for address(0) as maker, allowing arbitrary transfer of any unminted NFT via the NFT-ownership check loop at line 596: require(idToOwner[makerIds[i]] == maker). The nonce field in offers is never validated against a global nonce variable — it is merely included in the hash for uniqueness (H-52, L-11, L-64).",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "purpose": "On-chain OTC marketplace for peer-to-peer ETH and NFT swaps with signed offers",
+      "key_functions": [
+        "hashOffer(Offer memory offer) line 534: creates unique hash of offer contents including nested hash of token arrays",
+        "verify(address signer, bytes32 hash, bytes signature) line 556: EIP-191 sig verification via ecrecover — CRITICAL: no zero-address check for signer",
+        "tradeValid(...) line 578: validates cancellation, signature, expiry, ETH balances, NFT ownership for both maker and taker",
+        "acceptTrade(...) line 619: executes the trade — updates ethBalance, transfers NFTs, marks offer cancelled, emits Trade event",
+        "cancelOffer(...) line 611: maker-only cancellation that sets cancelledOffers[hash]=true"
+      ],
+      "invariants": [
+        "For any accepted trade, the sum of ETH and NFT assets is conserved: maker receives exactly what taker offered, taker receives exactly what maker offered",
+        "No offer can be accepted twice: cancelledOffers[hash] is set to true after acceptTrade at line 645",
+        "ETH can only leave a user's ethBalance via withdraw() or acceptTrade(), never directly",
+        "Only the maker (or anyone, for open offers) can cancel an offer"
+      ],
+      "external_calls": [
+        "No external contract calls — all market logic is internal to Beebots, but .transfer() calls are made to EOA addresses (msg.sender, beneficiary, offer.maker)"
+      ]
+    },
+    {
+      "id": "S-195.4",
+      "name": "Community Grant Alpha/Beta NFT Minting",
+      "category": "NFT Marketplace",
+      "definition": "A whitelist minting phase where owners of CryptoPhunks (alpha, IDs 1-400) or another NFT (beta, IDs 0-599) could mint Beebots NFTs before the public sale. Each alpha/beta NFT could mint exactly one Beebots. The mechanism uses off-chain allowlists enforced by the contract checking on-chain ownership.",
+      "description": "mintWithAlphaOrBeta(uint _createVia) (line 355) accepts a _createVia parameter in range 1-600. Values 1-400 represent beta IDs (0-based: _createVia - 1), values 401-600 represent alpha IDs (alphaId = _createVia - 400). For beta tokens, it calls BetaToken(beta).tokenOwner(betaId) to verify the caller owns the beta NFT. For alpha tokens, it calls IERC721(alpha).ownerOf(alphaId). creatorNftMints[_createVia] tracks whether that alpha/beta has already been used to mint (initialized to 0, incremented to 1). The reentrancy guard protects this function. After endCommunityGrant() is called (line 224), communityGrant becomes false and this function becomes unusable. Note: the comment at line 362 incorrectly computes alphaId as _createVia - 400, but _createVia 401 would give alphaId=1, and _createVia 400 would incorrectly try to look up betaId=-1 — however the require(_createVia > 0 && _createVia <= 600) at line 357 prevents _createVia=400 from passing the beta branch since 400 > 400 is false, so the code is safe despite the confusing comment (M-44).",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "purpose": "Pre-sale minting program for community members holding alpha/beta NFTs",
+      "key_functions": [
+        "mintWithAlphaOrBeta(uint _createVia) line 355: validates ownership of alpha/beta NFT, increments creatorNftMints, calls _mint()",
+        "endCommunityGrant() line 224: deployer-only toggle that disables community grant minting",
+        "BetaToken(beta).tokenOwner(uint index) line 370: custom interface call to check beta ownership",
+        "IERC721(alpha).ownerOf(uint256 tokenId) line 364: ERC721 ownerOf call to check alpha ownership"
+      ],
+      "invariants": [
+        "creatorNftMints[_createVia] is 0 before first mintWithAlphaOrBeta with that _createVia",
+        "Each alpha/beta NFT can only mint once: creatorNftMints is incremented and checked before minting",
+        "communityGrant must be true for mintWithAlphaOrBeta to succeed"
+      ],
+      "external_calls": [
+        "BetaToken(beta).tokenOwner(betaId) at line 370 — external call to beta NFT contract",
+        "IERC721(alpha).ownerOf(alphaId) at line 364 — external call to alpha NFT contract"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-195.1",
+      "title": "verify() does not check signer != address(0) — arbitrary transfer of unminted NFTs via tradeValid()",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "The verify() function (line 556) uses ecrecover to recover a signer from a signature but never checks that the recovered signer is not address(0). Since ecrecover silently returns address(0) for invalid signatures, verify() will return true when signer is passed as address(0) and any arbitrary signature is provided. Combined with ownerOf() (line 285) returning address(0) for unminted tokens, the tradeValid() function (line 578) will erroneously return true when maker=address(0) and makerIds contains unminted token IDs. An attacker can call acceptTrade() (line 619) with maker=address(0), makerIds=[unminted_token_id], and an invalid signature, to arbitrarily transfer any unminted NFT to themselves. The sponsor commented 'Wow, this exploit is absolutely stunning.'",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-347",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "Root cause: verify() at line 556 returns signer == ecrecover(hash, v, r, s) without any check that signer != address(0). This is the exact vulnerability described in H-4 and H-77 (two reports of the same issue). Recommended fix: add require(signer != address(0), 'Cannot verify signatures from 0x0') inside verify(), and/or add require(maker != address(0), 'Maker 0x0 not allowed') inside tradeValid(). The Beebots repo (unlike the parent Meebits repo) shares this same vulnerability since Beebots.sol is the audited code."
+    },
+    {
+      "id": "F-195.2",
+      "title": "ownerOf() returns address(0) for non-existent tokens instead of reverting — violates ERC-721 spec",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "The ownerOf() function (line 285) directly returns idToOwner[_tokenId] without any check for address(0). Per the ERC-721 specification (EIP-721), ownerOf() must revert for non-existent tokens. This means unminted tokens appear to be owned by address(0), which is the critical precondition enabling F-195.1. Any off-chain tool or smart contract relying on ownerOf() to determine if a token exists will incorrectly treat all unminted tokens as owned by the zero address.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-703",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "H-41, L-7, L-62, L-72 all report variants of this issue. The code at line 285-287 reads: _owner = idToOwner[_tokenId]; return _owner; with no validation. The validNFToken modifier (line 199) does check idToOwner[_tokenId] != address(0), but this modifier is NOT applied to ownerOf(). Recommended fix: apply validNFToken modifier or add require(_owner != address(0)) in ownerOf()."
+    },
+    {
+      "id": "F-195.3",
+      "title": "getPrice() returns 0 after sale ends — free minting of remaining NFTs",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "The getPrice() function (line 331-339) returns (saleDuration - elapsed) * price / saleDuration during the sale, but returns 0 when elapsed >= saleDuration. The mint() function (line 379) only checks msg.value >= salePrice. After the sale ends, salePrice = 0, so anyone can call mint() to mint remaining tokens for free, limited only by SALE_LIMIT - numSales remaining mints. An attacker can deploy a smart contract to claim all remaining NFTs in a single transaction after the sale window expires.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "M-75 and L-53 are duplicate reports of this issue. The code at line 333-336 reads: if (elapsed > saleDuration) { return 0; } else { return saleDuration.sub(elapsed).mul(price).div(saleDuration); }. After sale, msg.value >= 0 is always satisfied. Recommended fix: change getPrice() to revert when elapsed >= saleDuration, or add a require(block.timestamp <= saleStartTime.add(saleDuration)) in mint()."
+    },
+    {
+      "id": "F-195.4",
+      "title": "randomIndex() uses predictable on-chain entropy — miners/attackers can manipulate token assignment",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "The randomIndex() function (line 307) computes token IDs using keccak256(abi.encodePacked(nonce, msg.sender, block.difficulty, block.timestamp)). All four inputs are fully or partially controllable: msg.sender is known, block.difficulty is manipulable by miners, block.timestamp is manipulable within a ~15-second window, and nonce is a global counter starting at 0 that increments without being read elsewhere. An attacker can front-run mint transactions, or a miner can reorder blocks, to bias the random index toward desired token IDs. The nonce is never reset, never read outside randomIndex(), and its SafeMath.add() return value is discarded at line 325.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-338",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "G-30, H-74, H-85, M-81 all report variants of this issue. The nonce is also never used for replay protection (H-52, L-11, L-64, L-80), making it a dead variable that just wastes gas on every mint. Recommended fix: use commit-reveal scheme, Chainlink VRF, or block.coinbase as an additional entropy source. Also fix the unused nonce return: change nonce.add(1) to nonce = nonce.add(1) at line 325."
+    },
+    {
+      "id": "F-195.5",
+      "title": "TOKEN_LIMIT=30 and SALE_LIMIT=20 are test values — would cause near-instantaneous sale in production",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The contract is deployed with hardcoded TOKEN_LIMIT = 30 and SALE_LIMIT = 20 (lines 117-118). Comments indicate these are for testing only (22k and ~9k for production). If these values are deployed as-is in production, the entire public sale (20 NFTs) would be exhausted within seconds of the sale start, front-run by bots. No mechanism exists to update these constants post-deployment.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-912",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "H-24 and H-25 are duplicate reports. The code reads: uint public constant TOKEN_LIMIT = 30; uint public constant SALE_LIMIT = 20; // 30 for testing, 22k for prod. Since these are immutable constants, they cannot be changed after deployment. The deployer must replace these literal values before production deployment."
+    },
+    {
+      "id": "F-195.6",
+      "title": "withdraw() uses .transfer() with 2300-gas stipend — will permanently fail for smart-contract wallets",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "The withdraw() function (line 649) uses msg.sender.transfer(amount) to send ETH. The .transfer() method forwards only 2300 gas, which is insufficient for most smart-contract wallets (especially those using proxy patterns, or with non-trivial fallback functions, or after the Berlin hardfork EIP-2929 increased cold-access gas costs). This means any user who is a smart contract (e.g., a multisig, Argent wallet, or Gnosis Safe) will be permanently unable to withdraw their ethBalance from the marketplace.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-703",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "M-2, M-45, M-50, L-14, L-19 all report this issue. The code at line 652 reads: msg.sender.transfer(amount); Recommended fix: replace with (bool success,) = msg.sender.call{value: amount}(''); require(success). The same issue exists at line 385 (refund) and line 387 (beneficiary payment), though those are less critical since they are one-time actions."
+    },
+    {
+      "id": "F-195.7",
+      "title": "SafeMath uses assert() instead of require() — consumes all gas on overflow failure",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "The custom SafeMath library (lines 31-71) uses assert() for overflow/underflow checks instead of require(). assert() is intended for invariants that should never fail; when it does fail, it consumes all remaining gas (rather than refunding unused gas like require()). This is a behavioral deviation from OpenZeppelin's SafeMath and causes unnecessarily high gas costs for failure paths. The affected functions are mul() at line 41, sub() at line 59, and add() at line 68.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-835",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "L-17. The code reads: assert(c / a == b) at line 41, assert(b <= a) at line 59, assert(c >= a) at line 68. Recommended fix: replace assert with require for mul() and sub(); for add() the assert is technically correct for detecting overflow (since add wraps in Solidity 0.7.6) but require is still preferred. Also note the library is a clone-and-own from OZ, missing upstream bug fixes (M-22)."
+    },
+    {
+      "id": "F-195.8",
+      "title": "pauseMarket() does not pause cancelOffer() — users can cancel during market pause",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "The pauseMarket() function (line 230) sets marketPaused = _paused but does not affect cancelOffer(). During a market pause, cancelOffer() remains callable, allowing makers to cancel their open offers even when the deployer has halted the market. This undermines the purpose of the pause mechanism, which is presumably to freeze the market state during an emergency. Additionally, tradeValid() (line 578) is a view function callable by anyone at any time and is not gated by marketPaused (L-57).",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-703",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "M-59 and L-57. The code at line 230 reads: marketPaused = _paused; with no effect on cancelOffer() or tradeValid(). Recommended fix: add marketPaused checks to cancelOffer() and tradeValid(), or add a require(!marketPaused) check in cancelOffer()."
+    },
+    {
+      "id": "F-195.9",
+      "title": "No events emitted in critical deployer functions — total lack of auditability for key state changes",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Several critical state-changing functions do not emit any events, making it impossible to track them off-chain: pauseMarket() (line 230) — no event emitted when market is paused/unpaused; sealContract() (line 235) — no event when contract is permanently sealed; devMint() (line 342) — no event when deployer mints arbitrary NFTs; deposit() (line 656) emits Deposit even when amount is 0 (I-58). Without events, off-chain monitoring tools and block explorers cannot detect these actions.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-778",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "H-38, H-39, H-42. The code: pauseMarket() at line 230-233 has no event; sealContract() at line 235-237 has no event; devMint() at line 342-346 has no event. Recommended fix: add PauseMarket(bool paused) event to pauseMarket(), add ContractSealed() event to sealContract(), add DevMint(uint quantity, address recipient, uint[] tokenIds) event to devMint(). Also fix Deposit event to require amount > 0."
+    },
+    {
+      "id": "F-195.10",
+      "title": "Missing zero-address validation in constructor — beneficiary and contract references can be address(0)",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "The constructor (line 204) accepts _beta, _alpha, and _beneficiary addresses but performs no validation. If address(0) is accidentally passed as _beneficiary, all public-sale proceeds would be irretrievably sent to address(0) since the beneficiary is immutable. If _beta or _alpha are address(0), mintWithAlphaOrBeta() would make external calls to address(0), which would either revert or (for BetaToken at line 370) return address(0) — potentially allowing anyone to pass the ownership check.",
+      "files": ["c4_data/contracts/2021-04-meebits/src/Beebots.sol"],
+      "cwe": "CWE-293",
+      "owasp": "SCW0",
+      "checker": "manual-review",
+      "status": "not-mitigated",
+      "comments": "H-33, M-6, L-63, L-82. The constructor at lines 204-213 reads: deployer = msg.sender; beta = _beta; alpha = _alpha; beneficiary = _beneficiary; with no zero-address checks. Recommended fix: add require(_beneficiary != address(0)) and require(_beta != address(0)) and require(_alpha != address(0)) in the constructor."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-195.1",
+      "dst": "F-195.1",
+      "kind": "in-project",
+      "note": "Beebots NFT uses idToOwner mapping that defaults to address(0) for unminted tokens — the precondition for the verify() zero-address bypass exploit"
+    },
+    {
+      "src": "S-195.3",
+      "dst": "F-195.1",
+      "kind": "in-project",
+      "note": "The on-chain marketplace's verify() function (line 556) is the direct attack vector — it fails to check signer != address(0), enabling arbitrary NFT transfer via tradeValid()"
+    },
+    {
+      "src": "S-195.1",
+      "dst": "F-195.2",
+      "kind": "in-project",
+      "note": "ownerOf() at line 285 returns idToOwner[_tokenId] without zero-address check, directly causing unminted tokens to appear owned by address(0)"
+    },
+    {
+      "src": "S-195.2",
+      "dst": "F-195.3",
+      "kind": "in-project",
+      "note": "The Dutch auction getPrice() returns 0 after sale ends, enabling free minting via mint() which only checks msg.value >= salePrice"
+    },
+    {
+      "src": "S-195.2",
+      "dst": "F-195.5",
+      "kind": "in-project",
+      "note": "TOKEN_LIMIT=30 and SALE_LIMIT=20 are hardcoded test values in the public sale mechanism — if deployed unchanged, the entire sale exhausts in seconds"
+    },
+    {
+      "src": "S-195.1",
+      "dst": "F-195.4",
+      "kind": "in-project",
+      "note": "randomIndex() (line 307) uses block.difficulty + block.timestamp + msg.sender + nonce for randomness — directly determines token IDs for all minting paths including _mint()"
+    },
+    {
+      "src": "S-195.3",
+      "dst": "F-195.6",
+      "kind": "in-project",
+      "note": "The marketplace's withdraw() function (line 649) uses .transfer() for ETH withdrawal — smart contracts cannot receive via 2300-gas stipend, trapping their marketplace ethBalance"
+    },
+    {
+      "src": "S-195.1",
+      "dst": "F-195.7",
+      "kind": "in-project",
+      "note": "SafeMath library (lines 31-71) with assert() is used throughout the NFT contract for all arithmetic — affects token counting, balance tracking, and enumeration"
+    },
+    {
+      "src": "S-195.3",
+      "dst": "F-195.8",
+      "kind": "in-project",
+      "note": "The pauseMarket() mechanism (line 230) is part of the marketplace subsystem — it pauses acceptTrade() but leaves cancelOffer() and tradeValid() callable"
+    },
+    {
+      "src": "S-195.4",
+      "dst": "F-195.9",
+      "kind": "in-project",
+      "note": "devMint() is part of the community grant system — it lacks an event, making deployer minting activity invisible to off-chain monitors"
+    },
+    {
+      "src": "S-195.1",
+      "dst": "F-195.10",
+      "kind": "in-project",
+      "note": "Constructor initializes idToOwner mapping, beta/alpha NFT references, and beneficiary — missing zero-address checks on all three external references"
+    },
+    {
+      "src": "F-195.1",
+      "dst": "F-195.2",
+      "kind": "in-project",
+      "note": "F-195.2 (ownerOf returning address(0)) is a necessary precondition for F-195.1 (verify bypass via address(0) maker). Fixing F-195.2 alone would not fix F-195.1; both the verify() zero-address check AND ownerOf() validation are needed"
+    },
+    {
+      "src": "F-195.4",
+      "dst": "F-195.5",
+      "kind": "in-project",
+      "note": "The predictable randomness (F-195.4) combined with TOKEN_LIMIT=30 (F-195.5) means an attacker can cheaply enumerate and target specific low-index token IDs before the sale begins"
+    }
+  ]
+}

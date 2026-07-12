@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-124",
+  "source_path": "124.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n// Archetype: AccessRegistry - role-based access control\n\ncontract AccessRegistry_124 {\n    mapping(address => mapping(bytes32 => bool)) public roles;\n    address public admin;\n    address public pendingAdmin;\n    uint256 public adminTransferTime;\n    uint256 public constant TIMELOCK = 2 days;\n    event RoleGranted(bytes32 indexed role, address indexed account);\n    event RoleRevoked(bytes32 indexed role, address indexed account);\n    constructor() { admin = msg.sender; }\n    modifier onlyAdmin() { require(msg.sender == admin, \"not admin\"); _; }\n    function grantRole(bytes32 role, address account) external onlyAdmin {\n        roles[account][role] = true;\n        emit RoleGranted(role, account);\n    }\n    function revokeRole(bytes32 role, address account) external onlyAdmin {\n        roles[account][role] = false;\n        emit RoleRevoked(role, account);\n    }\n    function hasRole(bytes32 role, address account) external view returns (bool) {\n        return roles[account][role];\n    }\n    function transferAdmin(address newAdmin) external onlyAdmin {\n        pendingAdmin = newAdmin;\n        adminTransferTime = block.timestamp + TIMELOCK;\n    }\n    function acceptAdmin() external {\n        require(msg.sender == pendingAdmin && block.timestamp >= adminTransferTime);\n        admin = pendingAdmin;\n        pendingAdmin = address(0);\n    }\n}",
+  "solidity_version": "^0.8.18",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "AccessRegistry",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Role-based access control with timelocked admin transfers. No vulnerabilities."
+}

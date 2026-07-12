@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-100",
+  "source_path": "100.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.13;\n// Archetype: RoyaltyDistributor\n// Vulnerability: tx_origin_auth - tx.origin instead of msg.sender\n\ncontract RoyaltyDistributor_tx_origin_auth_100 {\n    address public owner;\n    mapping(address => uint256) public royalties;\n    constructor() { owner = msg.sender; }\n    function deposit(address creator) external payable { royalties[creator] += msg.value; }\n    // [VULN]: tx.origin for auth - attacker can trick user via malicious contract\n    function claimRoyalty() external {\n        require(tx.origin == owner);\n        uint256 a = royalties[msg.sender];\n        royalties[msg.sender] = 0;\n        (bool ok,) = msg.sender.call{value: a}(\"\");\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.13",
+  "vulnerabilities": [
+    {
+      "vuln_type": "tx_origin_auth",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "tx.origin used instead of msg.sender",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "RoyaltyDistributor",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. tx.origin used instead of msg.sender."
+}

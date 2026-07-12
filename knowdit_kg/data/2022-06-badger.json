@@ -1,0 +1,184 @@
+{
+  "semantics": [
+    {
+      "id": "S-146.1",
+      "name": "Badger Vault Strategy for Yield-Bearing Tokens",
+      "category": "Yield",
+      "definition": "A Vault contract that accepts deposits of yield-bearing tokens (e.g., Convex tokens, AURA, yearn vaults) and auto-compounds rewards (CVX, AURA, BADGER, bveCVX). Harvest collects rewards and swaps them back into the vault's share token.",
+      "description": "Badger Vault contracts (referenced from the report) manage per-strategy deposits. The strategy contract emits rewards via _harvest; rewards are converted to the underlying via Curve/Aerodrome pools. setStrategy can rotate the active strategy. _sendBadgerToTree forwards BADGER rewards to the Badger Tree for distribution.",
+      "files": [
+        "contracts-full/Vault.sol (referenced)",
+        "contracts-full/Strategy.sol (referenced)"
+      ],
+      "purpose": "Provide auto-compounding yield-bearing vaults",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "harvest()",
+        "setStrategy()",
+        "_sendBadgerToTree()"
+      ],
+      "invariants": [
+        "Sum of deposit shares == contract balance",
+        "Each harvest should increase the share price"
+      ],
+      "external_calls": ["Strategy", "Curve/Aerodrome pools", "Badger Tree", "CVX/AURA/BADGER tokens"]
+    },
+    {
+      "id": "S-146.2",
+      "name": "Badger Tree for Reward Distribution",
+      "category": "Yield",
+      "definition": "A merkle-tree based reward distributor. Users claim rewards by submitting a merkle proof. Cycles are root-submitted by governance and have a duration.",
+      "description": "BadgerTree.sol holds reward tokens (BADGER, bveCVX, CVX, etc.) per cycle. claim(cycle, account, amount, proof) verifies the merkle proof and transfers the reward. unclaimed rewards after cycle end can be returned to the Badger DAO.",
+      "files": ["contracts-full/BadgerTree.sol (referenced)"],
+      "purpose": "Distribute Badger rewards via merkle proofs",
+      "key_functions": ["claim()", "submitCycle()"],
+      "invariants": ["Claimed amount <= merkle proofed amount"],
+      "external_calls": ["Reward tokens"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-146.1",
+      "title": "_sendBadgerToTree sends the token twice — accounting double-charge",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Badger Vault's _sendBadgerToTree transfers BADGER to the Badger Tree. Per finding H-2, the function is called twice (e.g., once in harvest, once in an admin path) for the same harvest cycle, sending the token twice. The vault's accounting underestimates the actual BADGER balance. Recommend: track per-cycle sendBadgerToTree status, or only allow once per cycle.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-2. Recommended fix: per-cycle flag."
+    },
+    {
+      "id": "F-146.2",
+      "title": "harvest is vulnerable to sandwich attack via _harvest swap",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Badger Vault's _harvest swaps reward tokens to underlying via Curve/Aerodrome pools. The swap lacks slippage protection, so a sandwich attack can extract value: front-run with a large swap to move the price, harvest executes at a worse rate, back-run to recover. The protocol loses yield. Recommend: enforce minAmountOut based on TWAP, or use a private router.",
+      "files": ["contracts-full/Strategy.sol (referenced)"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-11, H-131, M-10, M-89. Recommended fix: minAmountOut via TWAP."
+    },
+    {
+      "id": "F-146.3",
+      "title": "All withdrawal functionality is paused when contract is paused — users cannot exit",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Badger Vault uses OpenZeppelin Pausable. whenPaused blocks deposit AND withdraw. If the admin pauses the contract (e.g., during an exploit investigation), users cannot withdraw their funds. Recommend: pause deposit but not withdraw, or have a separate emergency withdraw that works when paused.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-24. Recommended fix: separate pause for deposit vs withdraw."
+    },
+    {
+      "id": "F-146.4",
+      "title": "Vault does not support fee-on-transfer tokens — accounting drift",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Badger Vault assumes deposit amount equals received amount. For fee-on-transfer tokens (e.g., PAXG), the actual receipt is less. The vault records the inflated amount, leading to over-withdrawal and fund loss. Recommend: use balance-delta or reject FoT tokens.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-62, M-61. Recommended fix: balance-delta."
+    },
+    {
+      "id": "F-146.5",
+      "title": "Vulnerable OZ upgradeable version 3.4.0 — known initialization bug",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Badger Vault uses openzeppelin-contracts-upgradeable@3.4.0 which has a known initialization bug (Initializer function can be front-run in the proxy). The bug allows an attacker to claim admin or upgrade the implementation. Recommend: upgrade to OZ 4.x with proper initializer protection.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-90. Recommended fix: upgrade OZ to 4.x."
+    },
+    {
+      "id": "F-146.6",
+      "title": "Withdrawing all funds at once to vault can be DoS'd by frontrun dust lock",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Badger Vault's withdrawAll path is DoS'd when an attacker deposits dust tokens that fill up the entire balance with non-withdrawable amounts. Subsequent withdrawAll fails because the math underflows or the contract cannot transfer the dust. Recommend: filter dust, or use a per-share withdrawal mechanism.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-92, H-93, M-143. Recommended fix: filter dust, per-share withdrawal."
+    },
+    {
+      "id": "F-146.7",
+      "title": "Claiming BADGER bribes and sweeping BADGER rewards tokens is broken",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Badger Vault's _claimBribes and sweep functions have bugs (e.g., wrong token address, wrong function signature on the bribe contract) that prevent reward collection. The vault's APR drops below expected, hurting depositors. Recommend: audit and fix the contract calls.",
+      "files": ["contracts-full/Strategy.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-91. Recommended fix: fix bribe contract calls."
+    },
+    {
+      "id": "F-146.8",
+      "title": "Emergency withdrawals are broken — users cannot exit during emergency",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Badger Vault's emergencyWithdraw path has a bug (e.g., transfer to wrong address, missing access control) that prevents users from exiting during an emergency. Combined with the pause blocking withdraw (F-146.3), users are completely locked. Recommend: fix emergencyWithdraw and ensure it works when paused.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-93. Recommended fix: fix emergencyWithdraw."
+    },
+    {
+      "id": "F-146.9",
+      "title": "Approval must be set to zero before re-approval — USDT-style tokens break",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Badger Vault's approve pattern is approve(spender, amount) without resetting to 0 first. For USDT (and similar tokens), the second approve(spender, amount) reverts if amount < current allowance. Recommend: use forceApprove or approve(0) before approve(amount).",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-61. Recommended fix: use forceApprove."
+    },
+    {
+      "id": "F-146.10",
+      "title": "Receive() function allows locking native tokens in vault",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Badger Vault has a receive() function that accepts native ETH. If ETH is sent directly to the vault, it accumulates but cannot be withdrawn (no withdrawETH function). The ETH is locked forever. Recommend: remove receive() unless explicit ETH deposit is supported.",
+      "files": ["contracts-full/Vault.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-97. Recommended fix: remove receive() or add withdrawETH."
+    }
+  ],
+  "links": [
+    {"src": "S-146.1", "dst": "F-146.1", "kind": "in-project", "note": "_sendBadgerToTree can be called twice per cycle, double-spending BADGER rewards."},
+    {"src": "S-146.1", "dst": "F-146.2", "kind": "in-project", "note": "_harvest swap lacks slippage protection, exposing the vault to sandwich attacks."},
+    {"src": "S-146.1", "dst": "F-146.3", "kind": "in-project", "note": "Pause blocks both deposit and withdraw, locking users during emergency pauses."},
+    {"src": "S-146.1", "dst": "F-146.4", "kind": "in-project", "note": "Vault does not support fee-on-transfer tokens, causing accounting drift."},
+    {"src": "S-146.1", "dst": "F-146.5", "kind": "in-project", "note": "Vault uses OZ upgradeable 3.4.0 with known initialization bug, allowing proxy front-run."},
+    {"src": "S-146.1", "dst": "F-146.6", "kind": "in-project", "note": "withdrawAll can be DoS'd by an attacker front-running with dust deposits."},
+    {"src": "S-146.1", "dst": "F-146.7", "kind": "in-project", "note": "_claimBribes has bugs that prevent reward collection."},
+    {"src": "S-146.1", "dst": "F-146.8", "kind": "in-project", "note": "emergencyWithdraw is broken, preventing exit during emergencies."},
+    {"src": "S-146.1", "dst": "F-146.9", "kind": "in-project", "note": "Vault's approve pattern breaks USDT-style tokens that require zero-reset before re-approval."},
+    {"src": "S-146.1", "dst": "F-146.10", "kind": "in-project", "note": "Vault's receive() function locks any directly-sent ETH."}
+  ]
+}

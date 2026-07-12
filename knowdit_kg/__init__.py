@@ -1,0 +1,41 @@
+"""knowdit_kg Python package — build and query a knowdit-style knowledge graph."""
+
+from .kg_schema import (
+    init_db,
+    save_project,
+    save_extracted_semantic,
+    save_extracted_finding,
+    save_link,
+    ensure_category,
+    ensure_finding_category,
+    assign_project_category,
+    DeFiCategory,
+    VulnerabilityCategory,
+    FindingSeverity,
+    LinkStrength,
+    ExtractedSemantic,
+    ExtractedFinding,
+    ExtractedFunction,
+    SemanticFindingLink,
+    SQL_SCHEMA,
+)
+
+__all__ = [
+    "init_db",
+    "save_project",
+    "save_extracted_semantic",
+    "save_extracted_finding",
+    "save_link",
+    "ensure_category",
+    "ensure_finding_category",
+    "assign_project_category",
+    "DeFiCategory",
+    "VulnerabilityCategory",
+    "FindingSeverity",
+    "LinkStrength",
+    "ExtractedSemantic",
+    "ExtractedFinding",
+    "ExtractedFunction",
+    "SemanticFindingLink",
+    "SQL_SCHEMA",
+]

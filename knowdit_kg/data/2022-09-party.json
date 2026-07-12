@@ -1,0 +1,188 @@
+{
+  "semantics": [
+    {
+      "id": "S-156.1",
+      "name": "PartyDAO Crowdfund with Governance NFTs",
+      "category": "Services",
+      "definition": "A crowdfunding platform where contributors receive governance NFTs (Party tokens) representing a share in the crowdfund. The PartyDAO can collectively buy NFTs or other assets via proposals.",
+      "description": "Party contracts (referenced from the report) manage the crowdfund lifecycle. contribute accepts ETH or ERC20 and mints governance NFTs. finalize finalizes the crowdfund when the target is reached (or refunds if not). Proposals (e.g., ListOnOpenseaProposal, ArbitraryCallsProposal) execute actions on the acquired assets. TokenGateKeeper restricts contributions based on token holdings.",
+      "files": [
+        "contracts-full/Party.sol (referenced)",
+        "contracts-full/TokenGateKeeper.sol (referenced)",
+        "contracts-full/proposals/ArbitraryCallsProposal.sol (referenced)",
+        "contracts-full/proposals/ListOnOpenseaProposal.sol (referenced)"
+      ],
+      "purpose": "Provide collective NFT acquisition via crowdfunding with governance",
+      "key_functions": [
+        "contribute()",
+        "finalize()",
+        "execute()",
+        "vote()",
+        "createGate()",
+        "prepareGate()"
+      ],
+      "invariants": [
+        "Sum of contributions == total raised",
+        "Governance NFT holders can vote on proposals",
+        "Crowdfund can only finalize once"
+      ],
+      "external_calls": ["NFT contracts", "Opensea", "Token gating", "Treasury"]
+    },
+    {
+      "id": "S-156.2",
+      "name": "TokenGateKeeper for Crowdfund Access Control",
+      "category": "Services",
+      "definition": "A module that restricts crowdfund contributions to holders of specific tokens. The gatekeeper checks the contributor's balance of an ERC20/ERC721/ERC1155 token.",
+      "description": "TokenGateKeeper.createGate(token, minBalance) creates a new gate. _prepareGate checks msg.sender's token balance. contribute uses the gate to verify eligibility. Insufficient balance reverts.",
+      "files": ["contracts-full/TokenGateKeeper.sol (referenced)"],
+      "purpose": "Restrict crowdfund contributions based on token holdings",
+      "key_functions": ["createGate()", "_prepareGate()", "isAllowed()"],
+      "invariants": ["msg.sender.balanceOf(token) >= minBalance on contribute"],
+      "external_calls": ["ERC20/721/1155 tokens"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-156.1",
+      "title": "ArbitraryCallsProposal and ListOnOpenseaProposal safeguards bypassed by caller — fund theft",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "ArbitraryCallsProposal and ListOnOpenseaProposal have safeguards (e.g., multisig, deadline) that can be bypassed by the caller. A malicious Party can call these proposals with parameters that skip the safeguard, draining the crowdfund. Recommend: enforce safeguards in the proposal contract itself, not the caller.",
+      "files": ["contracts-full/proposals/ArbitraryCallsProposal.sol (referenced)", "contracts-full/proposals/ListOnOpenseaProposal.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-153. Recommended fix: enforce safeguards in the proposal."
+    },
+    {
+      "id": "F-156.2",
+      "title": "Majority could steal ETH from sale using ArbitraryCallsProposal before anyone calls PartyDao",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "ArbitraryCallsProposal allows the Party to make arbitrary external calls. A malicious majority can craft a proposal that transfers the Party's ETH to themselves, before any other contributor has a chance to react. Recommend: enforce a grace period, or restrict the calls.",
+      "files": ["contracts-full/proposals/ArbitraryCallsProposal.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-191. Recommended fix: grace period."
+    },
+    {
+      "id": "F-156.3",
+      "title": "Storage write removal bug on conditional early termination — state corruption",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Some Party contract has a conditional early termination that does not properly write storage before exiting. A subsequent caller sees inconsistent state. Recommend: ensure all state writes happen before exit, even on early return.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-82. Recommended fix: ensure state writes before exit."
+    },
+    {
+      "id": "F-156.4",
+      "title": "emergencyExecute has incorrect return value and incorrect transfer",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Party.emergencyExecute returns a wrong value (e.g., returns success when the call failed) and may transfer ETH to the wrong recipient. The emergency path is unsafe. Recommend: fix return value check and recipient.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-83. Recommended fix: fix return + recipient."
+    },
+    {
+      "id": "F-156.5",
+      "title": "Attacker can DOS private party by donating ETH then calling buy",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Party.buy accepts ETH. If the crowdfund is private (only certain addresses), an attacker can donate ETH to inflate the balance above target, triggering finalize prematurely. Subsequent legitimate contributors are refunded (or locked out). Recommend: reject donations from non-allowlist, or check target before accepting.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-196. Recommended fix: reject non-allowlist donations."
+    },
+    {
+      "id": "F-156.6",
+      "title": "Lack of access control on createGate in TokenGateKeeper — overflow DoS",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "TokenGateKeeper.createGate is callable by anyone. An attacker can spam createGate to inflate the gates array, eventually causing out-of-gas on gate lookup. Recommend: restrict createGate to the Party contract, or cap the gates array.",
+      "files": ["contracts-full/TokenGateKeeper.sol (referenced)"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-175. Recommended fix: restrict createGate."
+    },
+    {
+      "id": "F-156.7",
+      "title": "Only part of keccak256() is used as hash — collision attacks",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Party uses only the first N bytes of keccak256() for hashing (e.g., for proposal ID, gate ID). Truncating the hash increases collision probability. An attacker can craft two proposals with the same truncated hash, bypassing the unique-proposal check. Recommend: use the full keccak256 output.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-327",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-231. Recommended fix: use full keccak256."
+    },
+    {
+      "id": "F-156.8",
+      "title": "Token transfers do not verify success — silent failure",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Party uses token.transfer() or transferFrom() without checking the boolean return. For tokens that return false on failure (e.g., USDT legacy), the transfer is silently skipped. Recommend: use SafeERC20.safeTransfer/safeTransferFrom.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-73. Recommended fix: SafeERC20."
+    },
+    {
+      "id": "F-156.9",
+      "title": "No storage gap for upgradeable contract — storage slot collision",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Party contracts are upgradeable but lack __gap storage. When a new version adds state variables, the storage layout collides with the previous version's storage. Recommend: add __gap[] to all upgradeable contracts.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-1188",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-281. Recommended fix: add __gap[]."
+    },
+    {
+      "id": "F-156.10",
+      "title": "Governance NFTs may be minted to non-ERC721 receivers — stuck",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Party's governance NFT mint uses _mint() instead of _safeMint(). If the contributor is a contract without ERC721Receiver, the NFT is stuck. Recommend: use _safeMint.",
+      "files": ["contracts-full/Party.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-282. Recommended fix: _safeMint."
+    }
+  ],
+  "links": [
+    {"src": "S-156.1", "dst": "F-156.1", "kind": "in-project", "note": "ArbitraryCallsProposal and ListOnOpenseaProposal safeguards can be bypassed by the caller, enabling fund theft."},
+    {"src": "S-156.1", "dst": "F-156.2", "kind": "in-project", "note": "ArbitraryCallsProposal allows a majority to drain ETH from the sale before anyone reacts."},
+    {"src": "S-156.1", "dst": "F-156.3", "kind": "in-project", "note": "Conditional early termination does not write storage before exit, corrupting state."},
+    {"src": "S-156.1", "dst": "F-156.4", "kind": "in-project", "note": "emergencyExecute has incorrect return and recipient, making the emergency path unsafe."},
+    {"src": "S-156.1", "dst": "F-156.5", "kind": "in-project", "note": "Attacker can DOS a private party by donating ETH and forcing premature finalize."},
+    {"src": "S-156.2", "dst": "F-156.6", "kind": "in-project", "note": "TokenGateKeeper.createGate is permissionless, allowing overflow DoS."},
+    {"src": "S-156.1", "dst": "F-156.7", "kind": "in-project", "note": "Party uses only part of keccak256 as hash, allowing collisions."},
+    {"src": "S-156.1", "dst": "F-156.8", "kind": "in-project", "note": "Party's token transfers do not check return values, silently failing on USDT-style tokens."},
+    {"src": "S-156.1", "dst": "F-156.9", "kind": "in-project", "note": "Party contracts lack __gap, allowing storage collisions on upgrade."},
+    {"src": "S-156.1", "dst": "F-156.10", "kind": "in-project", "note": "Governance NFT mint uses _mint instead of _safeMint, risking stuck NFTs."}
+  ]
+}

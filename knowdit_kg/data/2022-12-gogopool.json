@@ -1,0 +1,466 @@
+{
+  "_trace": {
+    "project": "2022-12-gogopool",
+    "audit_date": "2022-12",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/BaseAbstract.sol",
+        "lines": 199,
+        "purpose": "Modifier + storage key/val access pattern"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/Base.sol",
+        "lines": 13,
+        "purpose": "Base abstract constructor sets gogoStorage"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/Staking.sol",
+        "lines": 930,
+        "purpose": "Staking (GGP/AVAX), getEffectiveRewardsRatio, claim, slashGGP, getCollateralizationRatio"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/MinipoolManager.sol",
+        "lines": 740,
+        "purpose": "createMinipool, withdrawMinipoolFunds, recordStakingEnd, recreateMinipool, recordStakingError, slash, requireValidStateTransition"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/Vault.sol",
+        "lines": 120,
+        "purpose": "AVAX ledger, depositAVAX, withdrawAVAX (onlyRegisteredNetworkContract + nonReentrant), IWithdrawer pattern"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/Oracle.sol",
+        "lines": 70,
+        "purpose": "setGGPPriceInAVAX (onlyMultisig), setOneInch (onlyGuardian)"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/MultisigManager.sol",
+        "lines": 100,
+        "purpose": "registerMultisig (onlyGuardian, 10 limit), enableMultisig (onlyGuardian), disableMultisig (guardianOrSpecificRegisteredContract 'Ocyticus'), requireNextActiveMultisig loop"
+      },
+      {
+        "path": "c4_data/contracts/2022-12-gogopool/src/contracts/contract/Base.sol",
+        "lines": 13,
+        "purpose": "inherits BaseAbstract, sets gogoStorage"
+      }
+    ],
+    "key_architecture_observations": [
+      "k/v Storage pattern: all state stored as keccak256 of stringified paths in a central Storage contract. This means state is fragile to storage key collisions and prefix confusion.",
+      "BaseAbstract defines all access modifiers: onlyRegisteredNetworkContract, onlySpecificRegisteredContract, onlyGuardian, onlyMultisig, whenNotPaused, guardianOrRegisteredContract.",
+      "onlyMultisig check: looks up 'multisig.index.<msg.sender>'; if not zero AND .address matches msg.sender AND .enabled is true, passes. So a registered, enabled multisig contract passes — but onlySingle-callsite guards on multisig use the SAME modifier (e.g., Oracle.setGGPPriceInAVAX). A multisig contract (not EOA) signs, but one rogue multisig member (if multisig is not properly thresholded) can trigger.",
+      "disableMultisig is guardianOrSpecificRegisteredContract('Ocyticus', msg.sender) — so Ocyticus contract (a network contract) can also disable. This creates a second disable path beyond the guardian.",
+      "recordStakingEnd: onlyValidMultisig (checks msg.sender == minipool.item.<i>.multisigAddr) — but if multisig is disabled after being assigned, this still passes (the check doesn't validate .enabled). A disabled multisig can still call recordStakingEnd.",
+      "EffectiveRewardsRatio (Staking.sol line 286) caps at 150% (getMaxCollateralizationRatio). avaxAssignedHighWater is incremented by addUint with NO cap (Staking.sol line 156-159). A staker can inflate avaxAssignedHighWater arbitrarily by repeatedly creating minipools with small msg.value, then call calculateAndDistributeRewards at the right moment to claim rewards based on the inflated high-water mark."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-182.1",
+      "name": "GoGoPool Staking (GGP stake + AVAX assign + EffectiveRewardsRatio)",
+      "category": "Lending",
+      "definition": "Staking is the user-facing entry that tracks each staker's GGP stake, AVAX stake, avaxAssigned, and avaxAssignedHighWater. The latter is the high-water mark for the current rewards cycle and is updated by increaseAVAXAssignedHighWater. getEffectiveRewardsRatio returns min(ggpStakedInAvax / avaxAssignedHighWater, 150%); getEffectiveGGPStaked is the GGP that counts for rewards.",
+      "description": "Staking.sol: stakeGGP/withdrawGGP/restakeGGP handle GGP. createMinipool in MinipoolManager calls staking.increaseAVAXStake and increaseAVAXAssigned; recordStakingEnd calls decreaseAVAXAssigned. increaseAVAXAssignedHighWater is anyRegisteredNetworkContract. getCollateralizationRatio uses ggpStaked * ggpPriceInAvax / avaxStake. calculateAndDistributeRewards reads effectiveRatio and effectiveGGP and distributes GGP from ClaimNodeOp. setRewardsStartTime is set on first minipool.",
+      "files": [
+        "src/contracts/contract/Staking.sol",
+        "src/contracts/contract/BaseAbstract.sol (modifier onlySpecificRegisteredContract 'MinipoolManager' / 'ClaimNodeOp')"
+      ],
+      "purpose": "Provide GGP staking with rewards calculation",
+      "key_functions": [
+        "stakeGGP()",
+        "withdrawGGP()",
+        "increaseAVAXStake()",
+        "increaseAVAXAssigned()",
+        "decreaseAVAXAssigned()",
+        "increaseAVAXAssignedHighWater()",
+        "resetAVAXAssignedHighWater()",
+        "getEffectiveRewardsRatio()",
+        "getEffectiveGGPStaked()",
+        "calculateAndDistributeRewards()"
+      ],
+      "invariants": [
+        "Sum of staker.ggpStaked == Staking contract's GGP balance",
+        "Sum of staker.avaxAssigned == MinipoolManager.TotalAVAXLiquidStakerAmt",
+        "avaxAssignedHighWater is the max over the rewards cycle"
+      ],
+      "external_calls": [
+        "Oracle.getGGPPriceInAVAX",
+        "ProtocolDAO.getMaxCollateralizationRatio",
+        "ClaimNodeOp"
+      ]
+    },
+    {
+      "id": "S-182.2",
+      "name": "GoGoPool MinipoolManager (Minipool Lifecycle + State Machine)",
+      "category": "Lending",
+      "definition": "Tracks each minipool's lifecycle: Prelaunch -> Launched -> Staking -> Withdrawable -> Finished (or Error or Canceled). Transitions are enforced by requireValidStateTransition. createMinipool is permissionless (whenNotPaused) but requires 150% collateralization. recordStakingEnd is the multisig-driven validator end. recreateMinipool compounds rewards.",
+      "description": "MinipoolManager.sol: createMinipool accepts msg.value (must equal avaxAssignmentRequest) + 150% collateral check. cancelMinipool (onlyOwner) waits for getMinipoolCancelMoratoriumSeconds. withdrawMinipoolFunds (onlyOwner, Finished) sends AVAX to the node op. recordStakingEnd (onlyValidMultisig, msg.value == total + rewards) splits 50/50 and applies commission, slashes GGP if no rewards. recreateMinipool (onlyValidMultisig) compounds. requireValidStateTransition allows: Prelaunch->{Launched,Canceled}, Launched->{Staking,Error}, Staking->{Withdrawable,Error}, Withdrawable|Error->{Finished,Prelaunch}, Finished|Canceled->Prelaunch. The k/v layout uses 'minipool.item.<i>.<field>' for each field — no struct packing.",
+      "files": [
+        "src/contracts/contract/MinipoolManager.sol",
+        "src/contracts/types/MinipoolStatus.sol"
+      ],
+      "purpose": "Manage minipool lifecycle and validator state",
+      "key_functions": [
+        "createMinipool()",
+        "cancelMinipool()",
+        "withdrawMinipoolFunds()",
+        "recordStakingEnd()",
+        "recreateMinipool()",
+        "recordStakingError()",
+        "slash()"
+      ],
+      "invariants": [
+        "Sum of avaxLiquidStakerAmt across active minipools == MinipoolManager.TotalAVAXLiquidStakerAmt",
+        "Only Finished pools can transition to Withdrawable then withdraw"
+      ],
+      "external_calls": [
+        "Staking",
+        "Vault",
+        "Oracle",
+        "MultisigManager.requireNextActiveMultisig",
+        "TokenggAVAX.depositFromStaking"
+      ]
+    },
+    {
+      "id": "S-182.3",
+      "name": "GoGoPool Vault (AVAX + Token Ledger with k/v Bookkeeping)",
+      "category": "Services",
+      "definition": "Vault is the immutable (not upgradeable) custodian of AVAX and approved tokens. Uses a per-network-contract ledger (avaxBalances[name]) instead of actual transfers. The '!!!WARNING!!! The Vault contract must not be upgraded' comment is a strong invariant.",
+      "description": "Vault.sol: depositAVAX (onlyRegisteredNetworkContract) credits msg.sender's contract name with msg.value. withdrawAVAX (onlyRegisteredNetworkContract, nonReentrant) calls withdrawer.receiveWithdrawalAVAX{value:amount}() and decrements the ledger. transferAVAX is bookkeeping-only between two registered contracts. depositToken is guardianOrRegisteredContract, validates allowedTokens[]. withdrawToken requires onlyRegisteredNetworkContract. The use of IWithdrawer pattern with receiveWithdrawalAVAX callback means withdrawer re-enters during the call — but withdrawAVAX is nonReentrant.",
+      "files": [
+        "src/contracts/contract/Vault.sol",
+        "src/contracts/interface/IWithdrawer.sol"
+      ],
+      "purpose": "Custody AVAX and tokens; non-upgradeable by design",
+      "key_functions": [
+        "depositAVAX()",
+        "withdrawAVAX()",
+        "transferAVAX()",
+        "depositToken()",
+        "withdrawToken()"
+      ],
+      "invariants": [
+        "Sum of avaxBalances[name] == Vault's actual AVAX balance",
+        "IWithdrawer.receiveWithdrawalAVAX runs before ledger decrement, but withdrawAVAX is nonReentrant"
+      ],
+      "external_calls": [
+        "Network contracts via IWithdrawer"
+      ]
+    },
+    {
+      "id": "S-182.4",
+      "name": "GoGoPool Oracle (1Inch Wrapper + Multisig-set Price)",
+      "category": "Services",
+      "definition": "Oracle stores the GGP/AVAX price, set by the multisig (off-chain reads 1Inch via getGGPPriceInAVAXFromOneInch, then multisig calls setGGPPriceInAVAX). setOneInch is onlyGuardian. There is no on-chain Chainlink or other decentralized price feed.",
+      "description": "Oracle.sol: setGGPPriceInAVAX (onlyMultisig) validates timestamp monotonic and price != 0. getGGPPriceInAVAXFromOneInch is a view that calls oneinch.getRateToEth(ggp, false) — it is view-only so does not actually push the price on-chain; the multisig must call setGGPPriceInAVAX separately. The oneinch address is set by guardian only. The price is read by Staking.getEffectiveRewardsRatio, which is on the rewards hot path.",
+      "files": [
+        "src/contracts/contract/Oracle.sol"
+      ],
+      "purpose": "Provide GGP/AVAX price feed (multisig-set)",
+      "key_functions": [
+        "setOneInch()",
+        "getGGPPriceInAVAXFromOneInch()",
+        "getGGPPriceInAVAX()",
+        "setGGPPriceInAVAX()"
+      ],
+      "invariants": [
+        "GGPPriceInAVAX is non-zero after first set",
+        "GGPTimestamp <= block.timestamp on set"
+      ],
+      "external_calls": [
+        "1Inch (off-chain read)"
+      ]
+    },
+    {
+      "id": "S-182.5",
+      "name": "GoGoPool MultisigManager (Multisig Registry, 10 cap)",
+      "category": "Services",
+      "definition": "MultisigManager tracks up to 10 registered Rialto multisigs. registerMultisig (onlyGuardian) and enableMultisig (onlyGuardian) add multisigs. disableMultisig is guardianOrSpecificRegisteredContract('Ocyticus', msg.sender), giving Ocyticus a second disable path. requireNextActiveMultisig returns the first enabled multisig (linear search).",
+      "description": "MultisigManager.sol: stores multisigs in 'multisig.index.<addr>' and 'multisig.item.<i>.{address,enabled}'. MULTISIG_LIMIT=10. requireNextActiveMultisig loops over all registered (0..count) and returns the first enabled. Index 0 is checked first — so multisig at index 0 is always preferred, even if it's stale.",
+      "files": [
+        "src/contracts/contract/MultisigManager.sol",
+        "src/contracts/contract/Ocyticus.sol (referenced for the disable path)"
+      ],
+      "purpose": "Manage Rialto multisig registry",
+      "key_functions": [
+        "registerMultisig()",
+        "enableMultisig()",
+        "disableMultisig()",
+        "requireNextActiveMultisig()",
+        "getMultisig()"
+      ],
+      "invariants": [
+        "multisig.count <= 10",
+        "only first .enabled=true multisig is returned by requireNextActiveMultisig"
+      ],
+      "external_calls": [
+        "Storage via BaseAbstract"
+      ]
+    },
+    {
+      "id": "S-182.6",
+      "name": "GoGoPool Storage (Central k/v Registry)",
+      "category": "Services",
+      "definition": "Storage is the central k/v store. All network contracts read/write through it via BaseAbstract. Holds guardian address, network contract name-to-address and address-to-name maps, pause flags, all minipool/staker/multisig state.",
+      "description": "Storage.sol (referenced) holds the k/v mappings and a guardian address. BaseAbstract.gogoStorage.getGuardian() returns the guardian EOA. The k/v pattern (string-concat keys) means a key prefix collision is possible if any field name is reused (e.g., 'minipool.item' used for both per-index and per-key lookups).",
+      "files": [
+        "src/contracts/contract/Storage.sol (referenced)"
+      ],
+      "purpose": "Central k/v store for protocol state",
+      "key_functions": [
+        "getAddress()",
+        "setAddress()",
+        "getUint()",
+        "setUint()",
+        "addUint()",
+        "subUint()",
+        "getGuardian()",
+        "setGuardian()"
+      ],
+      "invariants": [
+        "All k/v keys are unique by abi.encodePacked prefix + index",
+        "Guardian is the only setGuardian caller"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-182.7",
+      "name": "GoGoPool TokenggAVAX (ggAVAX Rebasing Wrapped AVAX)",
+      "category": "Services",
+      "definition": "TokenggAVAX is the wrapped AVAX share token. Users deposit AVAX, receive ggAVAX. depositFromStaking is called by MinipoolManager to mint ggAVAX for stakers. The exchange rate between ggAVAX and AVAX goes up over time (rebase).",
+      "description": "TokenggAVAX.sol: depositFromStaking mints ggAVAX to msg.sender proportional to msg.value using the current exchange rate. redeem burns ggAVAX and returns AVAX. The rebase rate is set by the protocol.",
+      "files": [
+        "src/contracts/contract/tokens/TokenggAVAX.sol (referenced)"
+      ],
+      "purpose": "Provide ggAVAX rebase-token",
+      "key_functions": [
+        "depositFromStaking()",
+        "redeem()"
+      ],
+      "invariants": [
+        "Total ggAVAX value (in AVAX) tracks the underlying staking rewards"
+      ],
+      "external_calls": [
+        "Vault (for AVAX)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-182.1",
+      "title": "Upgrading contract with wrong 'contract name' can freeze withdrawals",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Storage.sol is a single k/v store keyed by string. Upgrading a contract registers the new address under 'contract.address.<name>'. A typo in the name (or a non-guardian upgrading the wrong name) leaves the old name pointing at the new address, but callers using the old name get a different contract. Worse: getContractAddress(name) reverts with ContractNotFound if the lookup returns address(0) — but if the name has not been set, the function returns address(0) and reverts. The function does not validate that the new contract implements the expected interface. So a wrong-name upgrade can silently freeze withdrawals (callers get reverts on every cross-contract call).",
+      "files": [
+        "src/contracts/contract/MinipoolManager.sol",
+        "src/contracts/contract/BaseAbstract.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-222. Recommended fix: validate the new address implements the expected interface (e.g., EIP-165), and use a two-step upgrade."
+    },
+    {
+      "id": "F-182.2",
+      "title": "Malicious staker can manipulate EffectiveRewardsRatio to > 150% via avaxAssignedHighWater inflation",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Staking.getEffectiveRewardsRatio (line 286) caps at 150% (ProtocolDAO.getMaxCollateralizationRatio) but avaxAssignedHighWater is incremented by increaseAVAXAssignedHighWater (line 156) via addUint with NO cap. A staker can flash-create many minipools to inflate avaxAssignedHighWater, then trigger calculateAndDistributeRewards. With high avaxAssignedHighWater and the same GGP, the ratio stays at 150% (capped), but the absolute EffectiveGGPStaked = avaxAssignedHighWater * 150% / ggpPrice grows, allowing the staker to claim more GGP rewards than their actual GGP stake justifies. The mitigator 'snapshot at stake time' does not work because the high-water mark is by design updated per cycle.",
+      "files": [
+        "src/contracts/contract/Staking.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-258. Recommended fix: cap avaxAssignedHighWater by a per-cycle 'real AVAX assigned' lookup, or remove the high-water and use current avaxAssigned only."
+    },
+    {
+      "id": "F-182.3",
+      "title": "Disabled multisig can still call recordStakingEnd and other multisig-only functions",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "onlyMultisig modifier (BaseAbstract.sol line 70) checks 'multisig.index.<msg.sender> != 0' AND '.address == msg.sender' AND '.enabled == true'. So if multisig was registered + enabled, it passes. But: onlyValidMultisig (MinipoolManager.sol line 127) ONLY checks msg.sender == minipool.item.<i>.multisigAddr — it does NOT check that the multisig is still .enabled. A disabled multisig (after MultisigManager.disableMultisig) can still call recordStakingEnd, withdrawMinipoolFunds (via onlyValidMultisig). Also disableMultisig's `guardianOrSpecificRegisteredContract('Ocyticus', msg.sender)` is a second disable path the guardian may not be aware of.",
+      "files": [
+        "src/contracts/contract/BaseAbstract.sol",
+        "src/contracts/contract/MinipoolManager.sol",
+        "src/contracts/contract/MultisigManager.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-271. Recommended fix: also check .enabled in onlyValidMultisig."
+    },
+    {
+      "id": "F-182.4",
+      "title": "recordStakingEnd accepts disabled multisig (no enabled check)",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "onlyValidMultisig (MinipoolManager.sol line 127) only checks msg.sender == minipool.item.<i>.multisigAddr. After disableMultisig is called, the multisig is .enabled=false, but it can still call recordStakingEnd (and receive the rewards split, and slash the GGP). This means a malicious or compromised disabled multisig can still impact protocol accounting.",
+      "files": [
+        "src/contracts/contract/MinipoolManager.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-303. Recommended fix: combine onlyValidMultisig with the .enabled check, or have disableMultisig revoke minipool assignments."
+    },
+    {
+      "id": "F-182.5",
+      "title": "Multisig can close a Withdrawable pool — locks node operator funds",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "requireValidStateTransition (line 152) allows Withdrawable|Error -> {Finished, Prelaunch}. A malicious or compromised multisig (or the multisig-of-record before disableMultisig is processed) can transition a Withdrawable pool to Prelaunch. Combined with cancelMinipool (which onlyOwner can call) — but the multisig is NOT the owner (the node op is). So a multisig can't directly cancel. However, transitioning to Prelaunch is allowed and breaks the node op's withdrawMinipoolFunds path (which requires Finished). The node op's funds are stuck in Vault.",
+      "files": [
+        "src/contracts/contract/MinipoolManager.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-311. Recommended fix: restrict Withdrawable -> Prelaunch to owner-only, or have Withdrawable only transition to Finished."
+    },
+    {
+      "id": "F-182.6",
+      "title": "Multisig concentration risk — rewards concentrate in multisigs",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Rialto rewards are distributed to the multisig of record per minipool. A small set of multisigs receives all rewards. If any single multisig is compromised, all its assigned minipools' rewards are stolen. The 10-multisig cap (MULTISIG_LIMIT) limits the damage, but does not eliminate centralization.",
+      "files": [
+        "src/contracts/contract/MultisigManager.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-316. Recommended fix: distribute rewards to multiple addresses, or use a timelock on multisig claims."
+    },
+    {
+      "id": "F-182.7",
+      "title": "Multisig can revive a Finished pool — allows unexpected NO withdrawal",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "requireValidStateTransition allows Finished|Canceled -> Prelaunch (line 165-167). A multisig (or any caller using recreateMinipool) can revive a Finished pool to Prelaunch. Once in Prelaunch, the node op is back to a staker state with reset AVAX/GGP accounting but the rewards already paid out. The node op can then attempt withdrawMinipoolFunds (only Finished) — no — but they can also call createMinipool again. The state machine allows resurrection which can be confusing for indexers.",
+      "files": [
+        "src/contracts/contract/MinipoolManager.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-324. Recommended fix: only allow recreation via a new nodeID, not by reviving an existing one."
+    },
+    {
+      "id": "F-182.8",
+      "title": "setGuardian / guardian transfer doesn't check non-zero — frozen guardian",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Storage.setGuardian (referenced) does not validate that the new guardian is not address(0). Setting guardian to address(0) freezes all onlyGuardian and guardianOr* paths. Combined with renounce-guardian, this is unrecoverable.",
+      "files": [
+        "src/contracts/contract/Storage.sol (referenced)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-624. Recommended fix: revert on address(0) in setGuardian; add a two-step transfer."
+    },
+    {
+      "id": "F-182.9",
+      "title": "Guardian can add itself as a multisig — privilege escalation",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "registerMultisig is onlyGuardian. The guardian EOA can call registerMultisig with its own address, becoming a registered multisig. Then it can call Oracle.setGGPPriceInAVAX and MinipoolManager.recordStakingEnd (which use onlyMultisig / onlyValidMultisig). This combines guardian + multisig power in a single EOA — defeating the separation of powers.",
+      "files": [
+        "src/contracts/contract/MultisigManager.sol",
+        "src/contracts/contract/BaseAbstract.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-625. Recommended fix: forbid guardian == multisig at registerMultisig."
+    },
+    {
+      "id": "F-182.10",
+      "title": "setGGPPriceInAVAX uses onlyMultisig — single multisig can manipulate price",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Oracle.setGGPPriceInAVAX (line 57) is onlyMultisig. The onlyMultisig check (BaseAbstract.sol line 70) accepts ANY registered + enabled multisig. With MULTISIG_LIMIT=10 and requireNextActiveMultisig returning the first enabled, the multisig at index 0 is the one that gets all minipool assignments. If that multisig is compromised, it can set arbitrary GGP/AVAX prices, breaking getEffectiveRewardsRatio and the GGP rewards claim.",
+      "files": [
+        "src/contracts/contract/Oracle.sol",
+        "src/contracts/contract/BaseAbstract.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-626. Recommended fix: require a quorum of multisigs to update the price, or use Chainlink + multisig fallback."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-182.6",
+      "dst": "F-182.1",
+      "kind": "in-project",
+      "note": "Storage k/v layout keyed by string-concat prefix; a typo in contract name during upgrade leaves the new contract at a different key, freezing cross-contract calls."
+    },
+    {
+      "src": "S-182.1",
+      "dst": "F-182.2",
+      "kind": "in-project",
+      "note": "avaxAssignedHighWater is addUint-capped to nothing, so a staker can inflate it arbitrarily and claim 150%-capped rewards on a huge base."
+    },
+    {
+      "src": "S-182.5",
+      "dst": "F-182.3",
+      "kind": "in-project",
+      "note": "disableMultisig (guardianOrSpecificRegisteredContract 'Ocyticus') gives Ocyticus a parallel disable path; disabled multisigs can still pass onlyValidMultisig since it only checks multisigAddr."
+    },
+    {
+      "src": "S-182.5",
+      "dst": "F-182.4",
+      "kind": "in-project",
+      "note": "onlyValidMultisig checks multisigAddr but not .enabled; a disabled multisig can still call recordStakingEnd."
+    },
+    {
+      "src": "S-182.2",
+      "dst": "F-182.5",
+      "kind": "in-project",
+      "note": "requireValidStateTransition allows Withdrawable -> Prelaunch; the multisig (or anyone) can transition the pool back, breaking withdrawMinipoolFunds which requires Finished."
+    },
+    {
+      "src": "S-182.5",
+      "dst": "F-182.6",
+      "kind": "in-project",
+      "note": "All Rialto rewards concentrate in up to 10 multisigs, creating a small attack surface."
+    },
+    {
+      "src": "S-182.2",
+      "dst": "F-182.7",
+      "kind": "in-project",
+      "note": "requireValidStateTransition allows Finished|Canceled -> Prelaunch, enabling resurrection of finished pools."
+    },
+    {
+      "src": "S-182.6",
+      "dst": "F-182.8",
+      "kind": "in-project",
+      "note": "Storage.setGuardian can set guardian to address(0), freezing all guardian-only paths."
+    },
+    {
+      "src": "S-182.5",
+      "dst": "F-182.9",
+      "kind": "in-project",
+      "note": "Guardian can register itself as a multisig, gaining multisig powers on top of guardian."
+    },
+    {
+      "src": "S-182.4",
+      "dst": "F-182.10",
+      "kind": "in-project",
+      "note": "Oracle.setGGPPriceInAVAX uses onlyMultisig; the first enabled multisig controls the price, and thus EffectiveRewardsRatio."
+    }
+  ]
+}

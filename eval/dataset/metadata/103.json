@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-103",
+  "source_path": "103.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: SwapRouter\n// Vulnerability: slippage_zero - amountOutMinimum=0\n\ninterface IPair2 { function swap(uint256, uint256, address, bytes calldata) external; function getReserves() external view returns (uint112, uint112, uint32); function token0() external view returns (address); }\ninterface IERC20 { function transferFrom(address, address, uint256) external returns (bool); }\n\ncontract SwapRouter_slippage_zero_103 {\n    // [VULN]: amountOutMinimum hardcoded to 0 - no slippage protection\n    function swapExactTokensForTokens(address pair, uint256 amountIn, address to) external {\n        IERC20(IPair2(pair).token0()).transferFrom(msg.sender, pair, amountIn);\n        (uint112 r0, uint112 r1,) = IPair2(pair).getReserves();\n        uint256 amountOut = (amountIn * uint256(r1)) / uint256(r0);\n        IPair2(pair).swap(0, amountOut, to, new bytes(0));\n    }\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [
+    {
+      "vuln_type": "slippage_zero",
+      "severity": "medium",
+      "cwe_id": "CWE-841",
+      "description": "amountOutMinimum=0, unlimited slippage exposure",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "SwapRouter",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. amountOutMinimum=0, unlimited slippage exposure."
+}

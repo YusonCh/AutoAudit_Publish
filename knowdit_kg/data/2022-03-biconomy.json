@@ -1,0 +1,254 @@
+{
+  "semantics": [
+    {
+      "id": "S-137.1",
+      "name": "Hyphen Cross-Chain Liquidity Pool with NFT-Based LP",
+      "category": "Cross Chain",
+      "definition": "A cross-chain liquidity provider/executor system where LPs deposit tokens on one chain and executors relay the funds to the user on the destination chain. LPs are represented by ERC721 NFTs (each deposit mints a new NFT).",
+      "description": "LiquidityProviders.sol manages LP positions, each identified by an LP NFT (LpTokenMetadata: token, amount, unpaidRewards). addLiquidity/removeLiquidity update the NFT's recorded liquidity. LiquidityPool.sol manages the per-token reserve (totalReserve) and tracks available liquidity. ExecutorManager.sol manages executors that relay transfers across chains. TokenManager.sol tracks supported tokens, per-token fee caps, and equilibrium fees.",
+      "files": [
+        "src/contracts/hyphen/LiquidityProviders.sol",
+        "src/contracts/hyphen/LiquidityPool.sol",
+        "src/contracts/hyphen/ExecutorManager.sol",
+        "src/contracts/hyphen/TokenManager.sol",
+        "src/contracts/hyphen/LPToken.sol",
+        "src/contracts/hyphen/HyphenLiquidityFarming.sol"
+      ],
+      "purpose": "Provide cross-chain token transfers backed by LP liquidity on the source chain",
+      "key_functions": [
+        "addLiquidity()",
+        "removeLiquidity()",
+        "addLiquidityBatch()",
+        "removeLiquidityBatch()",
+        "depositErc20()",
+        "depositNative()",
+        "sendFundsToUser()",
+        "claimRewards()"
+      ],
+      "invariants": [
+        "Sum of LP NFT amounts for a token <= totalReserve for that token",
+        "Each LP NFT's metadata.token matches the token it was deposited against",
+        "Executor's sendFundsToUser never exceeds availableReserve for the token"
+      ],
+      "external_calls": ["ExecutorManager", "TokenManager", "LiquidityFarming"]
+    },
+    {
+      "id": "S-137.2",
+      "name": "Executor Manager for Cross-Chain Relaying",
+      "category": "Services",
+      "definition": "A registry of executors that relay transfer requests across chains. Each executor has a stake and is whitelisted. Executors call sendFundsToUser to fulfill a transfer, receiving a fee.",
+      "description": "ExecutorManager.sol tracks per-executor stake, reward debt, and exclusion status. Executors are added/removed via addExecutor/removeExecutor. An executor's stake must exceed a minimum (stakeAmount) to be active. The exclusion list prevents specific addresses from being executors.",
+      "files": ["src/contracts/hyphen/ExecutorManager.sol"],
+      "purpose": "Manage executors who relay transfers across chains",
+      "key_functions": [
+        "addExecutor()",
+        "removeExecutor()",
+        "isExecutor()",
+        "getExecutorStakeAmount()",
+        "slashExecutor()"
+      ],
+      "invariants": [
+        "Active executor's stake >= minimum",
+        "Excluded addresses cannot be added as executors"
+      ],
+      "external_calls": ["LiquidityPool", "LiquidityFarming"]
+    },
+    {
+      "id": "S-137.3",
+      "name": "Token Manager with Dynamic Fees and Caps",
+      "category": "Services",
+      "definition": "Per-token configuration including transfer caps, equilibrium fees, max fees, and per-token-per-wallet caps. Fees increase linearly as utilization approaches the cap.",
+      "description": "TokenManager.sol maintains config per token: equilibriumFee (base fee), maxFee (cap), equilibriumCap (target utilization), maxWalletCap (per-user cap). The fee is computed via a linear function between equilibrium and max. Tokens can be added or removed via addSupportedToken/removeSupportedToken.",
+      "files": ["src/contracts/hyphen/TokenManager.sol"],
+      "purpose": "Manage per-token transfer fees and caps",
+      "key_functions": [
+        "addSupportedToken()",
+        "removeSupportedToken()",
+        "getFee()",
+        "setMaxWalletCap()",
+        "changeFee()"
+      ],
+      "invariants": [
+        "0 <= equilibriumFee <= maxFee",
+        "maxWalletCap >= 0",
+        "getFee returns a value in [equilibriumFee, maxFee]"
+      ],
+      "external_calls": ["LiquidityPool"]
+    },
+    {
+      "id": "S-137.4",
+      "name": "Liquidity Farming for LP Rewards",
+      "category": "Yield",
+      "definition": "A MasterChef-style farming contract that distributes reward tokens (typically the protocol's native token) to LP NFT holders proportional to their liquidity and time held.",
+      "description": "HyphenLiquidityFarming.sol tracks per-NFT staking info (liquidity, rewardDebt). deposit updates the NFT's liquidity and rewardDebt. withdraw resets rewardDebt and transfers pending rewards. claimRewards transfers accrued rewards without unstaking. The contract is upgradeable and uses a rewardPerToken accumulator pattern.",
+      "files": ["src/contracts/hyphen/HyphenLiquidityFarming.sol"],
+      "purpose": "Reward LP NFT holders with native tokens",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "claimRewards()",
+        "emergencyWithdraw()",
+        "setRewardPerSecond()"
+      ],
+      "invariants": [
+        "Sum of LP NFT liquidity == totalAllocPoint",
+        "rewardPerToken monotonically increases"
+      ],
+      "external_calls": ["Reward token (native)", "LiquidityPool (read balance)"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-137.1",
+      "title": "LiquidityProviders.setLpToken and setLiquidityPool break the contract — orphan NFTs",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "LiquidityProviders.setLpToken(address) and setLiquidityPool(address) (admin-only) replace the LP NFT contract and LiquidityPool reference. Existing LP NFTs point to the old contracts, so addLiquidity/removeLiquidity on old NFTs read stale storage and fail. Additionally, the new LP NFT contract does not have the user's NFT records, so the user's balance is lost. Recommend: disable setLpToken/setLiquidityPool after initialization.",
+      "files": [
+        "src/contracts/hyphen/LiquidityProviders.sol",
+        "src/contracts/hyphen/LPToken.sol"
+      ],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-51, H-52, M-207, M-208. Recommended fix: remove setLpToken/setLiquidityPool, or document immutability."
+    },
+    {
+      "id": "F-137.2",
+      "title": "WhitelistPeriodManager.improper state handling of exclusion removal — active pool still excluded",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "WhitelistPeriodManager.removeExclusion does not properly clear the exclusion state, leaving the address in the excluded list. After removeExclusion, attempts to deposit or interact still revert because the address is still flagged as excluded. Recommend: clear all relevant mappings atomically.",
+      "files": ["src/contracts/hyphen/WhitelistPeriodManager.sol"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-72, M-75. Recommended fix: clear both mapping[address] = false and array swap-pop."
+    },
+    {
+      "id": "F-137.3",
+      "title": "LiquidityProviders.depositErc20 lacks token != NATIVE check — native wrapped as ERC20",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LiquidityProviders.depositErc20(token, amount) accepts any address as token. If token == NATIVE (the sentinel address used for native token), the user deposits NATIVE-via-ERC20 path, but the actual transfer is token.safeTransferFrom which fails (NATIVE is not ERC20). The user's approve remains, and the contract loses track. Worse, a malicious user can pass a fake ERC20 that mimics NATIVE behavior. Recommend: require token != NATIVE in depositErc20.",
+      "files": ["src/contracts/hyphen/LiquidityProviders.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-200, H-55, H-61. Recommended fix: require(token != NATIVE) in depositErc20."
+    },
+    {
+      "id": "F-137.4",
+      "title": "LiquidityFarming.unpaidRewards permanently frozen when NFT is deleted or transferred",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LiquidityFarming tracks unpaidRewards per NFT (nftInfo[id].unpaidRewards). When an NFT is burned (e.g., via LPToken.removeLiquidity or transfer to 0x0), the nftInfo entry remains but the NFT no longer exists. The unpaidRewards cannot be claimed because the NFT owner cannot prove ownership via the farming contract. Recommend: transfer unpaidRewards to the new owner on NFT transfer, or burn the rewards with the NFT.",
+      "files": [
+        "src/contracts/hyphen/HyphenLiquidityFarming.sol",
+        "src/contracts/hyphen/LPToken.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-135, H-163, H-198. Recommended fix: hook into LPToken's transfer/burn to clear or transfer nftInfo."
+    },
+    {
+      "id": "F-137.5",
+      "title": "LiquidityFarming.reward calculation ignores token decimals mismatch — small-decimal rewards overflow",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "LiquidityFarming's reward calculation uses rewardPerToken * lpAmount / precision, with precision = 1e18 (assumes reward token has 18 decimals). For reward tokens with 6 or 8 decimals (USDC, WBTC), the multiplication underflows, and the user receives near-zero rewards. Conversely, for 24-decimal tokens, the multiplication overflows. Recommend: query rewardToken.decimals() and scale precision accordingly.",
+      "files": ["src/contracts/hyphen/HyphenLiquidityFarming.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-174, M-64, M-36. Recommended fix: query decimals() and use correct precision."
+    },
+    {
+      "id": "F-137.6",
+      "title": "LiquidityFarming has unbounded for-loops — DoS when too many NFTs are staked",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "LiquidityFarming operations (e.g., massUpdatePools) iterate over all staked NFT IDs. When many NFTs are staked, the loop exceeds block gas limit, causing all farming operations to revert. Recommend: paginate, or use a mapping-based check.",
+      "files": ["src/contracts/hyphen/HyphenLiquidityFarming.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-24, H-37, H-120, H-136. Recommended fix: paginate massUpdatePools and similar loops."
+    },
+    {
+      "id": "F-137.7",
+      "title": "LiquidityProviders LP share price can be manipulated via direct transfer to strategy",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LiquidityProviders._increaseLiquidity uses totalReserve to compute the LP's share. An attacker can directly transfer tokens to the LiquidityPool (not via deposit), inflating totalReserve without minting LP shares. Subsequent LP depositors get fewer shares per token, while the attacker's (zero-share) position captures the inflated value when removing liquidity. Recommend: track only contract-managed deposits in totalReserve.",
+      "files": ["src/contracts/hyphen/LiquidityProviders.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-139. Recommended fix: track only managed deposits, or use virtual shares."
+    },
+    {
+      "id": "F-137.8",
+      "title": "Incentive pool fee formula is wrong — incentive pool drained or not incremented",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LiquidityPool's fee-to-incentive formula has a bracket or operator error, causing the incentivePool to be incremented by an incorrect amount. Either too little is added (so executors are not incentivized) or too much is added (draining the protocol's fee revenue). Recommend: fix the formula; add explicit tests.",
+      "files": ["src/contracts/hyphen/LiquidityPool.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-38, H-57, H-74, H-138. Recommended fix: audit the formula; write explicit unit tests."
+    },
+    {
+      "id": "F-137.9",
+      "title": "sendFundsToUser does not verify user has deposited — executors can steal by replaying fake deposits",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "LiquidityPool.sendFundsToUser transfers tokens from the pool's reserve to a target user on the destination chain. The executor is trusted to provide the correct transferId, but there is no on-chain check that the user actually deposited on the source chain. A malicious executor can replay a real deposit's transferId or invent one, draining the pool. Recommend: require a signature from the user or a bridge relayer that proves the deposit.",
+      "files": ["src/contracts/hyphen/LiquidityPool.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-40, H-161, H-164, M-40. Recommended fix: require a signed deposit proof from the bridge relayer."
+    },
+    {
+      "id": "F-137.10",
+      "title": "LiquidityProviders and LPToken have inherited shadowed state variables — wrong storage layout",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LiquidityProviders, LPToken, and WhitelistPeriodManager inherit from upgradeable base contracts. If the initialize() function shadows a parent state variable (e.g., __gap vs ownGap), the storage layout becomes corrupted. After upgrade, reads return wrong values. Recommend: ensure storage layout matches across the inheritance chain, or use ERC7201 namespaced storage.",
+      "files": [
+        "src/contracts/hyphen/LiquidityProviders.sol",
+        "src/contracts/hyphen/LPToken.sol",
+        "src/contracts/hyphen/WhitelistPeriodManager.sol"
+      ],
+      "cwe": "CWE-1188",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-15, H-16, H-17, H-18. Recommended fix: use ERC7201 namespaced storage or audit storage layout."
+    }
+  ],
+  "links": [
+    {"src": "S-137.1", "dst": "F-137.1", "kind": "in-project", "note": "LiquidityProviders.setLpToken/setLiquidityPool replaces critical references, orphaning existing LP NFTs."},
+    {"src": "S-137.1", "dst": "F-137.2", "kind": "in-project", "note": "WhitelistPeriodManager.removeExclusion does not fully clear state, leaving the address stuck."},
+    {"src": "S-137.1", "dst": "F-137.3", "kind": "in-project", "note": "LiquidityProviders.depositErc20 does not check token != NATIVE, breaking deposits with the native sentinel."},
+    {"src": "S-137.4", "dst": "F-137.4", "kind": "in-project", "note": "LiquidityFarming.unpaidRewards becomes stuck when the LP NFT is burned or transferred."},
+    {"src": "S-137.4", "dst": "F-137.5", "kind": "in-project", "note": "LiquidityFarming reward calculation ignores reward token decimals, causing under/overflow for non-18-decimal rewards."},
+    {"src": "S-137.4", "dst": "F-137.6", "kind": "in-project", "note": "LiquidityFarming has unbounded for-loops, causing DoS when many NFTs are staked."},
+    {"src": "S-137.1", "dst": "F-137.7", "kind": "in-project", "note": "LiquidityProviders LP share price can be inflated via direct transfer to LiquidityPool, allowing attackers to capture the inflated value."},
+    {"src": "S-137.1", "dst": "F-137.8", "kind": "in-project", "note": "LiquidityPool's incentive pool fee formula is wrong, draining or under-incrementing the incentive pool."},
+    {"src": "S-137.1", "dst": "F-137.9", "kind": "in-project", "note": "sendFundsToUser does not verify the user's deposit, allowing executors to drain the pool via fake transferIds."},
+    {"src": "S-137.1", "dst": "F-137.10", "kind": "in-project", "note": "LiquidityProviders and LPToken have inherited shadowed state variables, corrupting storage layout across upgrades."}
+  ]
+}

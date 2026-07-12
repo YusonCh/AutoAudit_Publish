@@ -1,0 +1,22 @@
+{
+  "id": "defihack_20250222_unverified35",
+  "slug": "unverified35bc_swc107reentranc",
+  "vuln_type": "SWC-107-Reentrancy",
+  "protocol_name": "Unverified_35bc",
+  "attack_date": "2025-02-22",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [
+    "reentrancy"
+  ],
+  "aliases": [],
+  "description": "Reentrancy",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

@@ -1,0 +1,328 @@
+{
+  "_trace": {
+    "project": "2021-08-floatcapital",
+    "audit_date": "2021-08",
+    "files_read": [
+      {"path": "src/contracts/contracts/FloatCapital_v0.sol", "lines": 39, "purpose": "Admin proxy contract for Float Capital; single admin role, changeAdmin function"},
+      {"path": "src/contracts/contracts/LongShort.sol", "lines": 1242, "purpose": "Core market engine: long/short synthetic asset creation, mint/redeem/shift at next price, batched settlement, yield rebalancing, price snapshots"},
+      {"path": "src/contracts/contracts/Staker.sol", "lines": 985, "purpose": "Float token staking: accumulative issuance snapshots, shift tracking, reward calculation with balance-incentive curves, k-value launch incentives"},
+      {"path": "src/contracts/contracts/SyntheticToken.sol", "lines": 133, "purpose": "ERC20 synthetic token: stake() delegates to Staker, infinite LongShort allowance, override balanceOf for next-price balance reflection"},
+      {"path": "src/contracts/contracts/TokenFactory.sol", "lines": 78, "purpose": "Synthetic token factory: creates SyntheticToken instances, grants/revokes MINTER_ROLE and PAUSER_ROLE to LongShort"},
+      {"path": "src/contracts/contracts/Treasury_v0.sol", "lines": 39, "purpose": "Treasury vault: admin-only fund management, placeholder for future governance"},
+      {"path": "src/contracts/contracts/YieldManagerAave.sol", "lines": 217, "purpose": "Aave yield manager: deposits DAI into Aave aToken, tracks unrealized yield, distributes between treasury and market incentives"},
+      {"path": "src/contracts/contracts/FloatToken.sol", "lines": 70, "purpose": "Float governance token: ERC20PresetMinterPauserUpgradeable, mint-only by Staker, staking rewards mechanism"},
+      {"path": "src/contracts/contracts/oracles/OracleManagerChainlink.sol", "lines": 61, "purpose": "Chainlink oracle adapter: fetches latestRoundData(), exposes updatePrice() and getLatestPrice()"},
+      {"path": "src/contracts/contracts/oracles/OracleManagerEthKiller.sol", "lines": 109, "purpose": "Composite index oracle: tracks TRX/EOS/XRP via Band, updates indexPrice based on average absolute % change"},
+      {"path": "src/contracts/contracts/oracles/OracleManagerBand.sol", "lines": 72, "purpose": "Band oracle adapter: fetches getReferenceData for base/quote pair, returns int256 rate"},
+      {"path": "src/contracts/contracts/interfaces/IOracleManager.sol", "lines": 16, "purpose": "Oracle manager interface: updatePrice() and getLatestPrice()"},
+      {"path": "src/contracts/contracts/interfaces/ILongShort.sol", "lines": 29, "purpose": "LongShort interface: updateSystemState, executeOutstandingNextPriceSettlementsUser, shiftPositionFromLong/ShortNextPrice, getAmountSyntheticTokenToMintOnTargetSide"},
+      {"path": "src/contracts/contracts/interfaces/IStaker.sol", "lines": 28, "purpose": "Staker interface: addNewStakingFund, pushUpdatedMarketPricesToUpdateFloatIssuanceCalculations, stakeFromUser"},
+      {"path": "src/contracts/contracts/interfaces/IYieldManager.sol", "lines": 43, "purpose": "Yield manager interface: depositPaymentToken, removePaymentTokenFromMarket, distributeYieldForTreasuryAndReturnMarketAllocation, withdrawTreasuryFunds"},
+      {"path": "src/contracts/contracts/interfaces/ISyntheticToken.sol", "lines": 16, "purpose": "Synthetic token interface: extends ERC20PresetMinterPauser with stake()"},
+      {"path": "src/contracts/contracts/interfaces/ITokenFactory.sol", "lines": 12, "purpose": "Token factory interface: createSyntheticToken"},
+      {"path": "c4_data/reports/2021-08-floatcapital.md", "lines": 2297, "purpose": "Code4rena audit report: 141 findings (17 High, 26 Medium, 31 Low, 25 Informational, 42 Gas), all with sponsor/judge responses"}
+    ],
+    "key_architecture_observations": [
+      "LongShort.sol uses a 'next-price execution' model: user actions (mint/redeem/shift) are batched and only confirmed after the next oracle price update, preventing front-running (LongShort.sol L803-L820, L845-L865, L890-L924)",
+      "The synthetic token price is computed as totalPaymentTokenBacking / totalSupply, using the constant-product-like formula: price = (marketSideValue * 1e18) / totalSyntheticSupply (LongShort.sol L397-L404)",
+      "Market rebalancing uses liquidity-imbalance exposure: only min(longValue, shortValue) has full price movement exposure; the larger side has partial exposure proportional to the smaller side (LongShort.sol L637-L656)",
+      "The Staker contract tracks cumulative float issuance per synthetic token via AccumulativeIssuancePerStakedSynthSnapshot, avoiding loops during reward claims (Staker.sol L46-L52, L531-L557)",
+      "Staker.sol has two mappings (stakerTokenShiftIndex_to_longShortMarketPriceSnapshotIndex_mapping and stakerTokenShiftIndex_to_accumulativeFloatIssuanceSnapshotIndex_mapping) NOT indexed by marketIndex, causing cross-market collision risk (Staker.sol L65-L68 — H-8)",
+      "LongShort._batchConfirmOutstandingPendingActions has a copy-paste bug: resets batched_amountSyntheticToken_toShiftAwayFrom_marketSide[marketIndex][true] instead of [false] for the short-to-long shift branch (LongShort.sol L1207 — H-5)",
+      "initializeMarket() and _seedMarketInitially() both reference latestMarket instead of the local marketIndex parameter, causing wrong-market initialization when called out-of-order (LongShort.sol L362-L373, L304-L328 — H-92)",
+      "YieldManagerAave.depositPaymentToken uses a strict-greater-than check for amountReservedInCaseOfInsufficientAaveLiquidity, causing an unnecessary zero-value Aave deposit when amount equals the reserve (YieldManagerAave.sol L114-122 — L-74)",
+      "Float issuance in extreme imbalance edge cases returns 1e18 * k * price instead of k * price — a 1e18-times overestimate that would be catastrophic (Staker.sol L474, L489 — M-6)",
+      "The yield split gradient formula caps marketPercent_e18 at 1e18, so treasuryYieldPercent_e18 can become 0 when imbalance is large (LongShort.sol L582-L587)"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-207.1",
+      "name": "LongShort Synthetic Asset Market",
+      "category": "Derivatives",
+      "definition": "A pair of ERC20 tokens (long and short synthetic) that track or inversely track the price of an underlying asset. Each market maintains a total value backed by a payment token (DAI), where the long and short sides share the same underlying collateral pool. The synthetic token price is derived from: price = totalPaymentTokenBacking / totalSyntheticSupply, meaning the price floats proportionally with the underlying oracle price and the relative liquidity on each side.",
+      "description": "Float Capital's core market mechanism. Users can mint long or short synthetic tokens by depositing payment tokens (executed at the next oracle price), redeem synthetic tokens for payment tokens, or shift their position from long to short (or vice versa) in a single transaction. All user actions are queued as 'next-price actions' and only confirmed after the oracle price updates. The market rebalances automatically: when the oracle price changes, the side with less liquidity absorbs 100% of the price movement while the larger side absorbs proportionally less. Yield accrues from Aave lending and is split between the underbalanced side (as incentive) and the treasury.",
+      "files": [
+        "src/contracts/contracts/LongShort.sol",
+        "src/contracts/contracts/SyntheticToken.sol",
+        "src/contracts/contracts/TokenFactory.sol"
+      ],
+      "purpose": "Creates and manages synthetic long/short token markets that track any oracle price, enabling leveraged yield farming without liquidations.",
+      "key_functions": [
+        "createNewSyntheticMarket (LongShort.sol L254): Admin creates market, deploys long+short token pair via TokenFactory, registers oracle and yield manager",
+        "initializeMarket (LongShort.sol L341): Seeds market with liquidity, registers staking parameters with Staker",
+        "_mintNextPrice (LongShort.sol L803): Batches user deposit; synths minted on next price update using new price snapshot",
+        "_redeemNextPrice (LongShort.sol L845): Batches user redeem request; payment tokens paid out on next price update",
+        "_shiftPositionNextPrice (LongShort.sol L890): Batches position shift; origin synths burned, target synths minted at next price",
+        "_updateSystemStateInternal (LongShort.sol L669): Called by anyone (or keeper bot); updates oracle price, distributes yield, rebalances market, confirms batched user actions",
+        "_batchConfirmOutstandingPendingActions (LongShort.sol L1126): Processes all queued next-price actions (mints, redeems, shifts) in a single atomic batch per price update",
+        "getUsersConfirmedButNotSettledSynthBalance (LongShort.sol L509): View function returning a user's confirmed-but-unsettled synthetic token balance (includes pending mints and shifts)",
+        "_claimAndDistributeYieldThenRebalanceMarket (LongShort.sol L608): Claims yield from Aave, splits between treasury and underbalanced side, then rebalances long/short pool values based on price movement"
+      ],
+      "invariants": [
+        "The sum of long-side payment token value and short-side payment token value always equals the total underlying collateral deposited in the market",
+        "Synthetic token total supply * synthetic token price always equals the corresponding side's market value in payment tokens",
+        "No user can have a synthetic token balance that exceeds the actual backing collateral in the market",
+        "Next-price actions are always settled at the oracle price that existed immediately after the action was submitted"
+      ],
+      "external_calls": [
+        "IOracleManager.updatePrice() — fetches latest oracle price (LongShort.sol L671)",
+        "IYieldManager.distributeYieldForTreasuryAndReturnMarketAllocation() — claims Aave yield, splits to treasury/market (LongShort.sol L626)",
+        "IYieldManager.depositPaymentToken() — deposits collateral into Aave (LongShort.sol L1081)",
+        "IYieldManager.removePaymentTokenFromMarket() — withdraws from Aave for redeems (LongShort.sol L1085)",
+        "IYieldManager.transferPaymentTokensToUser() — pays user on redeem (LongShort.sol L986)",
+        "ISyntheticToken.mint() — mints synths on deposit settlement (LongShort.sol L1102)",
+        "ISyntheticToken.burn() — burns synths on redeem settlement (LongShort.sol L1107)",
+        "IStaker.pushUpdatedMarketPricesToUpdateFloatIssuanceCalculations() — updates Float issuance snapshots (LongShort.sol L689, L699)"
+      ]
+    },
+    {
+      "id": "S-207.2",
+      "name": "Float Token Staking and Reward Issuance",
+      "category": "Yield",
+      "definition": "A staking mechanism where synthetic token holders stake their long or short tokens to earn FLOAT governance tokens. FLOAT issuance per second is computed from a formula that biases rewards toward stakers on the underbalanced market side, incentivizing market rebalancing. The issuance rate is tracked via cumulative snapshot arrays to avoid looping during reward claims.",
+      "description": "Users stake synthetic tokens via SyntheticToken.stake(), which transfers tokens to the Staker contract. The Staker tracks accumulated Float issuance per synthetic token using an AccumulativeIssuancePerStakedSynthSnapshot array, similar to a dividend-tracking mechanism. When a user claims, only the delta between their last claimed snapshot and the latest snapshot is computed. A 'balance incentive curve' with an exponent and equilibrium offset shifts FLOAT rewards toward the weaker side of the market. A 'k-value' provides a launch incentive (high multiplier that decays linearly to 1e18). A shift mechanism allows stakers to shift staked tokens from one side to the other at the next price, with issuance snapshots captured at shift time.",
+      "files": [
+        "src/contracts/contracts/Staker.sol",
+        "src/contracts/contracts/FloatToken.sol",
+        "src/contracts/contracts/SyntheticToken.sol"
+      ],
+      "purpose": "Rewards synthetic token holders with FLOAT governance tokens while incentivizing balanced markets through asymmetric issuance rates.",
+      "key_functions": [
+        "_calculateFloatPerSecond (Staker.sol L447): Core issuance formula; uses balanceIncentiveCurve exponent and equilibrium offset to compute long/short issuance rates biased toward the underbalanced side",
+        "_getKValue (Staker.sol L414): Returns launch incentive multiplier; starts at kInitialMultiplier and decays linearly to 1e18 over kPeriod seconds from market creation",
+        "_calculateNewCumulativeIssuancePerStakedSynth (Staker.sol L531): Computes new accumulative issuance snapshot: previous cumulative + timeDelta * issuanceRate",
+        "pushUpdatedMarketPricesToUpdateFloatIssuanceCalculations (Staker.sol L611): Called by LongShort on every price update; creates new snapshot if time elapsed; maps shift indices",
+        "_calculateAccumulatedFloatInRange (Staker.sol L651): Computes Float owed in a snapshot range: (accumDelta * amountStaked) / FLOAT_ISSUANCE_FIXED_DECIMAL",
+        "_mintFloat (Staker.sol L761): Mints Float to user and simultaneously mints floatPercentage of that amount to FloatCapital address",
+        "shiftTokens (Staker.sol L879): Allows stakers to shift staked tokens from one side to the other at the next price; captures issuance snapshot at shift time",
+        "claimFloatCustom (Staker.sol L811): User claims Float for multiple markets; updates system state for all markets first"
+      ],
+      "invariants": [
+        "Float tokens can only be minted by the Staker contract (MINTER_ROLE held by Staker)",
+        "Each market's accumulativeFloatPerSyntheticTokenSnapshots array grows monotonically in timestamp order",
+        "A user's userIndexOfLastClaimedReward always points to a snapshot index that is <= the latestRewardIndex for that market",
+        "When a user shifts staked tokens, the issuance from before the shift is calculated separately from the issuance after the shift"
+      ],
+      "external_calls": [
+        "ILongShort.updateSystemStateMulti() — updates all markets before claiming Float (Staker.sol L812, L824)",
+        "ILongShort.getAmountSyntheticTokenToMintOnTargetSide() — converts shifted synths to target side amount for accounting (Staker.sol L708, L720)",
+        "IFloatToken.mint() — mints Float to user and to FloatCapital address (Staker.sol L762-L763)",
+        "IERC20.transfer() — transfers synthetic token fee to treasury on unstaking (Staker.sol L937)"
+      ]
+    },
+    {
+      "id": "S-207.3",
+      "name": "Aave Yield Management",
+      "category": "Yield",
+      "definition": "A yield manager that deposits the market's payment tokens (DAI) into Aave's lending pool, earning interest via aDAI. Accrued interest is harvested on each oracle price update and distributed: a portion goes to the protocol treasury and the remainder to the underbalanced side of the market as incentives. Aave liquidity mining rewards (wMatic) are also claimable to the treasury.",
+      "description": "Each LongShort market is paired with its own YieldManagerAave instance. The yield manager holds aDAI (Aave interest-bearing token) representing the deposited DAI. On each oracle update, LongShort calls distributeYieldForTreasuryAndReturnMarketAllocation which computes unrealized yield (aToken.balanceOf - totalRealized), splits it per the treasuryYieldPercent_e18, and reserves the treasury portion. The market incentive portion is returned and added to the underbalanced side's pool value. An amountReservedInCaseOfInsufficientAaveLiquidity handles edge cases where Aave lacks withdrawal liquidity. The treasury calls withdrawTreasuryFunds() to redeem reserved yield from Aave.",
+      "files": [
+        "src/contracts/contracts/YieldManagerAave.sol",
+        "src/contracts/contracts/interfaces/IYieldManager.sol",
+        "src/contracts/contracts/interfaces/aave/ILendingPool.sol",
+        "src/contracts/contracts/interfaces/aave/IAaveIncentivesController.sol"
+      ],
+      "purpose": "Generates yield on market collateral by depositing into Aave, enabling leveraged returns beyond synthetic price movements.",
+      "key_functions": [
+        "depositPaymentToken (YieldManagerAave.sol L111): Deposits payment tokens into Aave lending pool; nets any previously reserved amounts first",
+        "removePaymentTokenFromMarket (YieldManagerAave.sol L149): Withdraws from Aave; catches insufficient liquidity errors into amountReservedInCaseOfInsufficientAaveLiquidity",
+        "transferPaymentTokensToUser (YieldManagerAave.sol L131): Pays redeemers; tries direct transfer first, falls back to Aave withdrawal, then deducts from reserved amount",
+        "distributeYieldForTreasuryAndReturnMarketAllocation (YieldManagerAave.sol L179): Computes unrealized yield, allocates treasury share (reserved), returns market incentive share",
+        "claimAaveRewardsToTreasury (YieldManagerAave.sol L161): Claims wMatic Aave incentives for the treasury address",
+        "withdrawTreasuryFunds (YieldManagerAave.sol L207): Redeems treasury's reserved yield from Aave to the treasury contract"
+      ],
+      "invariants": [
+        "totalRealized = totalValueRealizedForMarket + totalReservedForTreasury + amountReservedInCaseOfInsufficientAaveLiquidity always tracks all funds the yield manager is responsible for",
+        "Unrealized yield = aToken.balanceOf - totalRealized; this is always non-negative and never exceeds totalHeld",
+        "The yield manager's totalReservedForTreasury can only increase (via distributeYieldForTreasuryAndReturnMarketAllocation) or decrease to zero (via withdrawTreasuryFunds)"
+      ],
+      "external_calls": [
+        "ILendingPool.deposit() — deposits DAI into Aave (YieldManagerAave.sol L125)",
+        "ILendingPool.withdraw() — withdraws DAI from Aave (YieldManagerAave.sol L142, L151, L212)",
+        "IAaveIncentivesController.getUserUnclaimedRewards() — queries claimable wMatic rewards (YieldManagerAave.sol L162)",
+        "IAaveIncentivesController.claimRewards() — claims wMatic to treasury (YieldManagerAave.sol L167)",
+        "IERC20.transfer() — transfers DAI to users (YieldManagerAave.sol L132)"
+      ]
+    },
+    {
+      "id": "S-207.4",
+      "name": "Next-Price Execution and Batch Settlement",
+      "category": "Derivatives",
+      "definition": "A mechanism where user actions (mints, redeems, position shifts) are not executed immediately but are queued with a reference to the next oracle price update index. The actual execution happens when anyone calls updateSystemState, which processes all pending actions in a single atomic batch using the price snapshot taken at the moment of execution. This prevents front-running of oracle price movements.",
+      "description": "When a user calls mintLongNextPrice, the payment tokens are transferred immediately but the synthetic tokens are not minted until the next oracle update. The user's userNextPrice_currentUpdateIndex is set to marketUpdateIndex + 1, creating a dependency on the next price. When updateSystemState is called (by anyone, typically a keeper bot), the oracle price is fetched, the market is rebalanced, all pending user actions are processed in batch, and marketUpdateIndex increments. On the user's next interaction, _executeOutstandingNextPriceSettlements fires, completing the action. The key safety property is that batched division always over-estimates on the 'receiving' side, ensuring no user is short-changed by rounding.",
+      "files": [
+        "src/contracts/contracts/LongShort.sol",
+        "src/contracts/contracts/SyntheticToken.sol"
+      ],
+      "purpose": "Prevents front-running and oracle manipulation by deferring all user state changes to the next oracle price update, processed atomically in batches.",
+      "key_functions": [
+        "_mintNextPrice (LongShort.sol L803): Transfers payment tokens from user to yield manager; records deposit in batched_amountPaymentToken_deposit and userNextPrice_paymentToken_depositAmount; sets userNextPrice_currentUpdateIndex = marketUpdateIndex + 1",
+        "_redeemNextPrice (LongShort.sol L845): Transfers synth tokens to LongShort; records redeem in batched_amountSyntheticToken_redeem and userNextPrice_syntheticToken_redeemAmount",
+        "_shiftPositionNextPrice (LongShort.sol L890): Transfers origin synths to LongShort; records shift in batched_amountSyntheticToken_toShiftAwayFrom_marketSide",
+        "_executeOutstandingNextPriceSettlements (LongShort.sol L1035): Called before any user-initiated action; if user's updateIndex <= marketUpdateIndex, executes all pending mints, redeems, and shifts for that user",
+        "_batchConfirmOutstandingPendingActions (LongShort.sol L1126): Called during system state update; atomically processes all batched actions for all users; uses _getEquivalentAmountSyntheticTokensOnTargetSide for shifts",
+        "executeOutstandingNextPriceSettlementsUser (LongShort.sol L1054): External entry point for settlement",
+        "SyntheticToken.balanceOf (SyntheticToken.sol L127): Overrides ERC20 balanceOf to include pending synth mints and shifts via getUsersConfirmedButNotSettledSynthBalance"
+      ],
+      "invariants": [
+        "A user's next-price action always settles at the price snapshot of marketUpdateIndex[marketIndex] + 1 relative to when the action was submitted",
+        "When _batchConfirmOutstandingPendingActions runs, all users' pending actions for that update index are confirmed in a single atomic transaction",
+        "Batched division over-estimates on the minting/receiving side, preventing rounding-based losses to users",
+        "No user can have both confirmed (settled) and pending state for the same market and side simultaneously"
+      ],
+      "external_calls": [
+        "IOracleManager.updatePrice() — must return a different value for marketUpdateIndex to increment (LongShort.sol L671)",
+        "IYieldManager.depositPaymentToken() / removePaymentTokenFromMarket() — adjusts Aave position for net mints vs redeems (LongShort.sol L1081, L1085)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-207.1",
+      "title": "Copy-paste error resets wrong shift state variable in _batchConfirmOutstandingPendingActions",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In LongShort._batchConfirmOutstandingPendingActions (L1207), when processing batched_amountSyntheticToken_toShiftAwayFrom_marketSide[marketIndex][false] (SHORT to LONG shifts), the code incorrectly writes 'batched_amountSyntheticToken_toShiftAwayFrom_marketSide[marketIndex][true] = 0' instead of '[false] = 0'. This means the short-to-long shift amount is never cleared and accumulates indefinitely across price updates, causing far too many tokens to be shifted from SHORT to LONG over time.",
+      "files": ["src/contracts/contracts/LongShort.sol"],
+      "cwe": "CWE-563",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "patched",
+      "comments": "Confirmed by Float Capital (JasoonS: 'Yes, that should definitely be false!'). Patched in monorepo PR #1087. Fix: change line 1207 from [true] = 0 to [false] = 0. Duplicate of H-91."
+    },
+    {
+      "id": "F-207.2",
+      "title": "stakerTokenShiftIndex mappings not indexed by marketIndex cause cross-market collision",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "In Staker.pushUpdatedMarketPricesToUpdateFloatIssuanceCalculations (L623-L629), the mappings stakerTokenShiftIndex_to_longShortMarketPriceSnapshotIndex_mapping and stakerTokenShiftIndex_to_accumulativeFloatIssuanceSnapshotIndex_mapping are keyed only by a global stakerTokenShiftIndex counter (batched_stakerNextTokenShiftIndex[marketIndex]), not by (marketIndex, shiftIndex). When two different markets have the same batched_stakerNextTokenShiftIndex value, the second market's shift data overwrites the first market's data, corrupting Float issuance calculations for both markets.",
+      "files": ["src/contracts/contracts/Staker.sol"],
+      "cwe": "CWE-823",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "patched",
+      "comments": "Confirmed by Float Capital (JasoonS: 'Embarrassed by this one! Definitely should use marketIndex'). Fixed in patch PR. Reported as H-8."
+    },
+    {
+      "id": "F-207.3",
+      "title": "latestMarket used instead of marketIndex in initializeMarket and _seedMarketInitially",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "LongShort.initializeMarket (L362-L373) passes latestMarket instead of the marketIndex parameter to IStaker.addNewStakingFund and syntheticTokens lookups. Similarly, _seedMarketInitially (L304-L328) uses latestMarket for minting initial synth tokens to the permanent holder. If initializeMarket is called with a marketIndex lower than latestMarket (e.g., to backfill a skipped index or reinitialize), all market setup goes to the wrong (most-recent) market, and the intended market is never initialized.",
+      "files": ["src/contracts/contracts/LongShort.sol"],
+      "cwe": "CWE-823",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "patched",
+      "comments": "Confirmed by Float Capital (JasoonS: 'Definitely an issue, luckily both functions are adminOnly...'). Patched in monorepo PR #1106. Reported as H-92 and M-9."
+    },
+    {
+      "id": "F-207.4",
+      "title": "User can shift staked tokens exceeding actual stake via repeated next-price shift submissions",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Staker.shiftTokens (L879) only checks 'userAmountStaked[token][msg.sender] >= amountSyntheticTokensToShift' at submission time (L885). If a user submits multiple shift requests before the next price update, each submission adds to userNextPrice_amountStakedSyntheticToken_toShiftAwayFrom_long/short without re-checking against the already-accumulated pending shift amount. A user with 100 staked tokens could shift 100 twice before any update, accumulating a 200-token pending shift from a 100-token stake. The staker's accounting would be corrupted, allowing manipulation of Float issuance rates.",
+      "files": ["src/contracts/contracts/Staker.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Confirmed by Float Capital (JasoonS: 'Token shifting was a last minute addition... Really glad someone spotted it'). No direct fund theft but allows economic manipulation. Reported as H-141."
+    },
+    {
+      "id": "F-207.5",
+      "title": "Float issuance edge case returns 1e18-times overestimate for k-value multiplier",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In Staker._calculateFloatPerSecond, when the market is extremely imbalanced (equilibriumOffset exceeded), the edge case returns (1e18 * k * longPrice, 0) and (0, 1e18 * k * shortPrice) (L474, L489). However, the normal-case formula divides by 1e18: (longRewardUnscaled * k * longPrice) / 1e18. The edge case skips this division, overestimating issuance by a factor of 1e18. This would cause catastrophic FLOAT over-issuance for any market that reaches these extreme imbalance conditions.",
+      "files": ["src/contracts/contracts/Staker.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "patched",
+      "comments": "Confirmed by Float Capital (JasoonS: 'disastrous'). Fix: return (k * longPrice, 0) and (0, k * shortPrice). Patched in monorepo PR #1085. Reported as M-6."
+    },
+    {
+      "id": "F-207.6",
+      "title": "getUsersConfirmedButNotSettledSynthBalance uses current price snapshot instead of deposit price snapshot",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In LongShort.getUsersConfirmedButNotSettledSynthBalance (L521-L524), when computing confirmedButNotSettledBalance for a pending deposit, the function uses syntheticToken_priceSnapshot[marketIndex][isLong][currentMarketUpdateIndex] — the current market update index — instead of the user's own update index (userNextPrice_currentUpdateIndex[marketIndex][user]). If multiple price updates have occurred since the user's deposit was queued, the balance reflected will use the wrong (more recent) price. For shift actions (L532-L537), the same incorrect currentMarketUpdateIndex is used, compounding the error. This affects only the view function used by frontends.",
+      "files": ["src/contracts/contracts/LongShort.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Sponsor confirmed as valid. Judge set to Medium (2). The underlying _executeOutstandingNextPriceSettlements uses the correct price indices, so actual settlement is safe. Reported as H-127, H-21."
+    },
+    {
+      "id": "F-207.7",
+      "title": "Aave yield manager claims rewards with paymentToken instead of aToken",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In YieldManagerAave.claimAaveRewardsToTreasury (L164-L165), the rewards asset array is set to 'address(paymentToken)' (i.e., DAI) instead of 'address(aToken)' (i.e., aDAI). According to Aave's IncentivesController.claimRewards documentation, the assets parameter must be the staked assets (aTokens), not the underlying payment tokens. As a result, Aave rewards (wMatic) can never be claimed, causing permanent loss of yield farming incentives.",
+      "files": ["src/contracts/contracts/YieldManagerAave.sol"],
+      "cwe": "CWE-684",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Confirmed by Float Capital (DenhamPreen: 'Great catch!'). The contract is noted as upgradable. Fix: change L165 to rewardsDepositedAssets[0] = address(aToken). Reported as M-49."
+    },
+    {
+      "id": "F-207.8",
+      "title": "Market can become permanently stuck when oracle price does not change",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "LongShort._updateSystemStateInternal (L669) only increments marketUpdateIndex and confirms batched actions when 'assetPriceHasChanged' is true (L674). If the oracle returns the same price (e.g., stablecoin synthetic, binary option, or oracle malfunction), marketUpdateIndex never increments. Since _executeOutstandingNextPriceSettlements requires userNextPrice_currentUpdateIndex <= marketUpdateIndex (L1037), pending user actions can never be settled, permanently locking user funds. Only admin can replace the oracle to fix this.",
+      "files": ["src/contracts/contracts/LongShort.sol"],
+      "cwe": "CWE-835",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Disputed by sponsor (JasoonS: 'safety feature... we can catch the issue before it negatively impacts'). Judge downgraded to Low. If oracle legitimately returns same price, admin must update oracle. Reported as H-16 and L-134."
+    },
+    {
+      "id": "F-207.9",
+      "title": "YieldManagerAave depositPaymentToken uses strict-greater-than causing unnecessary zero-value Aave deposit",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In YieldManagerAave.depositPaymentToken (L115), the condition 'amountReservedInCaseOfInsufficientAaveLiquidity > amount' means that when amountReserved exactly equals amount, the else branch executes and calls lendingPool.deposit() with amount=0 (after netting). Aave's deposit function reverts on zero-amount deposits, causing the entire transaction to fail. Users would be unable to deposit into the market when the reserved amount exactly equals their deposit amount.",
+      "files": ["src/contracts/contracts/YieldManagerAave.sol"],
+      "cwe": "CWE-835",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Float Capital (JasoonS: 'the deposit function in aave will revert if zero right?'). Fix: change L115 from '>' to '>='. Reported as L-74."
+    },
+    {
+      "id": "F-207.10",
+      "title": "Reentrancy risk in _executeOutstandingNextPriceSettlements with ERC777-compatible payment tokens",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "LongShort._executeOutstandingNextPriceSettlements (L1035-L1049) makes multiple external calls in sequence without a reentrancy guard: _executeOutstandingNextPriceMints (transfers synth tokens), _executeOutstandingNextPriceRedeems (transfers payment tokens), and _executeOutstandingNextPriceTokenShifts. If the payment token implements ERC777 hooks (transfer callback), a malicious contract could re-enter LongShort during the callback, potentially reading pre-modification state. While DAI is planned as the payment token (which is not ERC777), other ERC20 tokens with hooks could exploit this.",
+      "files": ["src/contracts/contracts/LongShort.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Acknowledged by sponsor (JasoonS: 'We are aware of this, and will make sure of this for V2... only use DAI initially'). Judge left as Low. Reported as L-13."
+    }
+  ],
+  "links": [
+    {"src": "S-207.1", "dst": "F-207.1", "kind": "in-project", "note": "The _batchConfirmOutstandingPendingActions function is the core of the LongShort batch settlement mechanism; the copy-paste bug corrupts shift state for short-to-long movements specifically"},
+    {"src": "S-207.2", "dst": "F-207.2", "kind": "in-project", "note": "The stakerTokenShiftIndex mappings are the backbone of Float reward accounting during position shifts; cross-market collision corrupts reward calculations for affected markets"},
+    {"src": "S-207.1", "dst": "F-207.3", "kind": "in-project", "note": "initializeMarket and _seedMarketInitially are critical market initialization steps; using latestMarket instead of marketIndex misroutes all initialization data"},
+    {"src": "S-207.2", "dst": "F-207.4", "kind": "in-project", "note": "shiftTokens is the Staker function for shifting staked positions; the lack of re-check on accumulated pending shifts allows over-shifting"},
+    {"src": "S-207.2", "dst": "F-207.5", "kind": "in-project", "note": "_calculateFloatPerSecond computes Float issuance rates; the 1e18-missing division in edge cases multiplies issuance by 1e18, catastrophically over-issuing FLOAT"},
+    {"src": "S-207.4", "dst": "F-207.6", "kind": "in-project", "note": "getUsersConfirmedButNotSettledSynthBalance is the view function for SyntheticToken.balanceOf; using currentMarketUpdateIndex instead of the user's update index gives incorrect balance display"},
+    {"src": "S-207.3", "dst": "F-207.7", "kind": "in-project", "note": "claimAaveRewardsToTreasury is the only path for Aave liquidity mining rewards; passing paymentToken instead of aToken makes the claim always fail"},
+    {"src": "S-207.4", "dst": "F-207.8", "kind": "in-project", "note": "The next-price settlement mechanism depends on marketUpdateIndex incrementing; when assetPriceHasChanged is always false, pending actions are permanently unsettleable"},
+    {"src": "S-207.3", "dst": "F-207.9", "kind": "in-project", "note": "The amountReservedInCaseOfInsufficientAaveLiquidity netting logic uses strict-greater-than, failing exactly when reserved equals deposit amount"},
+    {"src": "S-207.4", "dst": "F-207.10", "kind": "in-project", "note": "The batch settlement function makes sequential external transfers that could trigger ERC777 callbacks on non-DAI payment tokens"},
+    {"src": "S-207.1", "dst": "S-207.2", "kind": "cross", "note": "LongShort creates synthetic markets; Staker registers those markets and issues Float rewards proportional to synthetic stakes"},
+    {"src": "S-207.1", "dst": "S-207.3", "kind": "cross", "note": "LongShort deposits all market collateral into YieldManagerAave, which deposits into Aave; yield is distributed back to LongShort on each price update"},
+    {"src": "S-207.1", "dst": "S-207.4", "kind": "cross", "note": "The next-price execution model in S-207.4 is implemented within LongShort.sol as the core user interaction primitive"},
+    {"src": "S-207.2", "dst": "S-207.4", "kind": "cross", "note": "Staker.shiftTokens delegates to LongShort.shiftPositionFromLong/ShortNextPrice, using the same next-price execution mechanism as regular users"}
+  ]
+}

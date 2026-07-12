@@ -1,0 +1,202 @@
+{
+  "semantics": [
+    {
+      "id": "S-157.1",
+      "name": "AlgebraPool (Uniswap V3-style Concentrated Liquidity AMM)",
+      "category": "Dexes",
+      "definition": "An AMM with concentrated liquidity (Uniswap V3-style). LPs provide liquidity in a tick range [bottomTick, topTick]. Swaps move the price within the range, with fees accruing to in-range LPs.",
+      "description": "AlgebraPool.sol (referenced from src/src/core/contracts/) is the AMM. mint adds liquidity in a tick range. swap executes a swap with a limitSqrtPrice. flash loans both tokens (flash). The pool uses adaptive fees (AdaptativeFee) and oracle-based price discovery. DataStorage stores timepoint data for oracle and TWAP.",
+      "files": [
+        "src/src/core/contracts/AlgebraPool.sol",
+        "src/src/core/contracts/AlgebraPoolDeployer.sol (referenced)",
+        "src/src/core/contracts/DataStorage.sol (referenced)",
+        "src/src/core/contracts/libraries/AdaptativeFee.sol (referenced)",
+        "src/src/core/contracts/libraries/FullMath.sol (referenced)"
+      ],
+      "purpose": "Provide concentrated-liquidity AMM with adaptive fees and timepoint oracle",
+      "key_functions": [
+        "mint()",
+        "burn()",
+        "swap()",
+        "swapSupportingFeeOnInputTokens()",
+        "flash()",
+        "collect()",
+        "_increaseObservationCardinalityNext()"
+      ],
+      "invariants": [
+        "sqrtPrice moves monotonically within a tick range",
+        "Liquidity matches in-range tokens",
+        "Timepoint oracle monotonically increases"
+      ],
+      "external_calls": ["Token0/Token1 (ERC20)", "AlgebraFactory (deploy)", "AlgebraFlashCallback"]
+    },
+    {
+      "id": "S-157.2",
+      "name": "AdaptativeFee Library",
+      "category": "Services",
+      "definition": "A library that computes the dynamic fee based on pool volatility and volume. Higher volatility / volume leads to higher fees.",
+      "description": "AdaptativeFee.sol computes the fee from timepoint data and pool volume. The fee is updated on each swap. Used by AlgebraPool to apply per-swap fees.",
+      "files": ["src/src/core/contracts/libraries/AdaptativeFee.sol (referenced)"],
+      "purpose": "Compute adaptive swap fees based on pool state",
+      "key_functions": ["getFee()", "updateFee()"],
+      "invariants": ["fee <= MAX_FEE"],
+      "external_calls": ["DataStorage"]
+    },
+    {
+      "id": "S-157.3",
+      "name": "DataStorage Timepoint Oracle",
+      "category": "Services",
+      "definition": "A circular buffer of timepoints (price, tick, liquidity snapshots). Used for TWAP oracle queries and adaptive fee computation.",
+      "description": "DataStorage.sol stores timepoints indexed by index. writeTimepoint appends a new timepoint. getSingleTimepoint / getTimepoints query historical timepoints. The oracle supports TWAP over arbitrary windows.",
+      "files": ["src/src/core/contracts/DataStorage.sol (referenced)"],
+      "purpose": "Provide TWAP oracle for the AMM",
+      "key_functions": ["writeTimepoint()", "getTimepoints()", "getSingleTimepoint()"],
+      "invariants": ["timepoints are append-only, oldest overwritten"],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-157.1",
+      "title": "Integer overflow in AdaptativeFee — large fee causes overflow",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "AdaptativeFee.sol's fee computation uses uint16 cast or similar without overflow check. For extreme volatility / volume, the fee overflows, returning a small or 0 fee. The pool collects less fee than intended, hurting LPs. Recommend: use checked arithmetic or larger types.",
+      "files": ["src/src/core/contracts/libraries/AdaptativeFee.sol (referenced)"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-50. Recommended fix: checked arithmetic."
+    },
+    {
+      "id": "F-157.2",
+      "title": "Minting LP for a token pair that contains a fee-on-transfer token causes partial loss",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AlgebraPool.mint assumes the deposit amount equals the received amount. For fee-on-transfer tokens, the actual receipt is less. The LP receives fewer shares than warranted, while the pool's internal accounting records the inflated amount. Subsequent LPs are diluted. Recommend: use balance-delta accounting.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-243. Recommended fix: balance-delta accounting."
+    },
+    {
+      "id": "F-157.3",
+      "title": "Just-In-Time liquidity providing protection can be used to DOS user withdrawals and mints",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AlgebraPool has JIT protection (e.g., a minimum holding period for newly minted liquidity). An attacker can mint and immediately remove liquidity in a way that exploits the protection, DoSing legitimate mint/withdraw. Recommend: audit JIT logic.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-83. Recommended fix: fix JIT logic."
+    },
+    {
+      "id": "F-157.4",
+      "title": "fake flash loan can grief the pool — flash with malicious callback",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AlgebraPool.flash transfers tokens to the borrower, then calls algebraFlashCallback. The borrower can re-enter the pool via the callback to perform another flash (or other action) before repaying. The pool can be drained if the callback is malicious. Recommend: use nonReentrant and validate callback.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-240. Recommended fix: nonReentrant + callback validation."
+    },
+    {
+      "id": "F-157.5",
+      "title": "Small tick sizes allow adversary to DOS pools — tick range too narrow",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "AlgebraPool supports tick spacing. If the tick spacing is too small, an attacker can mint many positions to fill all ticks, exhausting block gas on subsequent operations. Recommend: enforce a minimum tick spacing or rate-limit mints.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-143. Recommended fix: minimum tick spacing."
+    },
+    {
+      "id": "F-157.6",
+      "title": "Precision loss in DataStorage.getSingleTimepoint — inaccurate oracle data",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "DataStorage.getSingleTimepoint uses arithmetic that loses precision (e.g., integer division before timestamp). The returned timepoint is slightly off, causing TWAP queries to be inaccurate. Liquidation oracles relying on TWAP get wrong prices. Recommend: use mulDiv for precision.",
+      "files": ["src/src/core/contracts/DataStorage.sol (referenced)"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-150. Recommended fix: use mulDiv."
+    },
+    {
+      "id": "F-157.7",
+      "title": "swapSupportingFeeOnInputTokens loses exact output functionality",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AlgebraPool.swapSupportingFeeOnInputTokens does not support exact-output swaps (only exact-input). Users who want exact output cannot use this function and may use the regular swap, paying more fees. Recommend: support exact-output in swapSupportingFeeOnInputTokens.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-225. Recommended fix: support exact-output."
+    },
+    {
+      "id": "F-157.8",
+      "title": "swapSupportingFeeOnInputTokens causes extra token transfers — fee charged twice",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "swapSupportingFeeOnInputTokens transfers fee-on-top on the input, but the regular swap also transfers fee. Using both paths together can double-charge the fee. Recommend: ensure only one fee path is used per swap.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-232. Recommended fix: enforce one fee path."
+    },
+    {
+      "id": "F-157.9",
+      "title": "Front-running pool's initialization can lead to draining of initial liquidity",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AlgebraPool's initialize sets the initial price and sqrtPrice. An attacker can front-run the first mint with a large swap that moves the price unfavorably, then mint at the new price. The first LP's liquidity is concentrated in an unfavorable range. Recommend: protect initialize with a deadline or a minimum liquidity.",
+      "files": ["src/src/core/contracts/AlgebraPool.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-224. Recommended fix: protect initialize."
+    },
+    {
+      "id": "F-157.10",
+      "title": "Single-step process for critical ownership transfer — irreversible lockup",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "AlgebraFactory's transferOwnership (and similar) is single-step. A wrong owner address locks the factory. Recommend: pendingOwner + acceptOwner two-step pattern.",
+      "files": ["src/src/core/contracts/AlgebraPoolDeployer.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-219. Recommended fix: two-step pattern."
+    }
+  ],
+  "links": [
+    {"src": "S-157.2", "dst": "F-157.1", "kind": "in-project", "note": "AdaptativeFee's fee computation overflows on extreme volatility, returning small or zero fees."},
+    {"src": "S-157.1", "dst": "F-157.2", "kind": "in-project", "note": "AlgebraPool.mint does not handle fee-on-transfer tokens, diluting subsequent LPs."},
+    {"src": "S-157.1", "dst": "F-157.3", "kind": "in-project", "note": "JIT protection can be exploited to DOS user withdrawals and mints."},
+    {"src": "S-157.1", "dst": "F-157.4", "kind": "in-project", "note": "AlgebraPool.flash callback allows reentrancy, enabling a fake flash loan that drains the pool."},
+    {"src": "S-157.1", "dst": "F-157.5", "kind": "in-project", "note": "Small tick spacing allows DoS via minting many positions to fill all ticks."},
+    {"src": "S-157.3", "dst": "F-157.6", "kind": "in-project", "note": "DataStorage.getSingleTimepoint loses precision, returning inaccurate oracle data."},
+    {"src": "S-157.1", "dst": "F-157.7", "kind": "in-project", "note": "swapSupportingFeeOnInputTokens does not support exact-output swaps."},
+    {"src": "S-157.1", "dst": "F-157.8", "kind": "in-project", "note": "swapSupportingFeeOnInputTokens and swap together can double-charge the fee."},
+    {"src": "S-157.1", "dst": "F-157.9", "kind": "in-project", "note": "Front-running pool's initialization can drain the first LP's liquidity."},
+    {"src": "S-157.1", "dst": "F-157.10", "kind": "in-project", "note": "AlgebraPoolDeployer's single-step ownership transfer allows irreversible lockup."}
+  ]
+}

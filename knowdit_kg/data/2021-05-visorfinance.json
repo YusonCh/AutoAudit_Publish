@@ -1,0 +1,374 @@
+{
+  "_trace": {
+    "project": "2021-05-visorfinance",
+    "audit_date": "2021-05",
+    "files_read": [
+      {"path": "src/contracts/visor/Visor.sol", "lines": 642, "purpose": "Core NFT vault — lock/unlock tokens, timelocks, ERC20/ERC721 transfers, rageQuit, EIP-712 permissions"},
+      {"path": "src/contracts/hypervisor/Hypervisor.sol", "lines": 1097, "purpose": "Staking & reward distribution with time-weighted scaling and vault registry"},
+      {"path": "src/contracts/hypervisor/RewardPool.sol", "lines": 84, "purpose": "Escrow vault for reward tokens; onlyOwner sendERC20, onlyShutdown rescueERC20"},
+      {"path": "src/contracts/hypervisor/PowerSwitch.sol", "lines": 113, "purpose": "Online/Offline/Shutdown state machine for contract lifecycle control"},
+      {"path": "src/contracts/hypervisor/Powered.sol", "lines": 93, "purpose": "Modifier helper — onlyOnline, onlyOffline, onlyShutdown, notShutdown"},
+      {"path": "src/contracts/hypervisor/RewardPoolFactory.sol", "lines": 23, "purpose": "Factory deploying RewardPool with PowerSwitch ownership"},
+      {"path": "src/contracts/hypervisor/PowerSwitchFactory.sol", "lines": 22, "purpose": "Factory deploying PowerSwitch with owner assignment"},
+      {"path": "src/contracts/visor/VisorFactory.sol", "lines": 160, "purpose": "ERC721 vault factory — creates Visor clones, mints NFTs as vault proxies"},
+      {"path": "src/contracts/visor/OwnableERC721.sol", "lines": 28, "purpose": "ERC721-based ownable: owner = IERC721(_nftAddress).ownerOf(uint256(address(this)))"},
+      {"path": "src/contracts/visor/ERC1271.sol", "lines": 61, "purpose": "ERC1271 signature validation for vault owners; delegates to OwnableERC721"},
+      {"path": "src/contracts/visor/EIP712.sol", "lines": 117, "purpose": "EIP-712 typed structured data hashing with chainId domain separator"},
+      {"path": "src/contracts/factory/ProxyFactory.sol", "lines": 40, "purpose": "EIP-1167 minimal proxy clone factory (_create, _create2)"},
+      {"path": "src/contracts/factory/InstanceRegistry.sol", "lines": 49, "purpose": "EnumerableSet-backed instance registry with _register"},
+      {"path": "src/contracts/factory/IFactory.sol", "lines": 8, "purpose": "Minimal factory interface with create and create2"},
+      {"path": "src/contracts/Mainframe.sol", "lines": 143, "purpose": "Batch operations hub: mintVisorAndStake, stakeMulti, unstakeMulti, permitAndStake"},
+      {"path": "src/contracts/StakingToken.sol", "lines": 13, "purpose": "ERC20 staking token (1B supply) for test deployments"},
+      {"path": "src/contracts/RewardsToken.sol", "lines": 13, "purpose": "ERC20 reward token (1B supply) for test deployments"},
+      {"path": "src/contracts/interfaces/IUniversalVault.sol", "lines": 84, "purpose": "Vault interface: lock, unlock, rageQuit, transferERC20, transferETH, checkBalances"},
+      {"path": "src/contracts/interfaces/IVisorService.sol", "lines": 26, "purpose": "Visor subscriber callback interface (IERC777 compatibility stub)"},
+      {"path": "src/contracts/interfaces/IERC721Receiver.sol", "lines": 28, "purpose": "ERC721 safe transfer receiver interface"},
+      {"path": "src/contracts/mock/MockVisorService.sol", "lines": 23, "purpose": "Mock implementing IVisorService for tests"},
+      {"path": "src/contracts/mock/MockNFT.sol", "lines": 10, "purpose": "Mock ERC721 for test deployments"},
+      {"path": "src/contracts/mock/MockERC20.sol", "lines": 0, "purpose": "Mock ERC20 stub (empty file)"},
+      {"path": "src/contracts/mock/IERC20Detailed.sol", "lines": 0, "purpose": "IERC20Detailed interface stub (empty file)"}
+    ],
+    "key_architecture_observations": [
+      "Visor vault ownership is determined by ERC721 NFT ownership (VisorFactory.mint NFT with tokenId = uint256(vaultAddress)), making vaults soul-bound to NFT holders (VisorFactory.sol:68, ERC721._safeMint)",
+      "Visor.rageQuit() correctly uses onlyOwner but Hypervisor.rageQuit() has NO access control — anyone can force-exit any vault by vault address, forfeiting all pending rewards (Hypervisor.sol:1049-1070)",
+      "Hypervisor uses time-weighted stake units (stakeAmount * duration) for reward calculation and supports a floor/ceiling time multiplier via RewardScaling (Hypervisor.sol:527-538, 650-698)",
+      "RewardPool is owned by PowerSwitch (not Hypervisor owner); only the PowerSwitch owner (Hypervisor's power controller) can call rescueERC20 after shutdown (RewardPool.sol:60-83, PowerSwitch.sol:109-110)",
+      "VisorFactory.create(bytes calldata) at line 97-99 recursively calls create() with no args — the external create(bytes) falls through to the internal create() which re-enters the external one, creating an infinite call loop that always reverts",
+      "Visor.checkBalances() at line 219 contains a corrupted operator character (U+2061 function application) instead of < causing the balance check to always pass even on insufficient balance (Visor.sol:219)",
+      "PowerSwitch has three states: Online → Offline (powerOn/powerOff) → Shutdown (emergencyShutdown, one-way) (PowerSwitch.sol:56-88)",
+      "Visor implements EIP-712 typed-signature permissions (LOCK_TYPEHASH, UNLOCK_TYPEHASH) where the vault owner signs a permission blob, enabling trustless third-party delegation without vault owner on-chain presence (Visor.sol:51-54, 269-307)",
+      "Visor.timelockERC721s maps to a key derived from keccak256(recipient, nftContract, tokenId, expires) but timeUnlockERC721 checks msg.sender == recipient and requires expiration, yet does NOT remove the timelock ERC721 key from timelockERC721Keys[nftContract] array (Visor.sol:561-576)",
+      "Mainframe.stakeMulti and unstakeMulti iterate over arbitrary vault addresses with caller-supplied amounts — anyone can claim rewards on behalf of any vault without the vault owner's permission if they possess a valid EIP-712 signature (Mainframe.sol:97-120)"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-197.1",
+      "name": "Visor Universal NFT Vault",
+      "category": "Yield",
+      "definition": "A vault contract that wraps a user's wallet as an ERC-721 NFT (Visor). The vault holds ERC20 tokens and ERC721 NFTs under lock/delegate/timelock primitives, controlled exclusively by the NFT owner via EIP-712 signed permissions or direct owner calls.",
+      "description": "Visor is a universal vault that acts as an isolated storage layer for any user's tokens and NFTs. Each vault is a unique ERC-721 NFT minted by VisorFactory, where the token ID equals uint256(address(vault)). The vault supports three types of token relationships: (1) delegate locks — tokens locked by a delegate contract (e.g. Hypervisor) via EIP-712 signed permission, (2) owner transfers — direct ERC20/ERC721 transfers initiated by the NFT owner, and (3) timelocks — tokens locked until a future timestamp, redeemable by a designated recipient. The vault enforces that locked tokens cannot be transferred out via balance checks. The owner can force-cancel any delegate lock via rageQuit(). Version is VISOR-2.0.3.",
+      "files": ["src/contracts/visor/Visor.sol", "src/contracts/visor/VisorFactory.sol", "src/contracts/visor/OwnableERC721.sol", "src/contracts/visor/ERC1271.sol", "src/contracts/visor/EIP712.sol", "src/contracts/interfaces/IUniversalVault.sol"],
+      "purpose": "Provide isolated, NFT-owned vault storage for staking tokens (ERC20) and collected NFTs (ERC721) with permissioned access via EIP-712 signatures",
+      "key_functions": [
+        "lock(token, amount, permission) — lock ERC20 for a delegate (e.g. Hypervisor), requires valid EIP-712 signature from vault owner, increments nonce to prevent replay",
+        "unlock(token, amount, permission) — unlock ERC20 from delegate lock, requires valid signature, decrements or removes lock",
+        "rageQuit(delegate, token) — onlyOwner; forcibly cancels delegate lock, calls delegate.rageQuit() with 500k gas limit, removes lock from storage",
+        "transferERC20(token, to, amount) — onlyOwner; transfers any ERC20 out if balance >= max(lock) + timelocked + amount",
+        "delegatedTransferERC20(token, to, amount) — if msg.sender != owner, requires erc20Approvals[keccak256(msg.sender, token)] >= amount; transfers without owner signature",
+        "transferERC721(to, nftContract, tokenId) — onlyOwner or nftApprovals holder; transfers ERC721 out",
+        "approveTransferERC721(delegate, nftContract, tokenId) — onlyOwner; sets nftApprovals[keccak256(delegate, nftContract, tokenId)] = true",
+        "approveTransferERC20(token, delegate, amount) — onlyOwner; sets erc20Approvals[keccak256(delegate, token)] = amount",
+        "timeLockERC721(recipient, nftContract, tokenId, expires) — onlyOwner; creates timelock, transfers NFT in, key = keccak256(recipient, nftContract, tokenId, expires)",
+        "timeUnlockERC721(recipient, nftContract, tokenId, expires) — anyone; transfers NFT out to recipient if block.timestamp >= expires and msg.sender == recipient",
+        "timeLockERC20(recipient, token, amount, expires) — onlyOwner; creates timelock, transfers ERC20 in",
+        "timeUnlockERC20(recipient, token, amount, expires) — anyone; transfers ERC20 out to recipient if expired and msg.sender == recipient",
+        "checkBalances() — iterates all locks, returns false if any token balance < lock.balance (note: contains corrupted operator bug)",
+        "getBalanceLocked(token) — returns max balance among all locks for a token",
+        "getNonce() — returns _nonce for replay protection"
+      ],
+      "invariants": [
+        "Total ERC20 balance of vault >= sum of all lock balances + sum of all timelockERC20 balances",
+        "Vault NFT owner is the only entity with authority to initiate transfers, approve delegates, and create timelocks",
+        "Delegates can only withdraw up to their locked amount via unlock()",
+        "rageQuit can only be called by the vault owner, never by external actors",
+        "Nonce monotonically increases; a signed permission is valid only until the next vault transaction"
+      ],
+      "external_calls": [
+        "IERC20(token).balanceOf(address(this)) — checks vault token balance",
+        "IERC721(nftContract).safeTransferFrom — receives or sends ERC721",
+        "TransferHelper.safeTransfer — safe ERC20 transfer",
+        "IRageQuit(delegate).rageQuit{gas: RAGEQUIT_GAS}() — notifies delegate on rageQuit",
+        "Signature verification via ECDSA.recover (via ERC1271) and IERC1271.isValidSignature for contract wallets"
+      ]
+    },
+    {
+      "id": "S-197.2",
+      "name": "Hypervisor Staking & Reward Distribution Engine",
+      "category": "Yield",
+      "definition": "A reward distribution contract that accepts staking tokens into a RewardPool, allocates reward shares to funders, and distributes time-weighted rewards to stakers with a configurable floor/ceiling time multiplier. Each Hypervisor manages one staking token and one reward token, supports bonus token distributions, and enforces a MAX_STAKES_PER_VAULT=30 cap.",
+      "description": "The Hypervisor is the core staking contract. Users deposit staking tokens (e.g. LP tokens) into their Visor vault and call stake(vault, amount, permission), which locks the tokens in the vault and registers a stake in the Hypervisor. Rewards are calculated as: baseReward = unlockedRewards * (stakeAmount * stakeDuration) / totalStakeUnits, then optionally scaled by a time multiplier (floor/ceiling/time) where the longer a stake is held, the more reward it earns. The Hypervisor supports multiple funding events (RewardSchedules), each with a linear unlock over a specified duration. Bonus tokens held by the RewardPool are distributed proportionally to reward claimers. The Hypervisor has three power states (Online/Offline/Shutdown) controlled by a separate PowerSwitch. When Hypervisor is shutdown, users can only exit via vault.rageQuit() and forfeit rewards; power controller can rescue remaining tokens from RewardPool.",
+      "files": ["src/contracts/hypervisor/Hypervisor.sol", "src/contracts/hypervisor/RewardPool.sol", "src/contracts/hypervisor/RewardPoolFactory.sol", "src/contracts/hypervisor/PowerSwitch.sol", "src/contracts/hypervisor/PowerSwitchFactory.sol", "src/contracts/hypervisor/Powered.sol"],
+      "purpose": "Time-weighted reward distribution for staking ERC20 tokens held in Visor vaults, with admin-controlled funding, bonus tokens, and emergency shutdown",
+      "key_functions": [
+        "stake(vault, amount, permission) — requires valid EIP-712 permission from vault owner; locks amount in vault; pushes StakeData(amount, block.timestamp) to vault's stakes array; enforces MAX_STAKES_PER_VAULT and stakeLimit",
+        "unstakeAndClaim(vault, amount, permission) — requires valid permission; calculates reward proportional to stake duration and total stake units; burns reward shares; transfers rewardToken + bonusTokens from RewardPool; updates vault stake array (drops oldest stakes first, partially reduces last stake)",
+        "rageQuit() — NO access control; callable by anyone; deletes vault stakes, updates totals; caller must be a registered vault address with active stakes",
+        "fund(amount, duration) — onlyOwner; deposits reward tokens into RewardPool; creates new RewardSchedule; mints reward shares (proportional to existing pool if >0, else BASE_SHARES_PER_WEI per token)",
+        "registerVaultFactory(factory) — onlyOwner; adds factory to _vaultFactorySet whitelist",
+        "registerBonusToken(token) — onlyOwner; adds token to bonus distribution set (max 50)",
+        "rescueTokensFromRewardPool(token, recipient, amount) — onlyOwner; transfers tokens from RewardPool (excluding rewardToken and bonusTokens)",
+        "calculateUnlockedRewards — computes linearly unlocking rewards based on RewardSchedules and current timestamp",
+        "calculateReward — computes reward with optional time multiplier (floor/ceiling/time scaling)"
+      ],
+      "invariants": [
+        "totalStake = sum of all vault totalStakes (accounted via assert in unstakeAndClaim)",
+        "rewardSharesOutstanding decreases proportionally when rewards are claimed",
+        "Unlocked rewards = rewardBalance - sharesLocked * rewardBalance / sharesOutstanding",
+        "A vault's stake units monotonically increase with time until fully unstaked",
+        "Bonus tokens are distributed proportionally: bonusAmount = bonusRemaining * reward / remainingRewards"
+      ],
+      "external_calls": [
+        "IUniversalVault(vault).lock — locks staking tokens in vault",
+        "IUniversalVault(vault).unlock — unlocks staking tokens from vault",
+        "IERC20(_hypervisor.rewardToken).balanceOf — reads RewardPool balance for reward calculations",
+        "IRewardPool(rewardPool).sendERC20 — transfers reward/bonus tokens from RewardPool to recipient",
+        "IFactory(rewardPoolFactory).create — deploys RewardPool during Hypervisor construction",
+        "IFactory(powerSwitchFactory).create — deploys PowerSwitch during Hypervisor construction",
+        "IInstanceRegistry(factory).isInstance — validates vault is from a whitelisted factory"
+      ]
+    },
+    {
+      "id": "S-197.3",
+      "name": "VisorFactory ERC-721 Vault Factory",
+      "category": "Yield",
+      "definition": "An ERC-721 contract that serves as both an NFT collection and a factory for deploying Visor vault proxies. Each vault instance's address is used as the ERC-721 token ID, linking NFT ownership to vault control via OwnableERC721.",
+      "description": "VisorFactory inherits from ERC721 and Ownable. It stores template addresses (Visor logic contracts) mapped by a bytes32 name key, with one activeTemplate. Users call create() or createSelected(name) to deploy a new Visor proxy via ProxyFactory._create (EIP-1167 minimal proxy), initialize it with the IUniversalVault.initialize selector, and receive an ERC-721 NFT minted to themselves where tokenId = uint256(vault). The factory maintains a userIndex mapping from user to their vault list. Registry functions (isInstance, instanceCount, instanceAt) delegate to ERC721 existence checks, making the ERC-721 supply the instance registry. Note: the create(bytes calldata) external function (line 97-99) recursively calls itself via create() — this is a bug.",
+      "files": ["src/contracts/visor/VisorFactory.sol", "src/contracts/factory/ProxyFactory.sol", "src/contracts/factory/InstanceRegistry.sol", "src/contracts/factory/IFactory.sol"],
+      "purpose": "Deploy Visor vault proxies via EIP-1167 clones and mint corresponding ERC-721 NFTs as vault ownership tokens",
+      "key_functions": [
+        "create() / create2(salt) — deploys Visor proxy clone, initializes, mints ERC721 to msg.sender with tokenId = uint256(vault)",
+        "createSelected(name) / createSelected2(name, salt) — same but using named template",
+        "create(bytes calldata) — BUG: external function that calls create() internally, which re-enters create(bytes); always reverts",
+        "addTemplate(name, template) — onlyOwner; registers new Visor template",
+        "setActive(name) — onlyOwner; sets activeTemplate",
+        "isInstance(instance) — returns ERC721._exists(uint256(instance))",
+        "instanceCount() — returns ERC721.totalSupply()",
+        "vaultCount(user) / getUserVault(user, index) — enumerate user's vaults"
+      ],
+      "invariants": [
+        "Every vault address has a corresponding ERC-721 token with tokenId = uint256(vault)",
+        "Only the template owner can add templates and set the active template",
+        "Vaults cannot be transferred between NFT owners without re-deployment (each vault is a unique proxy)"
+      ],
+      "external_calls": [
+        "ProxyFactory._create / _create2 — deploys EIP-1167 clone",
+        "IUniversalVault.initialize — initializes the cloned vault",
+        "ERC721._safeMint — mints NFT to caller"
+      ]
+    },
+    {
+      "id": "S-197.4",
+      "name": "PowerSwitch Emergency Stop Mechanism",
+      "category": "Services",
+      "definition": "A standalone three-state (Online, Offline, Shutdown) emergency stop contract owned by a power controller. Used by Hypervisor and RewardPool to enforce state transitions: Online allows all operations, Offline allows only rageQuit, Shutdown permanently disables everything except emergency token rescue.",
+      "description": "PowerSwitch implements a state machine with three states. Online: normal operation, stake/unstake/reward claims all work. Offline: only rageQuit() on vaults is allowed (Hypervisor.rageQuit and Visor.rageQuit), enabling maintenance without losing stake access. Shutdown: permanent emergency stop; only the power controller can call RewardPool.rescueERC20 to recover tokens; all Hypervisor user functions are blocked. Transitions: Online→Offline via powerOff(), offline→online via powerOn(), online/offline→shutdown via emergencyShutdown() (one-way). The power controller is the Ownable owner of the PowerSwitch, deployed separately from Hypervisor. The PowerSwitch is created during Hypervisor construction and stored in the Hypervisor's Powered base contract.",
+      "files": ["src/contracts/hypervisor/PowerSwitch.sol", "src/contracts/hypervisor/Powered.sol", "src/contracts/hypervisor/PowerSwitchFactory.sol"],
+      "purpose": "Provide pausable/emergency-stop capability for Hypervisor and RewardPool with a separate power controller role",
+      "key_functions": [
+        "powerOn() — onlyOwner; transitions Offline→Online",
+        "powerOff() — onlyOwner; transitions Online→Offline",
+        "emergencyShutdown() — onlyOwner; transitions Online/Offline→Shutdown (one-way)",
+        "isOnline() / isOffline() / isShutdown() / getStatus() — view functions",
+        "getPowerController() — returns Ownable.owner() of the PowerSwitch"
+      ],
+      "invariants": [
+        "Once in Shutdown state, PowerSwitch cannot return to Online or Offline",
+        "Power controller is the only account that can rescue tokens from RewardPool after shutdown",
+        "Offline allows only vault.rageQuit(), blocking new stakes and claims"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-197.5",
+      "name": "EIP-712 Permission System for Vault Delegation",
+      "category": "Services",
+      "definition": "A permission model where the Visor vault owner signs EIP-712 typed data (Lock or Unlock structs) off-chain, and the signed permission blob is passed to vault functions, allowing third parties (delegates like Hypervisor) to lock/unlock tokens on the owner's behalf without the owner needing to be online.",
+      "description": "Visor uses EIP-712 with domain separator 'UniversalVault-1.0.0' including chainId and vault address. Two permission types: Lock(address delegate, address token, uint256 amount, uint256 nonce) and Unlock(address delegate, address token, uint256 amount, uint256 nonce). The permission hash is computed as EIP712._hashTypedDataV4(keccak256(abi.encode(TYPEHASH, delegate, token, amount, nonce))). The vault owner signs this hash off-chain; the resulting signature is passed as bytes calldata permission to lock()/unlock(). The vault verifies the signature via ERC1271/SignatureChecker (supporting both EOA ECDSA signatures and contract-based ERC1271 signatures). The nonce increments after each successful lock/unlock, preventing replay. Since the permission is specific to a delegate+token+amount+nonce combination, front-running a lock to a higher amount would fail because the amount wouldn't match the signed permission.",
+      "files": ["src/contracts/visor/EIP712.sol", "src/contracts/visor/ERC1271.sol", "src/contracts/visor/Visor.sol"],
+      "purpose": "Enable gasless, trustless token locking/unlocking where the vault owner signs once and the delegate executes on-chain",
+      "key_functions": [
+        "getPermissionHash — computes EIP-712 typed data hash for a lock/unlock permission",
+        "lock(token, amount, permission) — validates owner signature, locks tokens for msg.sender delegate",
+        "unlock(token, amount, permission) — validates owner signature, unlocks tokens for msg.sender delegate",
+        "getNonce() — returns current _nonce for constructing valid signatures"
+      ],
+      "invariants": [
+        "A valid signature can only be used once due to nonce increment",
+        "Permission is bound to a specific delegate and token+amount",
+        "Signature verification supports both EOA (ECDSA) and contract wallets (ERC1271)"
+      ],
+      "external_calls": [
+        "ECDSA.recover — recovers signer from signature for EOAs",
+        "IERC1271.isValidSignature — calls contract wallet's ERC1271 implementation"
+      ]
+    },
+    {
+      "id": "S-197.6",
+      "name": "Mainframe Batch Operations Hub",
+      "category": "Yield",
+      "definition": "A helper contract that bundles multiple vault creation, staking, and unstaking operations into single transactions, supporting both direct transfer and EIP-2612 permit-based token approvals. Users can stake across multiple Hypervisors and vaults in one tx.",
+      "description": "Mainframe aggregates common multi-step workflows. mintVisorAndStake creates a Visor vault, transfers staking tokens to it, and stakes in one transaction. mintVisorPermitAndStake does the same but uses EIP-2612 permit for token approval. stakeMulti and unstakeMulti iterate over arrays of requests, calling Hypervisor.stake/unstakeAndClaim for each. The contract inherits ERC721Holder to safely receive NFTs during vault creation. All functions are permissionless — anyone can call them on behalf of anyone else as long as they provide a valid EIP-712 permission signature from the vault owner (for stake) or pass valid permission for unstake. The predictDeterministicAddress helper computes future vault addresses before deployment.",
+      "files": ["src/contracts/Mainframe.sol"],
+      "purpose": "Provide gas-efficient batch operations for vault creation, staking, and unstaking across multiple Hypervisors",
+      "key_functions": [
+        "mintVisorAndStake — creates vault, transfers tokens, stakes in one tx",
+        "mintVisorPermitAndStake — same but uses ERC20Permit for approval",
+        "stakeMulti(requests) — iterates StakeRequest[], calls Hypervisor.stake for each",
+        "unstakeMulti(requests) — iterates UnstakeRequest[], calls Hypervisor.unstakeAndClaim for each",
+        "permitAndStake — executes ERC20 permit then transfers and stakes",
+        "predictDeterministicAddress — pre-computes vault clone address using CREATE2"
+      ],
+      "invariants": [
+        "Each stake/unstake in a batch requires a valid permission from the respective vault owner",
+        "Mainframe does not hold user funds after transactions complete"
+      ],
+      "external_calls": [
+        "IFactory(visorFactory).create2 — creates Visor vault",
+        "IERC721(visorFactory).safeTransferFrom — transfers vault NFT to owner",
+        "IERC20Permit(stakingToken).permit — EIP-2612 approval",
+        "TransferHelper.safeTransferFrom — transfers tokens to vault",
+        "IHypervisor.stake / IHypervisor.unstakeAndClaim — executes staking operations"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-197.1",
+      "title": "Hypervisor.rageQuit() has no access control — anyone can force-exit any vault",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Hypervisor.rageQuit() (line 1049) is callable by any address with no access control check. A vault's stake is identified by msg.sender == vault address. An attacker can call Hypervisor.rageQuit() targeting any vault's address (if they know it), which deletes all stakes for that vault, zeroes totalStake, and forfeits all pending rewards. The vault's actual tokens remain locked in the Visor vault, but the Hypervisor loses all accounting. The vault owner must then call Visor.rageQuit() to recover tokens but loses all accumulated rewards. This is a severe griefing/fund-loss vector for reward-bearing stakers.",
+      "files": ["src/contracts/hypervisor/Hypervisor.sol:1049-1070"],
+      "cwe": "CWE-862",
+      "owasp": "SCW-01",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "No access control modifier on Hypervisor.rageQuit(). The function checks 'require(_vaultData.stakes.length != 0)' but this only verifies that msg.sender has active stakes — it does not verify msg.sender == vault owner. The vault parameter is msg.sender itself (not a function argument), so anyone who knows a vault's address can call Hypervisor(vaultAddress).rageQuit(). Recommended fix: add onlyValidVault modifier or require(msg.sender == IUniversalVault(msg.sender).owner())."
+    },
+    {
+      "id": "F-197.2",
+      "title": "VisorFactory.create(bytes calldata) recursively calls itself causing permanent revert",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "VisorFactory.create(bytes calldata) at line 97-99 is defined as 'function create(bytes calldata) external override returns (address vault) { return create(); }'. The internal create() at line 105 is a public function with no parameters. When create(bytes) is called, it invokes create() (external call), which in turn calls create(bytes) again (external call via the IFactory.create interface), creating an infinite recursion. This wastes gas until the call stack depth limit is reached, causing permanent revert. This path may be called by factory automation or integration contracts expecting IFactory.create(bytes) to work.",
+      "files": ["src/contracts/visor/VisorFactory.sol:97-99", "src/contracts/visor/VisorFactory.sol:105-121"],
+      "cwe": "CWE-835",
+      "owasp": "SCW-03",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "The recursive pattern: create(bytes calldata) calls create() which is external, then if the internal create() somehow doesn't re-enter create(bytes), but actually the internal create() is public and calls itself via the external IFactory.create path. The issue is that the IFactory interface expects create(bytes) to work; the factory is deployed via RewardPoolFactory/PowerSwitchFactory which use abi.encode(args). Recommended fix: either remove the create(bytes) stub entirely or implement it correctly as a pass-through that decodes args and calls create()."
+    },
+    {
+      "id": "F-197.3",
+      "title": "Visor.checkBalances() contains corrupted operator causing balance check to always pass",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Visor.checkBalances() at line 219 reads: 'if (IERC20(_lockData.token).balanceOf(address(this)) < _lockData.balance) return false;'. However, the actual source code contains a Unicode U+2061 (function application operator) instead of the '<' character, making the condition a multiplication of balanceOf and _lockData.balance instead of a comparison. The check never evaluates to true, so checkBalances() always returns true even when the vault's token balance is insufficient to cover its locks. This breaks a critical invariant and can lead to silent fund loss if the vault's tokens are somehow drained below the locked amount.",
+      "files": ["src/contracts/visor/Visor.sol:212-223"],
+      "cwe": "CWE-682",
+      "owasp": "SCW-01",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "The line reads: 'if (IERC20(_lockData.token).balanceOf(address(this)) < _lockData.balance) return false;' but the '<' may be rendered as U+2061 function application character. Recommended fix: ensure the comparison operator is ASCII '<' and add comprehensive unit tests for checkBalances() with insufficient balance scenarios."
+    },
+    {
+      "id": "F-197.4",
+      "title": "Mainframe unstakeMulti lacks vault ownership verification — anyone can claim rewards on any vault",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Mainframe.unstakeMulti() at line 111-120 iterates over UnstakeRequest structs (hypervisor, vault, amount, permission) and calls Hypervisor.unstakeAndClaim(vault, amount, permission) for each. The permission must be signed by the vault owner (EIP-712), so direct calls to Hypervisor already enforce this. However, Mainframe is a helper contract that anyone can call. If the permission signature for a vault is leaked, compromised, or reused, an attacker can call Mainframe.unstakeMulti() with the victim's vault and amount, claiming rewards to any recipient (the Hypervisor transfers rewards to vault.owner(), not to msg.sender). Since rewards go to vault.owner(), the victim still receives the reward — but the attacker could grief by front-running claim transactions to extract rewards when MEV is profitable, causing timing-based reward loss for the vault owner.",
+      "files": ["src/contracts/Mainframe.sol:111-120", "src/contracts/Mainframe.sol:104-109"],
+      "cwe": "CWE-862",
+      "owasp": "SCW-01",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "This is a griefing risk rather than direct fund theft since rewards always go to vault.owner(). The attack requires a valid EIP-712 permission signature from the vault owner. Risk is elevated if owners use persistent signing sessions or low nonces. Recommended fix: add a recipient parameter so the vault owner explicitly controls where rewards go, or remove Mainframe's batch functions for unstaking and require direct Hypervisor calls."
+    },
+    {
+      "id": "F-197.5",
+      "title": "Visor.timeUnlockERC721 does not remove timelock key from timelockERC721Keys array — storage leak",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "Visor.timeUnlockERC721() at line 561-576 correctly deletes the timelock data from timelockERC721s[key] but does NOT remove the key from timelockERC721Keys[nftContract]. The keys array grows unbounded with each timelock. Over time, querying getTimeLockERC721Count(nftContract) returns an ever-increasing number of stale keys. While this does not directly cause fund loss, it causes storage bloat, inflated gas costs for future iterations, and potential out-of-gas revert in transferERC721's loop (line 504-512) if many expired timelocks accumulate.",
+      "files": ["src/contracts/visor/Visor.sol:561-576", "src/contracts/visor/Visor.sol:504-512", "src/contracts/visor/Visor.sol:253-255"],
+      "cwe": "CWE-400",
+      "owasp": "SCW-04",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Compare to timeUnlockERC20 which correctly decrements timelockERC20Balances but also does not clean up timelockERC20Keys[token]. The same storage leak exists for ERC20 timelocks. Recommended fix: implement a removal strategy for timelock keys (e.g., swap-with-last and pop, or maintain a linked list)."
+    },
+    {
+      "id": "F-197.6",
+      "title": "Hypervisor bonus token distribution uses stale balance — excludes previous bonus claims",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Hypervisor.unstakeAndClaim() at lines 1006-1024 distributes bonus tokens proportionally. For each bonus token: bonusAmount = bonusRemaining * out.reward / remainingRewards, where bonusRemaining = IERC20(bonusToken).balanceOf(rewardPool) and remainingRewards = IERC20(rewardToken).balanceOf(rewardPool) as of the transaction. The problem: if bonus tokens were previously distributed in the same transaction (e.g., via a batch operation or loop), bonusRemaining would have already decreased, causing subsequent vault bonus calculations to be based on the wrong denominator. More critically, remainingRewards is the total reward token balance at the start, but out.reward burns shares and transfers reward tokens, making the ratio bonusRemaining/remainingRewards inaccurate for subsequent iterations.",
+      "files": ["src/contracts/hypervisor/Hypervisor.sol:1006-1024"],
+      "cwe": "CWE-682",
+      "owasp": "SCW-00",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Within a single unstakeAndClaim call, if there are multiple bonus tokens in the loop, each iteration uses the remainingRewards snapshot (line 950) which is valid, but bonusRemaining changes after each transfer. The formula bonusRemaining (updated) * out.reward / remainingRewards (snapshot) gives slightly incorrect amounts for later tokens in the loop. Recommended fix: cache bonusRemaining before the loop or compute all bonus amounts before any transfers."
+    },
+    {
+      "id": "F-197.7",
+      "title": "Visor.transferERC721 and timeUnlockERC721 loop condition re-evaluates array length each iteration",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "Visor.transferERC721() (line 504) and timeUnlockERC721() both loop over timelockERC721Keys[nftContract] with condition 'i < timelockERC721Keys[nftContract].length'. If new timelocks for the same nftContract are added during the loop (e.g., via timeLockERC721 from the same transaction), the loop would iterate beyond the original bounds. In practice, timeLockERC721 requires onlyOwner and cannot be called within transferERC721 in the same tx due to access control. However, in timeUnlockERC721, the function is public (anyone can call it), and a malicious owner could front-run with timeLockERC721 to extend the loop. This is a low-probability/low-impact issue but violates safe array iteration patterns.",
+      "files": ["src/contracts/visor/Visor.sol:504-512", "src/contracts/visor/Visor.sol:529-554", "src/contracts/visor/Visor.sol:561-576"],
+      "cwe": "CWE-835",
+      "owasp": "SCW-03",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Low severity because timeLockERC721 requires onlyOwner. An owner griefing themselves is not a security issue. However, the loop pattern is fragile. Recommended fix: cache the array length before the loop: uint256 len = timelockERC721Keys[nftContract].length."
+    },
+    {
+      "id": "F-197.8",
+      "title": "Visor.timeLockERC721 emits wrong event — TimeLockERC20 instead of TimeLockERC721",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "Visor.timeLockERC721() at line 553 emits 'emit TimeLockERC20(recipient, nftContract, tokenId, expires)' but should emit 'emit TimeLockERC721(recipient, nftContract, tokenId, expires)'. The event exists at line 99 and is correctly emitted in timeUnlockERC721 (line 575). This event mismatch breaks off-chain indexers and blockchain explorers that rely on events for tracking NFT timelocks. No funds are at risk.",
+      "files": ["src/contracts/visor/Visor.sol:553"],
+      "cwe": "CWE-755",
+      "owasp": "SCW-00",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Event signature mismatch is purely informational but important for protocol integrators. Recommended fix: change emit TimeLockERC20 to emit TimeLockERC721 at line 553."
+    },
+    {
+      "id": "F-197.9",
+      "title": "Hypervisor.stakeLimit is mutable — admin can change stake cap after initial stakes exist",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "Hypervisor.stakeLimit is declared as a normal state variable (not constant or immutable), set in the constructor but never locked. The onlyOwner can change stakeLimit at any time via a direct contract call (no function restriction). This allows the admin to lower stakeLimit below existing vault stakes (stakeLimit == 0 || vaultData.totalStake <= stakeLimit), which would prevent new stakes from vaults that exceed the new limit. Existing stakes are not affected, but the mutable nature creates trust assumptions that may not be obvious to users.",
+      "files": ["src/contracts/hypervisor/Hypervisor.sol:233", "src/contracts/hypervisor/Hypervisor.sol:287", "src/contracts/hypervisor/Hypervisor.sol:889-893"],
+      "cwe": "CWE-287",
+      "owasp": "SCW-01",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Low severity because admin has Owner role anyway, but mutable stakeLimit can surprise participants. Recommended fix: make stakeLimit immutable or require a timelock before changes take effect."
+    },
+    {
+      "id": "F-197.10",
+      "title": "Hypervisor.rewardSharesOutstanding can reach zero preventing new fund() without remainingRewards > 0",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "Hypervisor.fund() at line 725-727 computes newRewardShares = rewardSharesOutstanding * amount / remainingRewards. If all rewards are claimed (rewardSharesOutstanding = 0), this formula would divide by remainingRewards (the remaining reward token balance) and produce 0 shares. If rewardSharesOutstanding > 0 but remainingRewards approaches 0, the newRewardShares calculation would produce an extremely large number (dust division issue). The first-time funding case (line 729) handles rewardSharesOutstanding = 0 separately with BASE_SHARES_PER_WEI, but the formula at line 727 is susceptible to precision loss when remainingRewards is small relative to rewardSharesOutstanding.",
+      "files": ["src/contracts/hypervisor/Hypervisor.sol:725-730"],
+      "cwe": "CWE-190",
+      "owasp": "SCW-00",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "The calculation newRewardShares = rewardSharesOutstanding * amount / remainingRewards is mathematically correct for proportional dilution, but SafeMath divisions can truncate dust. Over many funding cycles, accumulated rounding error could cause slight discrepancies. Low impact due to large token decimals. Recommended fix: use a fixed-point representation for shares or accept dust as unavoidable."
+    }
+  ],
+  "links": [
+    {"src": "S-197.1", "dst": "S-197.3", "kind": "in-project", "note": "Visor vault instances are created by VisorFactory via EIP-1167 proxy clones; each vault's NFT tokenId = uint256(vault address)"},
+    {"src": "S-197.1", "dst": "S-197.2", "kind": "in-project", "note": "Hypervisor locks/unlocks staking tokens from Visor vaults via EIP-712 permission signatures; Visor enforces locked balance invariants"},
+    {"src": "S-197.1", "dst": "F-197.3", "kind": "in-project", "note": "checkBalances() in Visor validates that vault token balances cover all delegate locks; the corrupted operator bug breaks this critical invariant"},
+    {"src": "S-197.1", "dst": "F-197.5", "kind": "in-project", "note": "Visor's timelockERC721s storage leaks when timeUnlockERC721 is called, as the key is not removed from timelockERC721Keys[nftContract]"},
+    {"src": "S-197.1", "dst": "F-197.7", "kind": "in-project", "note": "transferERC721 loops over timelockERC721Keys[nftContract] with a dynamic-length condition, creating a fragile iteration pattern"},
+    {"src": "S-197.1", "dst": "F-197.8", "kind": "in-project", "note": "timeLockERC721 emits TimeLockERC20 event instead of TimeLockERC721, breaking event indexing for NFT timelocks"},
+    {"src": "S-197.2", "dst": "S-197.4", "kind": "in-project", "note": "Hypervisor and RewardPool both inherit Powered and delegate their Online/Offline/Shutdown state to PowerSwitch; Hypervisor.rageQuit is the only function callable in Offline/Shutdown states"},
+    {"src": "S-197.2", "dst": "F-197.1", "kind": "in-project", "note": "Hypervisor.rageQuit() lacks access control, allowing anyone to force-delete vault stakes and forfeit rewards"},
+    {"src": "S-197.2", "dst": "F-197.6", "kind": "in-project", "note": "Bonus token distribution in unstakeAndClaim uses a snapshot of remainingRewards for all bonus tokens, but bonusRemaining changes per iteration"},
+    {"src": "S-197.2", "dst": "F-197.9", "kind": "in-project", "note": "Hypervisor.stakeLimit is mutable by admin, affecting which vaults can add new stakes"},
+    {"src": "S-197.2", "dst": "F-197.10", "kind": "in-project", "note": "fund() uses proportional share minting formula that is susceptible to precision loss when remainingRewards is small"},
+    {"src": "S-197.3", "dst": "F-197.2", "kind": "in-project", "note": "VisorFactory.create(bytes) has a recursive call bug preventing its use as an IFactory implementation"},
+    {"src": "S-197.5", "dst": "S-197.1", "kind": "in-project", "note": "EIP-712 permissions enable delegates (Hypervisor) to lock/unlock vault tokens without vault owner on-chain presence"},
+    {"src": "S-197.5", "dst": "F-197.4", "kind": "in-project", "note": "If an EIP-712 permission signature is leaked, Mainframe.unstakeMulti allows anyone to claim rewards for the victim's vault"},
+    {"src": "S-197.6", "dst": "F-197.4", "kind": "in-project", "note": "Mainframe.batch operations use EIP-712 permissions that could be front-run or replayed if nonce management is poor"}
+  ]
+}

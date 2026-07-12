@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-104",
+  "source_path": "104.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.25;\n// Archetype: MultiSigWallet\n// Vulnerability: signature_replay - off-chain signature without nonce\n\ncontract MultiSigWallet_signature_replay_104 {\n    address[] public owners;\n    mapping(address => bool) public isOwner;\n    uint256 public required;\n    constructor(address[] memory _o, uint256 _r) {\n        for (uint i = 0; i < _o.length; i++) {\n            isOwner[_o[i]] = true;\n            owners.push(_o[i]);\n        }\n        required = _r;\n    }\n    function getTxHash(address to, uint256 value, bytes calldata data) public view returns (bytes32) {\n        // [VULN]: no nonce - same signature replayable\n        return keccak256(abi.encodePacked(to, value, data));\n    }\n    function execute(address to, uint256 value, bytes calldata data, bytes[] calldata sigs) external {\n        bytes32 h = getTxHash(to, value, data);\n        uint c;\n        for (uint i = 0; i < sigs.length; i++) {\n            address s = _recover(h, sigs[i]);\n            if (isOwner[s]) c++;\n        }\n        require(c >= required);\n        (bool ok,) = to.call{value: value}(data);\n        require(ok);\n    }\n    function _recover(bytes32 h, bytes memory sig) internal pure returns (address) {\n        bytes32 r; bytes32 s; uint8 v;\n        assembly {\n            r := mload(add(sig, 32))\n            s := mload(add(sig, 64))\n            v := byte(0, mload(add(sig, 96)))\n        }\n        return ecrecover(h, v, r, s);\n    }\n}",
+  "solidity_version": "^0.8.25",
+  "vulnerabilities": [
+    {
+      "vuln_type": "signature_replay",
+      "severity": "critical",
+      "cwe_id": "CWE-841",
+      "description": "Off-chain signature without nonce",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "MultiSigWallet",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Off-chain signature without nonce."
+}

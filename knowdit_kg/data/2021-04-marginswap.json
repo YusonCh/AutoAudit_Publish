@@ -1,0 +1,345 @@
+{
+  "_trace": {
+    "project": "2021-04-marginswap",
+    "audit_date": "2021-04",
+    "files_read": [
+      {"path": "src/contracts/CrossMarginTrading.sol", "lines": 303, "purpose": "Cross-margin trading logic with multi-token account management, deposit/borrow/withdrawal/registerTradeAndBorrow, view functions"},
+      {"path": "src/contracts/CrossMarginAccounts.sol", "lines": 341, "purpose": "CrossMarginAccount struct with mappings for holdings/borrowed tokens, positiveBalance check, belowMaintenanceThreshold, adjustAmounts, addHolding"},
+      {"path": "src/contracts/MarginRouter.sol", "lines": 402, "purpose": "Top-level transaction controller: crossDeposit/withdraw/borrow/swap, _swap, crossSwapExactTokensForTokens, crossSwapTokensForExactTokens, authorizedSwap functions"},
+      {"path": "src/contracts/IsolatedMarginTrading.sol", "lines": 89, "purpose": "Isolated-margin trading: registerPosition/registerUnwind/registerCloseAccount for single-token accounts"},
+      {"path": "src/contracts/IsolatedMarginAccounts.sol", "lines": 126, "purpose": "IsolatedMarginAccount struct, borrow/positiveBalance/belowMaintenanceThreshold/extinguishDebt, loanInPeg/holdingInPeg"},
+      {"path": "src/contracts/Lending.sol", "lines": 390, "purpose": "Main lending contract: issuer activation, bond purchase/withdrawal, hourly bond subscription, applyBorrowInterest, registerBorrow, payOff"},
+      {"path": "src/contracts/BaseLending.sol", "lines": 135, "purpose": "Abstract base: YieldAccumulator struct, applyInterest formula, lendingMeta mapping, yield update logic, issuanceBalance virtual"},
+      {"path": "src/contracts/BondLending.sol", "lines": 232, "purpose": "Fixed-runtime bonds with yield curve buckets, _makeBond, _withdrawBond, calcBondYieldFP, getBucketIndex, runtime weights"},
+      {"path": "src/contracts/HourlyBondSubscriptionLending.sol", "lines": 208, "purpose": "Auto-renewing hourly bonds, _makeHourlyBond, updateHourlyBondAmount, calcCumulativeYieldFP, getUpdatedHourlyYield, withdrawal window logic"},
+      {"path": "src/contracts/IncentiveDistribution.sol", "lines": 320, "purpose": "MFI staking incentives: TrancheMeta, addToClaimAmount, subtractFromClaimAmount, updateDayTotals, withdrawReward, _updateTrancheTotals"},
+      {"path": "src/contracts/PriceAware.sol", "lines": 239, "purpose": "Price oracle with exponential moving average: getCurrentPriceInPeg, getPriceFromAMM, setLiquidationPath, liquidateToPeg, liquidateFromPeg"},
+      {"path": "src/contracts/CrossMarginLiquidation.sol", "lines": 337, "purpose": "Cross-margin liquidation: calcLiquidationAmounts, liquidate (aggregate accounts), stake attack records, maintainer punishment/failure tracking"},
+      {"path": "src/contracts/IsolatedMarginLiquidation.sol", "lines": 280, "purpose": "Isolated-margin liquidation: single-token calcLiquidationAmounts, liquidate, liquidateToBorrow, stake attack records"},
+      {"path": "src/contracts/Fund.sol", "lines": 70, "purpose": "Fund escrow: deposit/depositFor/withdraw/withdrawETH with ERC20 safe transfers, WETH handling"},
+      {"path": "src/contracts/RoleAware.sol", "lines": 133, "purpose": "Role constants (FUND_TRANSFERER=1..STAKE_PENALIZER=10), mainCharacterCache, roleCache, is* check functions, noIntermediary modifier"},
+      {"path": "src/contracts/Roles.sol", "lines": 31, "purpose": "Permission management: roles mapping, giveRole/removeRole/setMainCharacter/getRole"},
+      {"path": "src/contracts/UniswapStyleLib.sol", "lines": 107, "purpose": "Uniswap V2 library: sortTokens, getReserves, getAmountOut, getAmountIn, getAmountsOut, getAmountsIn"},
+      {"path": "src/contracts/IncentivizedHolder.sol", "lines": 48, "purpose": "Staking helper: incentiveTranches mapping, stakeClaim, withdrawClaim bridging to IncentiveDistribution"},
+      {"path": "src/contracts/Admin.sol", "lines": 230, "purpose": "Admin: MFI staking, maintenance staker daisy-chain, depositStake/withdrawStake, depositMaintenanceStake, penalizeMaintenanceStake"}
+    ],
+    "key_architecture_observations": [
+      "CrossMarginTrading inherits CrossMarginLiquidation, which inherits CrossMarginAccounts, PriceAware — account state lives in CrossMarginAccount struct with multiple nested mappings (holdings, borrowed, holdsToken) at src/contracts/CrossMarginAccounts.sol:16-28",
+      "IsolatedMarginTrading inherits IsolatedMarginLiquidation, which inherits IsolatedMarginAccounts — single-token accounts with one borrowToken and one holdingToken, at src/contracts/IsolatedMarginAccounts.sol:9-14",
+      "MarginRouter acts as central coordinator: calls Fund for token transfers, Lending for borrow tracking, and IMarginTrading (CrossMarginTrading) for account updates, at src/contracts/MarginRouter.sol:336-369",
+      "Lending composes BaseLending + HourlyBondSubscriptionLending + BondLending + IncentivizedHolder — handles both variable-rate hourly bonds and fixed-runtime bonds with yield-curve buckets, at src/contracts/Lending.sol:14-21",
+      "PriceAware uses exponential moving average (EMA) with UPDATE_RATE_PERMIL=80 per-mille per update window of 8 blocks — updates only trigger when outAmount is between UPDATE_MIN_PEG_AMOUNT=1000 and UPDATE_MAX_PEG_AMOUNT=50000, at src/contracts/PriceAware.sol:128-133",
+      "IncentiveDistribution has a critical design flaw: lastUpdatedDay (line 73) is never initialized, causing updateDayTotals loop to iterate from epoch day 0 at src/contracts/IncentiveDistribution.sol:264-277",
+      "The belowMaintenanceThreshold in both account contracts uses inverted inequality: returns true when holdings are high relative to loan, at src/contracts/IsolatedMarginAccounts.sol:89 and src/contracts/CrossMarginAccounts.sol:203",
+      "CrossMarginAccounts.addHolding never sets account.holdsToken[token]=true, causing duplicate tokens in holdingTokens array at src/contracts/CrossMarginAccounts.sol:58-68",
+      "UniswapStyleLib is compiled with >=0.5.0 pragma (no SafeMath) while all other contracts use ^0.8.0 (built-in overflow protection), at src/contracts/UniswapStyleLib.sol:1",
+      "buyBond in Lending.sol double-charges msg.sender: calls Fund.depositFor AND collectToken (which also deposits via Fund), at src/contracts/Lending.sol:299-304",
+      "MarginRouter._swap stores startingBalance AFTER the Fund withdrawal, enabling re-entrancy via malicious pair contracts at src/contracts/MarginRouter.sol:196-217"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-194.1",
+      "name": "Cross-Margin Account",
+      "category": "Lending",
+      "definition": "A struct-based multi-token account managed by CrossMarginTrading/CrossMarginAccounts, supporting arbitrary token deposits, borrows, and trades on Uniswap V2-style AMMs.",
+      "description": "Each cross-margin account holds arbitrary tokens (address[] holdingTokens, mapping holdings), can have debt in arbitrary tokens (address[] borrowTokens, mapping borrowed), tracks compound interest via yieldQuotientsFP, and is subject to liquidation when holdings/loan ratio falls below liquidationThresholdPercent. The account lifecycle: deposit -> borrow -> trade -> repay/liquidate -> close.",
+      "files": ["src/contracts/CrossMarginAccounts.sol", "src/contracts/CrossMarginTrading.sol", "src/contracts/MarginRouter.sol"],
+      "purpose": "Enables leveraged multi-token positions on Uniswap V2 pairs. Users deposit collateral, borrow against it, execute AMM swaps, and close positions. The account is the primary state container for the protocol's trading operations.",
+      "key_functions": [
+        "registerDeposit: deposit token, auto-extinguish debt if any exists, credit remainder as holding (CrossMarginTrading.sol:54-76)",
+        "registerBorrow: borrow token, add as holding, enforce positiveBalance check (CrossMarginAccounts.sol:71-93)",
+        "registerTradeAndBorrow: execute trade, handle debt extinction and new borrowing in one call (CrossMarginTrading.sol:180-225)",
+        "registerWithdrawal: withdraw after coolingOffPeriod, enforce positiveBalance (CrossMarginTrading.sol:123-155)",
+        "positiveBalance: holdings*(leveragePercent-100) >= loan*leveragePercent (CrossMarginAccounts.sol:96-106)",
+        "belowMaintenanceThreshold: 100*holdings >= liquidationThresholdPercent*loan — INVERTED LOGIC (CrossMarginAccounts.sol:193-204)"
+      ],
+      "invariants": [
+        "Total deposited + borrowed (in peg) >= withdrawals at all times",
+        "Account cannot go below maintenance threshold without being liquidatable",
+        "No token appears twice in holdingTokens array (broken by missing holdsToken write)"
+      ],
+      "external_calls": [
+        "Fund.depositFor (for deposit transfer-in)",
+        "Fund.withdraw (for withdrawal transfer-out)",
+        "Lending.applyBorrowInterest (for compound interest calculation)",
+        "PriceAware.getCurrentPriceInPeg (for mark-to-market valuation)"
+      ]
+    },
+    {
+      "id": "S-194.2",
+      "name": "Isolated-Margin Account",
+      "category": "Lending",
+      "definition": "A single-token pair account managed by IsolatedMarginTrading/IsolatedMarginAccounts, where each account is limited to one borrowToken and one holdingToken, with fixed leverage.",
+      "description": "Each isolated margin account is simpler than cross-margin: it holds exactly one borrow token and one holding token, each specified globally by the contract. The account struct contains lastDepositBlock, borrowed (single uint256), holding (single uint256), and borrowedYieldQuotientFP. Liquidation threshold uses liquidationThresholdPercent with inverted logic like cross-margin.",
+      "files": ["src/contracts/IsolatedMarginAccounts.sol", "src/contracts/IsolatedMarginTrading.sol", "src/contracts/IsolatedMarginLiquidation.sol"],
+      "purpose": "Provides isolated leverage pairs where each trading pair (e.g., WETH/DAI) operates independently. Simpler risk model than cross-margin since each account only holds two tokens.",
+      "key_functions": [
+        "borrow: updateLoan, increment borrowed, check positiveBalance (IsolatedMarginAccounts.sol:36-42)",
+        "positiveBalance: holdings*(leveragePercent-100) >= loan*leveragePercent (IsolatedMarginAccounts.sol:55-66)",
+        "belowMaintenanceThreshold: 100*holdings >= liquidationThresholdPercent*loan — INVERTED (IsolatedMarginAccounts.sol:80-90)",
+        "registerPosition: called by router to affirm position (IsolatedMarginTrading.sol:38-52)",
+        "registerUnwind: called by router to unwind position (IsolatedMarginTrading.sol:55-69)"
+      ],
+      "invariants": [
+        "Account always has exactly one borrow token and one holding token",
+        "Account cannot go below maintenance without liquidation trigger"
+      ],
+      "external_calls": [
+        "Lending.applyBorrowInterest",
+        "PriceAware.getCurrentPriceInPeg"
+      ]
+    },
+    {
+      "id": "S-194.3",
+      "name": "Lending Engine",
+      "category": "Lending",
+      "definition": "A multi-component lending system (BaseLending + HourlyBondSubscriptionLending + BondLending) that manages issuer activation, bond subscriptions, fixed-term and hourly bond yields, compound borrowing interest, and liquidity targeting.",
+      "description": "The Lending contract is the capital layer. Lenders subscribe to hourly bonds (auto-renewing, withdrawable every 50 minutes/hour) or buy fixed-term bonds (30-365 day buckets with yield curves). Borrows accrue compound interest via YieldAccumulators. Interest rates adjust dynamically based on supply/demand in each bucket. Issuers must be activated, have lending caps/buffers, and hourly yield APRs configured. When withdrawals exceed liquidity, fallback bonds are made.",
+      "files": ["src/contracts/Lending.sol", "src/contracts/BaseLending.sol", "src/contracts/BondLending.sol", "src/contracts/HourlyBondSubscriptionLending.sol"],
+      "purpose": "Provides the capital pool for margin lending. Lenders provide liquidity via bonds, borrowers pay compound interest, and the protocol matches lenders to traders using Fund escrow.",
+      "key_functions": [
+        "applyBorrowInterest: compound interest formula balance*accumulatorFP/yieldQuotientFP (BaseLending.sol:31-38)",
+        "applyInterest: FP32-fixed-point interest formula (BaseLending.sol:31-38)",
+        "registerBorrow: record borrow, enforce totalLending >= totalBorrowed (Lending.sol:188-199)",
+        "payOff: decrement totalBorrowed (Lending.sol:202-205)",
+        "_makeHourlyBond: create auto-renewing bond, update speed (HourlyBondSubscriptionLending.sol:37-57)",
+        "_withdrawHourlyBond: withdraw within 10-min window, enforce withdrawalWindow check (HourlyBondSubscriptionLending.sol:102-125)",
+        "_makeBond: create fixed-term bond with interpolated amount (BondLending.sol:57-97)",
+        "_withdrawBond: handle maturity, check liquidity, make fallback bond if shortfall (BondLending.sol:99-135)"
+      ],
+      "invariants": [
+        "totalLending always >= 0",
+        "totalBorrowed always <= totalLending (enforced at registerBorrow)",
+        "Hourly bond withdrawals only during withdrawal window"
+      ],
+      "external_calls": [
+        "Fund.depositFor",
+        "Fund.withdraw",
+        "Lending.applyBorrowInterest (internal via applyBorrowInterest)"
+      ]
+    },
+    {
+      "id": "S-194.4",
+      "name": "Price Oracle (EMA)",
+      "category": "Services",
+      "definition": "An exponential moving average price oracle in PriceAware that stores token/peg prices as tokenPer1k (tokens per 1000 peg units), updated via Uniswap V2 AMM simulation with rate-limited EMA updates.",
+      "description": "Prices are updated using an EMA with UPDATE_RATE_PERMIL=80 per-mille weight per update. Updates only occur when the computed outAmount falls between UPDATE_MIN_PEG_AMOUNT=1000 and UPDATE_MAX_PEG_AMOUNT=50000 (in peg terms). The update window is 8 blocks. Without a forceCurBlock flag, prices only update every priceUpdateWindow blocks. The oracle is used for both mark-to-market in accounts and for liquidation threshold checks. A critical flaw: prices can be manipulated via flash loans since it uses spot AMM reserves, not TWAP.",
+      "files": ["src/contracts/PriceAware.sol", "src/contracts/UniswapStyleLib.sol"],
+      "purpose": "Provides on-chain price feeds for all tokens in the protocol. Used by account health checks (positiveBalance, belowMaintenanceThreshold), liquidation, and borrowing limits. The EMA is designed to resist flash-loan manipulation but only updates slowly.",
+      "key_functions": [
+        "getCurrentPriceInPeg: main entry — returns current price, optionally updating EMA (PriceAware.sol:60-87)",
+        "getPriceFromAMM: computes spot price via UniswapStyleLib.getAmountsOut, updates EMA if within bounds (PriceAware.sol:111-137)",
+        "setLiquidationPath: sets AMM route from token to peg, initializes price (PriceAware.sol:164-196)",
+        "liquidateToPeg: executes AMM swap to convert token to peg using authorizedSwapExactT4T (PriceAware.sol:198-218)",
+        "liquidateFromPeg: executes AMM swap from peg to token using authorizedSwapT4ExactT (PriceAware.sol:220-238)"
+      ],
+      "invariants": [
+        "tokenPer1k always represents tokens-per-1000-peg (not peg-per-token)",
+        "Price never jumps more than ~8% per update window at default UPDATE_RATE_PERMIL=80"
+      ],
+      "external_calls": [
+        "UniswapStyleLib.getAmountsOut / getAmountsIn",
+        "MarginRouter.authorizedSwapExactT4T / authorizedSwapT4ExactT"
+      ]
+    },
+    {
+      "id": "S-194.5",
+      "name": "Liquidation System",
+      "category": "Lending",
+      "definition": "A dual-mode liquidation system (CrossMarginLiquidation and IsolatedMarginLiquidation) that aggregates accounts below maintenance threshold, executes AMM swaps to/from peg, pays maintainer fees, and penalizes delinquent maintainers via stake attacks.",
+      "description": "Liquidators (or any address, with noIntermediary check) can call liquidate on accounts below their maintenance threshold. The system aggregates all liquidatable accounts in a batch, sells all holdings to peg via AMM, buys all debts from peg, pays maintainers 5% of borrowed value, and redistributes remaining funds. If a maintainer fails to liquidate (tracked via maintenanceFailures), others can 'attack' to take fees and penalize the failing maintainer. Unsuccessful attack records are kept for liqStakeAttackWindow=5 blocks before disbursement.",
+      "files": ["src/contracts/CrossMarginLiquidation.sol", "src/contracts/IsolatedMarginLiquidation.sol", "src/contracts/Admin.sol"],
+      "purpose": "Keeps the protocol solvent by closing underwater positions. The maintainer incentive structure aligns liquidators to act promptly, and the stake-attack mechanism punishes negligence.",
+      "key_functions": [
+        "calcLiquidationAmounts: aggregates liquidatable accounts, sells holdings, buys debts, returns attack rewards (CrossMarginLiquidation.sol:69-137)",
+        "liquidate: main entry — computes cuts, executes AMM swaps, distributes funds, updates failure tracking (CrossMarginLiquidation.sol:233-336)",
+        "liquidateToPeg: sell all holding tokens to peg (CrossMarginLiquidation.sol:207-222)",
+        "liquidateFromPeg: buy all borrowed tokens from peg (CrossMarginLiquidation.sol:192-205)",
+        "_disburseLiqAttack: pay attacker cut proportional to time elapsed within attack window (CrossMarginLiquidation.sol:139-173)",
+        "maintainerIsFailing: returns true if maintenanceFailures > failureThreshold*avgLiquidationPerCall (CrossMarginLiquidation.sol:224-230)"
+      ],
+      "invariants": [
+        "Maintainer cut is always 5% of borrow value (MAINTAINER_CUT_PERCENT)",
+        "Failed liquidations increase maintainer failure count",
+        "Attack records can only be claimed after liqStakeAttackWindow blocks"
+      ],
+      "external_calls": [
+        "PriceAware.liquidateToPeg / liquidateFromPeg",
+        "Lending.applyBorrowInterest",
+        "Lending.payOff",
+        "Fund.withdraw",
+        "Admin.penalizeMaintenanceStake"
+      ]
+    },
+    {
+      "id": "S-194.6",
+      "name": "Incentive Distribution",
+      "category": "Yield",
+      "definition": "An MFI staking incentive system with multiple tranches, daily distribution that contracts over time, and claim amounts tracked in fixed-point FP32 arithmetic relative to aggregate daily reward rates.",
+      "description": "The IncentiveDistribution contract distributes MFI tokens to stakers (lenders and borrowers) based on tranche shares. Each tranche has an aggregateDailyRewardRateFP that grows as daily rewards are added. Claims track startingRewardRateFP and amount (scaled by 1 days), and rewards accrue as the difference between current and starting aggregate rates. The daily distribution contracts by contractionPerMil=999/1000 per day. Critical bug: lastUpdatedDay is never initialized (defaults to 0), causing updateDayTotals to loop over ~18000+ days from epoch on first call, exhausting gas. Additionally, withdrawReward requires isIncentiveReporter(msg.sender) — but msg.sender is always the calling contract (Lending), not the actual recipient (trader), so rewards can never be withdrawn.",
+      "files": ["src/contracts/IncentiveDistribution.sol", "src/contracts/IncentivizedHolder.sol", "src/contracts/Admin.sol"],
+      "purpose": "Distributes MFI governance tokens to protocol participants (lenders via Lending, traders via MarginRouter) proportional to their activity and stake size, bootstrapping liquidity.",
+      "key_functions": [
+        "addToClaimAmount: increase claim amount for recipient tranche, credit current-day partials (IncentiveDistribution.sol:112-136)",
+        "subtractFromClaimAmount: decrease claim, deduct from ongoing totals (IncentiveDistribution.sol:139-160)",
+        "updateAccruedReward: compute delta between aggregate rate and claim's starting rate, add to accruedReward (IncentiveDistribution.sol:162-175)",
+        "updateDayTotals: shrink distribution, iterate over all days since lastUpdate — BUG: lastUpdatedDay=0 (IncentiveDistribution.sol:264-278)",
+        "withdrawReward: withdraw all accrued — requires isIncentiveReporter(msg.sender) which is wrong (IncentiveDistribution.sol:224-262)"
+      ],
+      "invariants": [
+        "currentDailyDistribution shrinks by contractionPerMil/1000 each day",
+        "All claim amounts are tracked as claim.amount * 1 days (scaled representation)",
+        "trancheShareTotal equals sum of all tranche rewardShare values"
+      ],
+      "external_calls": [
+        "Fund.withdraw (MFI withdrawal in withdrawReward)",
+        "IncentivizedHolder.stakeClaim / withdrawClaim (call to addToClaimAmount/subtractFromClaimAmount)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-194.1",
+      "title": "Re-entrancy via arbitrary pair contracts in MarginRouter crossSwap functions",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "MarginRouter.crossSwapExactTokensForTokens and crossSwapTokensForExactTokens accept arbitrary pair addresses with no validation. The _swap function stores startingBalance AFTER calling Fund.withdraw, and then calls pair.swap which can re-enter the router with the fund's actual balance. This allows an attacker to receive tokens from the inner call, making the endingBalance check pass while receiving double the intended output.",
+      "files": ["src/contracts/MarginRouter.sol:189-218", "src/contracts/MarginRouter.sol:221-233", "src/contracts/MarginRouter.sol:282-305"],
+      "cwe": "CWE-835",
+      "owasp": "SC-8",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-18 and H-19. The attacker deploys a fake pair contract that re-enters MarginRouter with the real pair. The re-entrancy point is at line 210: pair.swap() calls arbitrary code. The startingBalance is captured at line 196, before the swap, and endingBalance is checked at line 213. The inner swap deposits real tokens into the Fund, so the outer endingBalance check passes even though the attacker already received tokens. Recommended fix: add nonReentrant modifier, move startingBalance before Fund.withdraw, and validate pair addresses."
+    },
+    {
+      "id": "F-194.2",
+      "title": "Missing fromToken != toToken validation in crossSwap functions",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "crossSwapExactTokensForTokens and crossSwapTokensForExactTokens do not validate that the first and last tokens differ. When tokens[0]==tokens[last], the attacker can pass fake pairs that return 0 output. The _swap function's endingBalance check passes because startingBalance==endingBalance+0. This drains the Fund by withdrawing tokens with no corresponding credit to the account's debt.",
+      "files": ["src/contracts/MarginRouter.sol:282-305", "src/contracts/MarginRouter.sol:307-332", "src/contracts/MarginRouter.sol:188-218"],
+      "cwe": "CWE-345",
+      "owasp": "SC-8",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-20. The vulnerability exists because _swap measures balance change for the last token (line 195), and when tokens[0]==tokens[last], the same token's balance is compared. If pairs[0] is a malicious contract returning 0 output, startingBalance==endingBalance since no swap occurs. The real damage is the Fund withdraw at line 231 sending tokens[0] to the fake pair. Recommended fix: require(tokens[0] != tokens[tokens.length-1]), and move Fund.withdraw after startingBalance assignment."
+    },
+    {
+      "id": "F-194.3",
+      "title": "Inverted belowMaintenanceThreshold inequality — high-collateral accounts are liquidatable",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Both IsolatedMarginAccounts.sol:89 and CrossMarginAccounts.sol:203 use 'return 100 * holdings >= liquidationThresholdPercent * loan' instead of '<='. This means accounts with high collateral (holdings >> loan) trigger liquidation, while genuinely underwater accounts are NOT liquidatable. With default liquidationThresholdPercent=110 (CrossMarginTrading) and unset (IsolatedMarginTrading), this causes widespread incorrect liquidations.",
+      "files": ["src/contracts/IsolatedMarginAccounts.sol:80-90", "src/contracts/CrossMarginAccounts.sol:193-204", "src/contracts/CrossMarginTrading.sol:21"],
+      "cwe": "CWE-682",
+      "owasp": "SC-1",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed in audit. The comment at line 86-88 in IsolatedMarginAccounts correctly states: 'holdings >= loan * 1.1' but the code implements '100*holdings >= liquidationThresholdPercent*loan'. With liquidationThresholdPercent=110, this triggers when holdings/loan >= 1.1 — but the >= operator means healthy accounts are flagged. Should be '<=' for liquidation and '>' for healthy. Recommended fix: change '>=' to '<=' in both functions."
+    },
+    {
+      "id": "F-194.4",
+      "title": "Double credit in registerTradeAndBorrow — full outAmount credited after debt repayment",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In registerTradeAndBorrow, when account.borrowed[tokenTo] > 0, the function correctly extinguishes debt using outAmount (up to the debt amount). However, it then calls adjustAmounts with the FULL outAmount as boughtAmount, adding it as a holding via addHolding. Since extinguishableDebt was already subtracted from the loan, crediting the full outAmount means the user receives the entire trade output as a deposit while only paying back part of their debt — effectively gaining one full outAmount profit per trade.",
+      "files": ["src/contracts/CrossMarginTrading.sol:180-225", "src/contracts/CrossMarginAccounts.sol:302-311"],
+      "cwe": "CWE-682",
+      "owasp": "SC-1",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-24. The correct logic (as implemented in registerDeposit at line 68) only credits the non-debt portion: addedHolding = depositAmount - extinguishableDebt. In registerTradeAndBorrow, line 224 passes outAmount (not outAmount - extinguishableDebt) to adjustAmounts. Recommended fix: change adjustAmounts(account, tokenFrom, tokenTo, sellAmount, outAmount - extinguishableDebt) at line 224."
+    },
+    {
+      "id": "F-194.5",
+      "title": "addHolding never sets holdsToken — duplicate tokens inflate holding balances",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "CrossMarginAccounts.addHolding (line 58-68) pushes to account.holdingTokens without setting account.holdsToken[token]=true. Since hasHoldingToken checks account.holdsToken[token], the same token can be pushed multiple times. When getHoldingAmounts iterates holdingTokens, each duplicate entry returns the full holdings[tokenAddress] balance, inflating the apparent balance by a factor equal to the number of duplicates. MarginRouter.crossCloseAccount uses these inflated amounts to withdraw from Fund.",
+      "files": ["src/contracts/CrossMarginAccounts.sol:58-68", "src/contracts/CrossMarginAccounts.sol:149-155", "src/contracts/CrossMarginAccounts.sol:242-260", "src/contracts/MarginRouter.sol:171-185"],
+      "cwe": "CWE-400",
+      "owasp": "SC-4",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-25. An attacker can deposit the same token N times by calling crossDeposit N times, each time the same token gets pushed to holdingTokens. The holdingAmounts array returned by getHoldingAmounts then contains N copies of the same token's full balance. When crossCloseAccount calls Fund.withdraw N times with the inflated amounts, the attacker drains N times the actual balance. Recommended fix: add 'account.holdsToken[token] = true;' in addHolding before line 64."
+    },
+    {
+      "id": "F-194.6",
+      "title": "lastUpdatedDay uninitialized in IncentiveDistribution — gas exhaustion in updateDayTotals",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "IncentiveDistribution.lastUpdatedDay (line 73) is declared but never initialized in the constructor. It defaults to 0. When updateDayTotals() is called (line 264), it computes dayDiff = nowDay - lastUpdatedDay = (block.timestamp / 1 days) - 0. For a 2021 deployment, this yields dayDiff ≈ 18724+ days. The for loop iterates dayDiff times, calling _updateTrancheTotals each time, which itself loops over allTranches. This exceeds block gas limits and prevents any reward withdrawal.",
+      "files": ["src/contracts/IncentiveDistribution.sol:27-36", "src/contracts/IncentiveDistribution.sol:73", "src/contracts/IncentiveDistribution.sol:264-278", "src/contracts/IncentiveDistribution.sol:280-319"],
+      "cwe": "CWE-400",
+      "owasp": "SC-7",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-14 and H-65. Additionally, the allTranches array (line 42) is unbounded — if many tranches are added, even one iteration of updateDayTotals could exceed gas limits. Recommended fix: initialize lastUpdatedDay = block.timestamp / (1 days) in the constructor. Also consider limiting iteration to a maximum number of days per call."
+    },
+    {
+      "id": "F-194.7",
+      "title": "withdrawReward requires isIncentiveReporter — rewards cannot be withdrawn by recipients",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "IncentiveDistribution.withdrawReward (line 224) requires isIncentiveReporter(msg.sender). This function is called by external users wanting to claim their MFI rewards. However, msg.sender in this context is the user's address, which is never an IncentiveReporter (only contracts like Lending set that role). The require at line 228-231 will always fail for legitimate users. Rewards accrue in the mapping but can never be withdrawn.",
+      "files": ["src/contracts/IncentiveDistribution.sol:224-262", "src/contracts/IncentiveDistribution.sol:162-175"],
+      "cwe": "CWE-285",
+      "owasp": "SC-6",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-26. The addToClaimAmount function (called by Lending and MarginRouter via stakeClaim) correctly sets accruedReward[recipient] where recipient is the actual trader. But withdrawReward checks isIncentiveReporter(msg.sender), which is the opposite of who should be allowed. The comment in the code hints at this: 'shift gas burden onto those who would want to withdraw'. Recommended fix: remove the isIncentiveReporter check, or add a parameter for the actual recipient."
+    },
+    {
+      "id": "F-194.8",
+      "title": "buyBond double-charges msg.sender via Fund.depositFor and collectToken",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Lending.buyBond (line 278) calls Fund(fund()).depositFor(msg.sender, issuer, amount) at line 300 AND collectToken(issuer, msg.sender, amount) at line 303. Both functions transfer the same amount from msg.sender to Fund. The user pays twice the intended deposit amount.",
+      "files": ["src/contracts/Lending.sol:278-307", "src/contracts/Lending.sol:379-385", "src/contracts/Fund.sol:30-44"],
+      "cwe": "CWE-682",
+      "owasp": "SC-1",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-38. The depositFor function transfers tokens from sender to Fund. The collectToken function also calls Fund.depositFor, transferring the same tokens from msg.sender to Fund. One of these calls is clearly extraneous. Recommended fix: remove either the Fund.depositFor call at line 300 or the collectToken call at line 303, keeping the one that matches the intended fund-flow design."
+    },
+    {
+      "id": "F-194.9",
+      "title": "Inconsistent applyInterest return semantics — double-counting or no-counting depending on call site",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "The applyInterest function (BaseLending.sol:31-38) returns balanceWithInterest = (balance * accumulatorFP) / yieldQuotientFP. Some callers treat this as the new balance (e.g., Lending.sol:163-167), while others treat it as the accrued interest and add it separately (e.g., HourlyBondSubscriptionLending.sol:68-75). This inconsistency causes either double-counting or complete omission of interest depending on the call path.",
+      "files": ["src/contracts/BaseLending.sol:31-38", "src/contracts/Lending.sol:155-172", "src/contracts/HourlyBondSubscriptionLending.sol:59-77"],
+      "cwe": "CWE-682",
+      "owasp": "SC-1",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-64. In HourlyBondSubscriptionLending.updateHourlyBondAmount, the code adds the delta (balanceWithInterest - oldAmount) to totalLending. In Lending.applyBorrowInterest, the return value is used as the new balance and deltaAmount is added to totalBorrowed. Both paths seem intentional but create different arithmetic. Recommended fix: standardize applyInterest to always return either the new balance or just the interest, with consistent handling at all call sites."
+    },
+    {
+      "id": "F-194.10",
+      "title": "Price oracle manipulable via flash loans — stale prices enable undercollateralized borrowing",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "PriceAware.getPriceFromAMM uses Uniswap V2 spot reserves to compute prices, which can be manipulated via flash loans. While the EMA slows updates (8-block window, 80/1000 per-mille rate), the price only updates when outAmount is between 1000-50000 peg units. For less-traded tokens, if no borrow/liquidation happens for many blocks, the price can diverge significantly from market. The protocol's own tokenCaps and coolingOffPeriod do not protect against large flash-loan swings within a single transaction. Attackers can borrow at stale prices, then repay after price correction.",
+      "files": ["src/contracts/PriceAware.sol:111-137", "src/contracts/PriceAware.sol:60-87", "src/contracts/CrossMarginTrading.sol:93-120"],
+      "cwe": "CWE-1041",
+      "owasp": "SC-2",
+      "checker": "manual-review",
+      "status": "open",
+      "comments": "Confirmed as H-21 and H-67. The protocol acknowledges in PriceAware.sol comments (lines 18-27) that EMA and UPDATE_MAX_PEG_AMOUNT are defenses, but these are insufficient against large flash loans in a single transaction. Uniswap V2's own documentation recommends TWAP oracles. Recommended fix: implement Uniswap V2 TWAP (time-weighted average price) oracle using price*CumulativeLast variables, as recommended by Uniswap documentation."
+    }
+  ],
+  "links": [
+    {"src": "S-194.1", "dst": "F-194.3", "kind": "in-project", "note": "CrossMarginAccounts.belowMaintenanceThreshold uses inverted inequality, causing healthy accounts to be flagged liquidatable"},
+    {"src": "S-194.1", "dst": "F-194.4", "kind": "in-project", "note": "registerTradeAndBorrow double-credits outAmount after debt extinction in cross-margin accounts"},
+    {"src": "S-194.1", "dst": "F-194.5", "kind": "in-project", "note": "addHolding never sets holdsToken, enabling duplicate token inflation in cross-margin accounts"},
+    {"src": "S-194.2", "dst": "F-194.3", "kind": "in-project", "note": "IsolatedMarginAccounts.belowMaintenanceThreshold has the same inverted inequality bug as cross-margin"},
+    {"src": "S-194.3", "dst": "F-194.6", "kind": "in-project", "note": "Lending calls addToClaimAmount on IncentiveDistribution, which can trigger updateDayTotals with uninitialized lastUpdatedDay"},
+    {"src": "S-194.3", "dst": "F-194.7", "kind": "in-project", "note": "Lending calls stakeClaim which calls addToClaimAmount, crediting rewards that can never be withdrawn"},
+    {"src": "S-194.3", "dst": "F-194.8", "kind": "in-project", "note": "Lending.buyBond has double-charge vulnerability in fund deposit flow"},
+    {"src": "S-194.3", "dst": "F-194.9", "kind": "in-project", "note": "Lending.applyBorrowInterest and HourlyBondSubscriptionLending.updateHourlyBondAmount use applyInterest inconsistently"},
+    {"src": "S-194.4", "dst": "F-194.10", "kind": "in-project", "note": "PriceAware EMA oracle is the price source for account health checks and borrowing limits, vulnerable to flash-loan manipulation"},
+    {"src": "S-194.5", "dst": "F-194.3", "kind": "in-project", "note": "Liquidation checks belowMaintenanceThreshold which has inverted logic, causing wrong accounts to be liquidated"}
+  ]
+}

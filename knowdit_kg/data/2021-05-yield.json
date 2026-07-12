@@ -1,0 +1,411 @@
+{
+  "_trace": {
+    "project": "2021-05-yield",
+    "audit_date": "2021-05",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/Pool.sol", "lines": 700, "purpose": "Core AMM pool — YieldSpace constant-power formula, virtual balances, TWAR oracle, mint/burn/trade functions"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/YieldMath.sol", "lines": 578, "purpose": "Math library — constant-power AMM pricing (fyTokenOutForBaseIn, baseOutForFYTokenIn, etc)"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/PoolFactory.sol", "lines": 93, "purpose": "Factory — deterministic Pool deployment via CREATE2"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/PoolRouter.sol", "lines": 171, "purpose": "Router — batch operations for Pool interactions with permit/Ether support"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/Cauldron.sol", "lines": 480, "purpose": "Core vault engine — vault creation, debt/collateral management, accrual, collateralization checks"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/Ladle.sol", "lines": 596, "purpose": "Orchestration hub — batch operations, borrowing, lending, fee calculation, module routing"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/LadleStorage.sol", "lines": 51, "purpose": "Storage layout for Ladle — joins, pools, modules, Operation enum"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/FYToken.sol", "lines": 228, "purpose": "Fixed-yield ERC20 tokens — mint/burn/redeem, ERC3156 flash loans, maturity, chi accrual"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/Join.sol", "lines": 140, "purpose": "Asset bridge contract — join/exit with storedBalance accounting, ERC3156 flash loans"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/JoinFactory.sol", "lines": 82, "purpose": "Factory for Join contracts via CREATE2"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/Witch.sol", "lines": 87, "purpose": "Liquidation engine — Dutch auction for undercollateralized vaults"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/Wand.sol", "lines": 139, "purpose": "Governance deployment — addAsset, makeBase, makeIlk, addSeries orchestration"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/utils/access/AccessControl.sol", "lines": 255, "purpose": "Role-based access control with ROOT/LOCK roles"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/utils/token/ERC20.sol", "lines": 197, "purpose": "Custom ERC20 implementation with unbounded transfer math"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/utils/token/ERC20Permit.sol", "lines": 92, "purpose": "ERC20Permit (ERC2612) — permit-based approvals"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/utils/token/TransferHelper.sol", "lines": 50, "purpose": "Safe transfer library using low-level call"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/oracles/compound/CompoundMultiOracle.sol", "lines": 74, "purpose": "Compound oracle for rate and chi values"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/ICauldron.sol", "lines": 64, "purpose": "Cauldron interface — vault/build/pour/stir/roll/accrual"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/DataTypes.sol", "lines": 38, "purpose": "Struct definitions: Series, Debt, SpotOracle, Vault, Balances"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/IFYToken.sol", "lines": 30, "purpose": "FYToken interface — mint/burn/redeem/underlying/maturity"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/interfaces/yieldspace/IPool.sol", "lines": 28, "purpose": "Pool interface — base/fyToken/maturity, trade/mint/burn functions"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/IOracle.sol", "lines": 16, "purpose": "Oracle interface — peek() and get() price queries"},
+      {"path": "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/ILadle.sol", "lines": 8, "purpose": "Ladle interface — settle() for liquidations"}
+    ],
+    "key_architecture_observations": [
+      "Yield Protocol v2 is a FIXED-RATE lending/borrowing protocol, NOT a yearn-like yield aggregator — users borrow fyToken (fixed-yield) using collateral, and can repay at any time at the same rate.",
+      "Pool.sol:115 — virtual fyToken balance = real balance + LP supply, creating synthetic reserves that enable continuous trading without separate virtual balance bookkeeping",
+      "Pool.sol:62-65 — g1=0.95 and g2≈1.053 give asymmetric trading fees: selling base (5%) costs more than selling fyToken (5.26% gain adjustment)",
+      "Pool.sol:181-192 — TWAR update only fires on first call per block; multiple transactions in same block miss TWAR accumulation, weakening oracle integrity",
+      "YieldMath.sol:375/465 — error guard uses 1e12 subtraction but addition in inverse direction, asymmetric rounding that can cause preview vs actual slippage mismatch",
+      "Cauldron.sol:461-479 — _level() uses spotOracle oracle with collateralization ratio but NOT a rate oracle in the pre-maturity check (only accrual after maturity), meaning floating-rate debt isn't continuously accounted for",
+      "Cauldron.sol:454-455 — accrual = rate.wdiv(rateAtMaturity) calculates accrual as currentRate/rateAtMaturity, which is backwards: accrual should be >= 1 always (line 457 floor enforces it)",
+      "FYToken.sol:165-177 — _burn() first burns any tokens held by the contract itself before pulling from user, enabling anyone to deposit tokens to cover a burn without approval, a subtle mechanism",
+      "Ladle.sol:588-594 — module() uses delegatecall to arbitrary module code, giving modules full read/write access to Ladle storage, enabling trust-dependent extensibility",
+      "Ladle.sol:304 — borrowing fee = (series.maturity - block.timestamp) * art * borrowingFee, fee scales linearly with time remaining, meaning longer-duration borrows pay higher fees upfront",
+      "Witch.sol:71-74 — auction price formula uses min(auctionTime, elapsed)/auctionTime, so price asymptotically approaches but NEVER reaches zero; auction never fully ends",
+      "Witch.sol:354 — Cauldron.grab() comment explicitly warns: 'All grabbed vaults will be suddenly released on the 7th of February 2106, at 06:28:16 GMT' due to uint32 overflow",
+      "Join.sol:57 — storedBalance accounting pattern: available = token.balanceOf - storedBalance; if available < amount, pull difference from user; subtle: underflow possible if storedBalance > actual balance (corruption vector if Join is manually funded)"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-198.1",
+      "name": "YieldSpace AMM Pool",
+      "category": "Yield",
+      "definition": "A constant-power automated market maker (AMM) that enables trading between base tokens and fyTokens (fixed-yield ERC20 tokens) at rates determined by a time-sensitive formula. Unlike standard AMMs, it uses virtual balances (where LP token supply is added to the fyToken reserve) to ensure the pool is always liquid.",
+      "description": "The Pool is the on-chain market for borrowing/lending at a fixed rate. When a user borrows from Ladle, fyToken is minted and sold into the Pool for base; when repaying, base is sent to Pool to buy back fyToken. The Pool also serves as the LP for liquidity providers who earn trading fees. The pricing formula uses a time-power constant (a = 1 - g*k*t) where g is the fee coefficient and k is a time coefficient. The Pool maintains a TWAR (Time-Weighted Average Ratio) oracle for on-chain rate observation.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/Pool.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/YieldMath.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/PoolFactory.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/PoolRouter.sol"
+      ],
+      "purpose": "On-chain fixed-rate exchange between base tokens and fyTokens; enables borrowing at fixed rates (via Ladle) and LP provision",
+      "key_functions": [
+        "sellBase/to (Pool.sol:386): User sells base for fyToken. Base must be transferred to Pool first.",
+        "buyBase/to (Pool.sol:469): User buys base with fyToken. Requires prior approval of fyToken.",
+        "sellFYToken/to (Pool.sol:546): User sells fyToken for base. fyToken must be transferred first.",
+        "buyFYToken/to (Pool.sol:622): User buys fyToken with base. Requires prior approval of base.",
+        "mint/to (Pool.sol:203): LP mints pool tokens by depositing base + proportional fyToken.",
+        "mintWithBase/to (Pool.sol:217): LP mints pool tokens with base only, buying required fyToken from pool internally.",
+        "burn/to (Pool.sol:304): LP burns pool tokens to withdraw proportional base + fyToken.",
+        "burnForBase/to (Pool.sol:316): LP burns pool tokens to withdraw base only, selling fyToken portion to pool.",
+        "sync (Pool.sol:132): Updates TWAR oracle cache."
+      ],
+      "invariants": [
+        "Virtual fyToken balance = real fyToken balance + total LP supply (Pool.sol:149)",
+        "Pool owner can retrieve excess base/fyToken not accounted for in cache (Pool.sol:161-178)",
+        "Trading only allowed before maturity (beforeMaturity modifier, Pool.sol:94-100)",
+        "cumulativeBalancesRatio updated only on first sync per block (Pool.sol:183-186)"
+      ],
+      "external_calls": [
+        "base.balanceOf(address(this)) (ERC20)",
+        "fyToken.balanceOf(address(this)) (ERC20)",
+        "fyToken.transfer/to (FYToken ERC20)",
+        "base.transfer/to (ERC20)"
+      ]
+    },
+    {
+      "id": "S-198.2",
+      "name": "FYToken (Fixed-Yield Token)",
+      "category": "Yield",
+      "definition": "An ERC20 token representing a borrowing position with a fixed yield. fyTokens are minted when a user borrows from the Ladle and are redeemable 1:1 for the underlying base token after maturity, with additional interest accrual based on the chi oracle (for DAI-style interest-bearing assets).",
+      "description": "FYToken implements ERC3156 flash loans with zero fees. At maturity, the chi (exchange rate) is recorded, and redemption pays out underlying * chi. The chi accrual mechanism means fyDAI (for DAI) accrues DAI interest during the borrowing period, making the effective debt = art * chi. FYToken has auth-restricted mint/burn (only Ladle can issue/repay debt).",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/FYToken.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/IFYToken.sol"
+      ],
+      "purpose": "Represents fixed-rate debt; enables flash loans; settlement mechanism after maturity",
+      "key_functions": [
+        "mint/to/amount (FYToken.sol:146): Auth-restricted minting of fyToken (only Ladle).",
+        "burn/from/amount (FYToken.sol:155): Auth-restricted burning for debt repayment.",
+        "redeem/to/amount (FYToken.sol:132): After maturity, burns fyToken and returns underlying * accrual.",
+        "mature (FYToken.sol:89): Records chi at maturity (once, irreversible).",
+        "flashLoan (FYToken.sol:217): ERC3156 flash loan — zero fee, before maturity only."
+      ],
+      "invariants": [
+        "Minting only before maturity (beforeMaturity modifier, FYToken.sol:70-76)",
+        "chiAtMaturity set exactly once (FYToken.sol:93: chiAtMaturity == type(uint256).max)",
+        "accrual always >= 1e18 (FYToken.sol:128: accrual_ >= 1e18)",
+        "maxFlashLoan = type(uint256).max - _totalSupply (FYToken.sol:190)"
+      ],
+      "external_calls": [
+        "oracle.get (IOracle) — reads chi/rate from Compound oracle",
+        "join.exit/to (IJoin) — pulls underlying for redemption",
+        "receiver.onFlashLoan (IERC3156FlashBorrower)"
+      ]
+    },
+    {
+      "id": "S-198.3",
+      "name": "Cauldron (Lending Core)",
+      "category": "Lending",
+      "definition": "The core vault engine that tracks all borrowing positions (vaults), debt ceilings, collateral types, and accrual. It manages vault creation, collateralization checks, debt accounting, and series maturity recording. It does NOT directly handle token transfers — those are delegated to the Ladle.",
+      "description": "Cauldron uses bytes6 identifiers for assets/series and bytes12 for vault IDs. It maintains global debt sums per (base, ilk) pair with min/max limits. The collateralization level is calculated as ink * spot - art * (ratio * accrual), becoming negative when undercollateralized. The accrual is only applied after series maturity, meaning debt is treated as zero-interest during the borrowing period (the interest accrues to the fyToken redemption value instead).",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Cauldron.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/ICauldron.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/DataTypes.sol"
+      ],
+      "purpose": "Vault registry, collateralization enforcement, debt accounting, and series maturity tracking",
+      "key_functions": [
+        "build/owner/vaultId/seriesId/ilkId (Cauldron.sol:174): Creates a new vault (auth-gated, via Ladle).",
+        "pour/vaultId/ink/art (Cauldron.sol:333): Adds/removes collateral and debt; enforces collateralization and debt limits.",
+        "stir/from/to/ink/art (Cauldron.sol:268): Moves collateral and debt between vaults owned by same user.",
+        "roll/vaultId/newSeriesId/art (Cauldron.sol:381): Migrates vault to new series with new debt level.",
+        "grab/vaultId/receiver (Cauldron.sol:349): Grabs undercollateralized vault for liquidation (sets auction timestamp).",
+        "mature/seriesId (Cauldron.sol:413): Records borrowing rate at maturity.",
+        "accrual/seriesId (Cauldron.sol:434): Returns rate accrual since maturity.",
+        "level/vaultId (Cauldron.sol:406): Returns collateralization level (negative = undercollateralized)."
+      ],
+      "invariants": [
+        "Vault IDs cannot be bytes12(0) (Cauldron.sol:179)",
+        "Vault can only be built once per vaultId (Cauldron.sol:180)",
+        "Destroy only empty vaults (Cauldron.sol:198: art==0 && ink==0)",
+        "Debt min/dust enforced per vault (Cauldron.sol:321: balances_.art >= dust)",
+        "Global debt sum cannot exceed max (Cauldron.sol:322: debt_.sum <= line)",
+        "Stir collateral requires same ilkId; stir debt requires same seriesId (Cauldron.sol:276-285)"
+      ],
+      "external_calls": [
+        "spotOracle.oracle.get — fetches collateral spot price",
+        "rateOracle.get — fetches rate at maturity for accrual"
+      ]
+    },
+    {
+      "id": "S-198.4",
+      "name": "Ladle (Orchestration Layer)",
+      "category": "Yield",
+      "definition": "The user-facing orchestration contract that coordinates between Cauldron, Pools, Joins, and FYTokens to execute complex borrowing/lending operations. It handles all token transfers, fee calculation, and batch execution. Modules can be registered for extensible functionality via delegatecall.",
+      "description": "Ladle acts as the central router for all user operations. It implements batch() for multi-step transactions (e.g., build+serve in one tx). The borrowing fee is charged upfront at the time of borrowing as: fee = (maturity - now) * art * borrowingFee. The Ladle also holds fyToken balances for repayLadle and can route arbitrary calls to registered modules.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Ladle.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/LadleStorage.sol"
+      ],
+      "purpose": "User operations orchestration, fee collection, token routing, and batch execution",
+      "key_functions": [
+        "serve/vaultId/to/ink/base/max (Ladle.sol:326): Adds collateral and borrows base via Pool (buys base with fyToken).",
+        "_pour/vaultId/vault/to/ink/art (Ladle.sol:296): Internal borrow/repay with fee calculation.",
+        "repay/vaultId/to/ink/min (Ladle.sol:382): Repays debt by selling base in Pool for fyToken.",
+        "repayVault/vaultId/to/ink/max (Ladle.sol:396): Repays all debt by buying fyToken from Pool with base.",
+        "close/vaultId/to/ink/art (Ladle.sol:342): Repays debt 1:1 with underlying, without pool (mature positions).",
+        "roll/vaultId/newSeriesId/loan/max (Ladle.sol:410): Migrates to new series using Pool as flash loan intermediary.",
+        "batch/operations/data (Ladle.sol:120): Executes multiple operations atomically in one tx.",
+        "module/module/moduleCall (Ladle.sol:588): Delegates arbitrary code execution to registered module."
+      ],
+      "invariants": [
+        "Only vault owner can call user-facing Ladle functions (Ladle.sol:41: vault.owner == msg.sender)",
+        "Borrowing fee = (series.maturity - block.timestamp) * art * borrowingFee / 1e18 (Ladle.sol:304)",
+        "Module delegatecall requires module to be registered (Ladle.sol:592: modules[module])"
+      ],
+      "external_calls": [
+        "cauldron.* — all vault/debt management",
+        "pool.buyBase/sellBase/buyFYToken/sellFYToken — Pool trading",
+        "series.fyToken.mint/burn — FYToken issuance",
+        "ilkJoin.join/exit — Collateral token movements",
+        "baseJoin.join/exit — Base token movements"
+      ]
+    },
+    {
+      "id": "S-198.5",
+      "name": "Witch (Liquidation Engine)",
+      "category": "Lending",
+      "definition": "A Dutch auction liquidation engine that sells collateral from undercollateralized vaults. When a vault's collateralization ratio falls below the spot oracle threshold, Witch's grab() can be called (by anyone) to timestamp the vault for auction. Liquidators then buy collateral at prices that start high and decrease linearly over the auctionTime.",
+      "description": "Witch implements a Dutch auction where the price of collateral starts at a premium (based on the initialProportion) and decreases to the fair value over auctionTime (default 4 hours). The auction price formula is: price = 1 / (ink/art * (p + (1-p) * min(auctionTime, elapsed)/auctionTime)) where p = initialProportion. After buying, if all debt is repaid, the vault is returned to its original owner. Witch relies on Ladle.settle() to transfer collateral and debt.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Witch.sol"
+      ],
+      "purpose": "Liquidation of undercollateralized vaults via Dutch auction",
+      "key_functions": [
+        "grab/vaultId (Witch.sol:50): Timestamps undercollateralized vault for auction (anyone can call).",
+        "buy/vaultId/art/min (Witch.sol:57): Liquidator buys art debt worth of collateral at current auction price."
+      ],
+      "invariants": [
+        "auctionTime >= 0 and <= type(uint128).max (set via setAuctionTime)",
+        "initialProportion <= 1e18 (100%) (Witch.sol:44)",
+        "If art == 0 on buy, vault is not in liquidation (Witch.sol:60 check)",
+        "Returned vault goes back to original owner (Witch.sol:80-82)"
+      ],
+      "external_calls": [
+        "cauldron.vaults — reads vault data",
+        "cauldron.balances — reads art/ink",
+        "cauldron.auctions — reads auction timestamp",
+        "cauldron.grab — timestamps vault for auction",
+        "cauldron.give — returns vault to original owner",
+        "ladle.settle — transfers ink/art during buy"
+      ]
+    },
+    {
+      "id": "S-198.6",
+      "name": "Join Contracts (Asset Bridges)",
+      "category": "Lending",
+      "definition": "ERC20 asset bridge contracts that manage token accounting for the Ladle/Cauldron system. Join uses a storedBalance pattern: it tracks how much of the token balance it 'owns' versus how much has been accounted for by users depositing/withdrawing. This allows efficient batch operations without per-user accounting.",
+      "description": "Each asset (base or collateral) has its own Join deployed via JoinFactory using CREATE2. The Join stores a storedBalance representing the net tokens that have been 'claimed' by the Ladle. When users deposit (join), storedBalance increases and deficit tokens are pulled from the user. When users withdraw (exit), storedBalance decreases and tokens are pushed to the user. Joins also implement ERC3156 flash loans with configurable flashFeeFactor.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Join.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/JoinFactory.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/interfaces/vault/IJoin.sol"
+      ],
+      "purpose": "Asset deposit/withdrawal accounting for Cauldron vaults; ERC3156 flash loans on asset tokens",
+      "key_functions": [
+        "join/user/amount (Join.sol:42): Deposit tokens — increases storedBalance, pulls deficit from user.",
+        "exit/user/amount (Join.sol:64): Withdraw tokens — decreases storedBalance, pushes to user.",
+        "flashLoan/receiver/token/amount/data (Join.sol:129): ERC3156 flash loan with configurable fee."
+      ],
+      "invariants": [
+        "Join constructor reads asset from JoinFactory.nextAsset() immutably (Join.sol:29)",
+        "storedBalance can only decrease via exit (Join.sol:78: underflow protection via Solidity 0.8)",
+        "flashLoan only on storedBalance (Join.sol:98: maxFlashLoan = storedBalance)",
+        "Non-asset tokens can be retrieved via retrieve() (Join.sol:84-89)"
+      ],
+      "external_calls": [
+        "token.safeTransferFrom/user/amount (ERC20)",
+        "token.safeTransfer/user/amount (ERC20)",
+        "receiver.onFlashLoan (IERC3156FlashBorrower)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-198.1",
+      "title": "TWAR Oracle Updated Only on First Call Per Block, Weakening Rate Observation",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "Pool._update() (Pool.sol:181) increments cumulativeBalancesRatio only when timeElapsed > 0, where timeElapsed = block.timestamp - blockTimestampLast. Since blockTimestampLast is a single storage slot shared across all calls within a block, multiple trades in the same block all read the same blockTimestampLast and write the same new timestamp, resulting in zero timeElapsed on subsequent calls. This means TWAR observations in high-frequency trading environments will be stale, undermining the oracle's integrity for external consumers.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/Pool.sol"
+      ],
+      "cwe": "CWE-834",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of F-198.2 (TWAR first-call-per-block). Recommended fix: use a storage slot per-caller or per-session for timestamp tracking, or accumulate time-based on cumulative gas used within the block."
+    },
+    {
+      "id": "F-198.2",
+      "title": "Flash Loan Return Value Not Checked in FYToken.flashLoan",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "FYToken.flashLoan() (FYToken.sol:217-227) returns bool from _burn(address(receiver), amount), but the return value is not captured or checked. If the receiver is a contract that doesn't properly return the FLASH_LOAN_RETURN magic value, the function reverts (line 224). However, if the receiver's onFlashLoan returns false instead of reverting, the fyToken minted to the receiver would be unrecoverable since _burn would fail silently. The FYToken also has zero flash fee (FYToken.sol:205), eliminating one class of exploits but leaving the silent-failure risk.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/FYToken.sol"
+      ],
+      "cwe": "CWE-252",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Low severity — ERC3156 spec requires revert on non-compliant borrower, which is enforced. The issue is subtle: if a compliant borrower returns false on some internal condition, tokens are minted but not returned. Duplicate of F-198.4."
+    },
+    {
+      "id": "F-198.3",
+      "title": "Witch Auction Price Never Reaches Zero — Permanent Lock of Dust Debt",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "Witch.buy() (Witch.sol:71-74) calculates price using dividend2 = auctionTime < elapsed ? auctionTime : elapsed. When elapsed >= auctionTime (auction complete), dividend2 = auctionTime, making term2 = initialProportion + (1e18 - initialProportion) * auctionTime/auctionTime = initialProportion + (1e18 - initialProportion) = 1e18. So price = 1e18 / (ink/art * 1e18) = art/ink, which is the fair value. The auction never goes below fair value, meaning well-collateralized dust amounts of debt cannot be liquidated at a discount. Combined with Cauldron's min debt dust (Cauldron.sol:319-321), small debt positions could survive liquidation indefinitely if ink/art is high enough.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Witch.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Not a security vulnerability per se — intentional design. However, combined with dust amounts, it creates a theoretical griefing vector. Duplicate of F-198.7."
+    },
+    {
+      "id": "F-198.4",
+      "title": "YieldMath Error Guard Asymmetry Causes sellBasePreview vs sellBase Mismatch",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "YieldMath uses asymmetric error guards. In fyTokenOutForBaseIn (YieldMath.sol:375): result - 1e12 floors at zero. In fyTokenInForBaseOut (YieldMath.sol:465): result + 1e12 caps at MAX. The rounding direction differs between the 'out' and 'in' directions, meaning a user calling sellBasePreview() may get a different slippage than what sellBase() actually executes, especially for small trade amounts. Pool.sol:280 checks tokensMinted >= minTokensMinted but doesn't account for this directional asymmetry in the math library.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/YieldMath.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/Pool.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of F-198.5. The 1e12 guard is ~1e-6 relative to typical amounts, so practical impact is limited to very small trades."
+    },
+    {
+      "id": "F-198.5",
+      "title": "Ladle Module Delegatecall Enables Arbitrary Storage Write",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Ladle.moduleCall() (Ladle.sol:588-594) executes a delegatecall to an arbitrary address with arbitrary calldata. Any registered module (modules[module] = true) has full read/write access to Ladle storage via delegatecall. This means a compromised or malicious module can directly modify Ladle state including borrowingFee, joins, pools, and module registrations. The auth modifier (Ladle.sol:91) only checks msg.sender == module, but the module code runs in Ladle's context, so 'this' is the Ladle and msg.sender is the original user. An attacker who deploys a module contract can have it execute arbitrary Ladle storage writes.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Ladle.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "High risk only if module registration is not properly access-controlled. By default, only auth (ROOT role) can set modules. If the ROOT is a multisig/DAO, risk is managed. Duplicate of F-198.3."
+    },
+    {
+      "id": "F-198.6",
+      "title": "Join storedBalance Corruption if External Token Transfers Occur",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Join._join() (Join.sol:51-60) computes available = token.balanceOf(address(this)) - storedBalance. If the Join contract receives tokens via direct transfer (airdrop, other contracts) between join calls, available will be inflated, causing storedBalance to increase by less than the actual tokens held. On exit, storedBalance is decremented (Join.sol:78), potentially underflowing or causing the Join to attempt transferring more tokens than it holds. Join.retrieve() (Join.sol:84-89) can recover non-asset tokens but cannot distinguish between intentional airdrops and accidental deposits of the asset token.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Join.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Medium severity in practice — most tokens won't send to Join without cause. But USDT or other blacklisting could cause stuck tokens in Join. Duplicate of F-198.6."
+    },
+    {
+      "id": "F-198.7",
+      "title": "uint32 Timestamp Overflow After Year 2106 in Cauldron.grab() and Witch",
+      "severity": "Low",
+      "category": "Block Manipulation",
+      "summary": "Cauldron.auctions (Cauldron.sol:68) stores uint32. The comment in Cauldron.grab() (line 354) explicitly acknowledges: 'All grabbed vaults will be suddenly released on the 7th of February 2106'. When block.timestamp exceeds type(uint32).max (4,294,967,295, which is 2106-02-07 07:28:15 UTC), uint32(block.timestamp) wraps to 0, causing all grab() calls to fail because now_ + auctionInterval overflows, and all auction interval checks pass vacuously. Witch.sol:61 makes the same comment about '07:28:16 GMT'. This is a known limitation but represents a cliff event.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Cauldron.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/Witch.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Long-dated issue — not relevant for near-term deployments but must be migrated before 2106. Duplicate of F-198.1."
+    },
+    {
+      "id": "F-198.8",
+      "title": "Ladle._roll() Does Not Check Target Series Is Not Mature",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Ladle._roll() (Ladle.sol:410-441) calculates the borrowing fee using (newSeries.maturity - block.timestamp) (Ladle.sol:438). If newSeries.maturity <= block.timestamp, this subtraction underflows and reverts due to Solidity 0.8's checked arithmetic. However, the revert message is generic ('Undercollateralized' from Cauldron.roll line 397), which could confuse users who think their vault is undercollateralized when in fact the target series simply cannot accept new borrows. The function silently prevents rolling to a mature series but provides a misleading error.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/Ladle.sol",
+        "c4_data/contracts/2021-05-yield/src/contracts/Cauldron.sol"
+      ],
+      "cwe": "CWE-687",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of F-198.9. The underflow protection makes rolling impossible, which is correct behavior, but the error message is opaque."
+    },
+    {
+      "id": "F-198.9",
+      "title": "Pool.retrieveFYToken Does Not Update TWAR — State Inconsistency",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "Pool.retrieveFYToken() (Pool.sol:171-178) retrieves fyToken surplus over the cached balance but does NOT call _update(). The comment explicitly states 'Now the current balances match the cache, so no need to update the TWAR'. However, the function decreases the actual fyToken balance (by transferring out) without updating baseCached or fyTokenCached. If the cache is stale, this creates a mismatch between what the cache claims and the actual balances. The same applies to retrieveBase() (Pool.sol:161-168). In a subsequent trade, _update() would use incorrect cached values for TWAR calculation.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/Pool.sol"
+      ],
+      "cwe": "CWE-665",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of F-198.10. Impact is low unless retrieve is called between sync and trades, which is unlikely in normal usage."
+    },
+    {
+      "id": "F-198.10",
+      "title": "Pool k1/k2 Assertion Can Fail Due to setParameter Inconsistency",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "Pool.getK() (Pool.sol:114-117) asserts k1 == k2 as an integrity check and returns k1. setParameter() (Pool.sol:105-111) sets both k1 and k2 when parameter == 'k', but g1 and g2 are set independently. If g1 or g2 are modified without updating k1/k2 consistently (possible in a governance upgrade scenario where only one variable is targeted), the assertion in getK() would fail on the first read, causing all subsequent calls to revert. While setParameter requires onlyOwner, this creates a single-tx footgun where a misconfigured governance proposal could permanently lock the k-reading view function.",
+      "files": [
+        "c4_data/contracts/2021-05-yield/src/contracts/yieldspace/Pool.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Low severity — governance-level issue. Requires owner misconfiguration. Duplicate of F-198.8."
+    }
+  ],
+  "links": [
+    {"src": "S-198.1", "dst": "F-198.1", "kind": "in-project", "note": "TWAR oracle in Pool._update() is the mechanism exploited; cumulativeBalancesRatio storage slot is shared across calls per block"},
+    {"src": "S-198.1", "dst": "F-198.4", "kind": "in-project", "note": "YieldMath error guard asymmetry directly affects Pool's sellBasePreview vs sellBase execution path"},
+    {"src": "S-198.1", "dst": "F-198.9", "kind": "in-project", "note": "Pool.retrieveFYToken and retrieveBase bypass _update(), creating cache/reality divergence in TWAR"},
+    {"src": "S-198.1", "dst": "F-198.10", "kind": "in-project", "note": "Pool k1/k2 assert(k1==k2) creates a single-point-of-failure for governance parameter updates"},
+    {"src": "S-198.2", "dst": "F-198.2", "kind": "in-project", "note": "FYToken.flashLoan() mints tokens to receiver and relies on _burn return value not being checked"},
+    {"src": "S-198.3", "dst": "F-198.7", "kind": "in-project", "note": "Cauldron.auctions stores uint32, creating year-2106 overflow that releases all auction-protected vaults"},
+    {"src": "S-198.3", "dst": "F-198.3", "kind": "in-project", "note": "Cauldron._level() collateralization check combined with Witch Dutch auction produces price floor at fair value, not below"},
+    {"src": "S-198.4", "dst": "F-198.5", "kind": "in-project", "note": "Ladle.moduleCall() uses delegatecall to registered module, giving full Ladle storage access to module code"},
+    {"src": "S-198.4", "dst": "F-198.8", "kind": "in-project", "note": "Ladle._roll() fee calculation (maturity - block.timestamp) underflows silently when target series is already mature"},
+    {"src": "S-198.5", "dst": "F-198.3", "kind": "in-project", "note": "Witch auction price formula reaches fair value (art/ink) asymptotically but never below; dust debt cannot be fully liquidated at discount"},
+    {"src": "S-198.5", "dst": "F-198.7", "kind": "in-project", "note": "Witch.auctionTime uses uint128 but Cauldron.auctions uses uint32, creating overflow mismatch in year-2106 scenario"},
+    {"src": "S-198.6", "dst": "F-198.6", "kind": "in-project", "note": "Join._join() available = balanceOf - storedBalance is corrupted by external token transfers, breaking storedBalance accounting"}
+  ]
+}

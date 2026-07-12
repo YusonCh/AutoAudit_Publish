@@ -1,0 +1,180 @@
+{
+  "semantics": [
+    {
+      "id": "S-94.1",
+      "name": "Ambire Wallet with Smart Account and Signature Verification",
+      "category": "Services",
+      "definition": "Ambire is a smart contract wallet that supports multiple signer identities per account. Transactions are signed off-chain and verified on-chain. The wallet supports meta-transactions and account abstraction.",
+      "description": "SmartAccount.sol is the wallet contract. Each account has multiple signer identities with different privileges. Transactions include nonce, to, value, data, gasPrice, etc. The wallet verifies signatures via ECDSA and executes the transaction. QuickAccManager provides fast-access sessions for dApps.",
+      "files": ["src/contracts/SmartAccount.sol", "src/contracts/QuickAccManager.sol"],
+      "purpose": "Provide a multi-identity smart contract wallet with signature-based auth",
+      "key_functions": ["execute()", "cancel()", "setSignerEnabled()", "enableQuickAccount()"],
+      "invariants": [
+        "Nonce must be strictly increasing per identity",
+        "Signature must be valid for the signer identity",
+        "Transaction must not exceed gas price limit"
+      ],
+      "external_calls": ["ECDSA", "Identity contract"]
+    },
+    {
+      "id": "S-94.2",
+      "name": "QuickAccManager for Fast-Access Sessions",
+      "category": "Services",
+      "definition": "A QuickAccManager that allows dApps to obtain short-lived session keys for the wallet. Sessions are limited in scope (target contract, function selector, value, period).",
+      "description": "QuickAccManager.sol implements session key management. enableQuickAccount() creates a session with bounded privileges. The dApp uses the session key to sign transactions on behalf of the user during the session.",
+      "files": ["src/contracts/QuickAccManager.sol"],
+      "purpose": "Provide fast-access session keys for dApp integration",
+      "key_functions": ["enableQuickAccount()", "disableQuickAccount()"],
+      "invariants": [
+        "Session must respect scope (target, selector, value)",
+        "Session must expire within configured period"
+      ],
+      "external_calls": ["SmartAccount"]
+    },
+    {
+      "id": "S-94.3",
+      "name": "Identity Contract for Multi-Identity Wallets",
+      "category": "Services",
+      "definition": "An Identity contract that stores per-identity metadata (signers, privileges, nonce). Multiple identities can be associated with a single wallet.",
+      "description": "Identity.sol stores the signers and privileges for each identity in the wallet. Each identity has its own nonce space, preventing cross-identity replay. The wallet routes signed messages to the appropriate identity.",
+      "files": ["src/contracts/Identity.sol"],
+      "purpose": "Manage multiple signer identities per wallet",
+      "key_functions": ["setSigner()", "getSigner()", "getNonce()"],
+      "invariants": [
+        "Each identity must have at least one signer",
+        "Nonce must be per-identity"
+      ],
+      "external_calls": ["none"]
+    },
+    {
+      "id": "S-94.4",
+      "name": "Transaction Cancellation via hashTx",
+      "category": "Services",
+      "definition": "A cancel mechanism for pending transactions. Users can submit a signed cancel transaction with the same nonce as a pending tx, preventing it from executing.",
+      "description": "cancel() computes a hash of the cancel tx and marks it as cancelled. Any subsequent execute() with the same nonce must check the cancel hash and skip the cancelled tx. This prevents stuck transactions from blocking the wallet.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "purpose": "Allow cancelling pending transactions",
+      "key_functions": ["cancel()"],
+      "invariants": [
+        "Cancelled nonce must not be re-used"
+      ],
+      "external_calls": ["ECDSA"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-94.1",
+      "title": "Signature replay attacks for different identities (nonce on wrong party)",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "The nonce used in signature verification is tracked per wallet but not per identity. An attacker who obtains a signature for identity A can replay it under identity B, bypassing intended access controls. The hash includes the wrong nonce source.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "cwe": "CWE-294",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-39. Recommended fix: include identity ID in signed hash."
+    },
+    {
+      "id": "F-94.2",
+      "title": "QuickAccManager signature verification can be exploited — privilege escalation",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "The QuickAccManager's signature verification has a vulnerability where a session key signature can be replayed or used for unintended operations. An attacker with a session key can perform actions outside the intended scope.",
+      "files": ["src/contracts/QuickAccManager.sol"],
+      "cwe": "CWE-294",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-40. Recommended fix: enforce scope (target, selector, value) on each operation."
+    },
+    {
+      "id": "F-94.3",
+      "title": "cancel() calculates hashTx in the wrong way — cancellation bypass",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "The cancel() function computes the transaction hash incorrectly (wrong fields, wrong encoding). The cancellation is therefore not recognized by execute(), allowing the original transaction to execute despite the cancel attempt.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "cwe": "CWE-840",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-12. Recommended fix: ensure cancel hash matches execute hash format."
+    },
+    {
+      "id": "F-94.4",
+      "title": "No ERC20 safe* versions called and no return values checked",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Multiple functions in the wallet use raw ERC20 transfer/transferFrom/approve without using SafeERC20 or TransferHelper. For non-reverting tokens, accounting diverges from actual balance.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "cwe": "CWE-252",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-35. Recommended fix: use SafeERC20 or TransferHelper."
+    },
+    {
+      "id": "F-94.5",
+      "title": "Use of safeApprove will always cause approveMaxMany to revert",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "The approveMaxMany function uses safeApprove() which checks for the ERC20 approve race condition. Since safeApprove reverts when the existing allowance is non-zero, the batch approve function always reverts after the first iteration.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-18. Recommended fix: reset allowance to 0 before setting, or use increaseAllowance."
+    },
+    {
+      "id": "F-94.6",
+      "title": "Identity nonce gap allows DoS — gas griefing via skipped nonces",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "If a user's identity skips a nonce (e.g., due to a failed tx), subsequent transactions must wait or skip the missing nonce. A malicious dApp can spam transactions with non-monotonic nonces, blocking legitimate operations.",
+      "files": ["src/contracts/Identity.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: enforce strict nonce monotonicity and reject out-of-order nonces."
+    },
+    {
+      "id": "F-94.7",
+      "title": "Wallet.execute allows arbitrary external calls — phishing surface",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "execute() can call any external contract with arbitrary calldata. Combined with signature replay, an attacker can trick a user into signing a tx that calls a malicious contract.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: allow users to maintain a list of trusted contracts, or show clear simulation in the UI."
+    },
+    {
+      "id": "F-94.8",
+      "title": "Gas price limit can be bypassed via zero gasPrice transactions",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The wallet allows specifying gasPrice=0 for transactions. While this saves gas for the user, it allows relayers to grief by submitting transactions with high effective gas cost via a different mechanism.",
+      "files": ["src/contracts/SmartAccount.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: enforce minimum gasPrice or use a different fee mechanism."
+    }
+  ],
+  "links": [
+    {"src": "S-94.3", "dst": "F-94.1", "kind": "in-project", "note": "The Identity Contract's nonce is per-wallet, not per-identity, allowing cross-identity replay."},
+    {"src": "S-94.2", "dst": "F-94.2", "kind": "in-project", "note": "The QuickAccManager's signature verification can be exploited for privilege escalation."},
+    {"src": "S-94.4", "dst": "F-94.3", "kind": "in-project", "note": "The Transaction Cancellation's hashTx is calculated wrongly, allowing bypass."},
+    {"src": "S-94.1", "dst": "F-94.4", "kind": "in-project", "note": "The Smart Account doesn't use SafeERC20 for token operations."},
+    {"src": "S-94.2", "dst": "F-94.5", "kind": "in-project", "note": "The QuickAccManager's approveMaxMany always reverts due to safeApprove race."},
+    {"src": "S-94.3", "dst": "F-94.6", "kind": "in-project", "note": "The Identity Contract allows nonce gaps, enabling DoS."},
+    {"src": "S-94.1", "dst": "F-94.7", "kind": "in-project", "note": "The Smart Account's execute allows arbitrary external calls, increasing phishing surface."},
+    {"src": "S-94.1", "dst": "F-94.8", "kind": "in-project", "note": "The Smart Account's gas price limit can be bypassed via zero gasPrice."}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-081",
+  "source_path": "081.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: SafeERC20 — standard ERC20 token with no vulnerabilities\ncontract SafeERC20_081 {\n    string public name = \"SafeToken\";\n    string public symbol = \"SAFE\";\n    uint8 public decimals = 18;\n    uint256 public totalSupply;\n    mapping(address => uint256) public balanceOf;\n    mapping(address => mapping(address => uint256)) public allowance;\n\n    event Transfer(address indexed from, address indexed to, uint256 value);\n    event Approval(address indexed owner, address indexed spender, uint256 value);\n\n    constructor(uint256 initialSupply) {\n        _mint(msg.sender, initialSupply);\n    }\n\n    function transfer(address to, uint256 amount) external returns (bool) {\n        require(to != address(0), \"ERC20: transfer to zero address\");\n        balanceOf[msg.sender] -= amount;\n        balanceOf[to] += amount;\n        emit Transfer(msg.sender, to, amount);\n        return true;\n    }\n\n    function approve(address spender, uint256 amount) external returns (bool) {\n        allowance[msg.sender][spender] = amount;\n        emit Approval(msg.sender, spender, amount);\n        return true;\n    }\n\n    function transferFrom(address from, address to, uint256 amount) external returns (bool) {\n        require(allowance[from][msg.sender] >= amount, \"ERC20: insufficient allowance\");\n        require(balanceOf[from] >= amount, \"ERC20: insufficient balance\");\n        balanceOf[from] -= amount;\n        balanceOf[to] += amount;\n        allowance[from][msg.sender] -= amount;\n        emit Transfer(from, to, amount);\n        return true;\n    }\n\n    function _mint(address to, uint256 amount) internal {\n        require(to != address(0), \"ERC20: mint to zero address\");\n        totalSupply += amount;\n        balanceOf[to] += amount;\n        emit Transfer(address(0), to, amount);\n    }\n}\n",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "ERC20Token",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Safe ERC20Token contract with no intentional vulnerabilities."
+}

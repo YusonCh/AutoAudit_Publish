@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-107",
+  "source_path": "107.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n// Archetype: StakingPool\n// Vulnerability: inflation_attack - direct transfer inflates pool\n\ninterface IERC20 { function transferFrom(address,address,uint256) external returns (bool); }\n\ncontract StakingPool_inflation_attack_107 {\n    address public token;\n    uint256 public totalStaked;\n    mapping(address => uint256) public stakes;\n    constructor(address _t) { token = _t; }\n    // [VULN]: direct transfer can inflate pool before first stake\n    function stake(uint256 amount) external {\n        IERC20(token).transferFrom(msg.sender, address(this), amount);\n        stakes[msg.sender] += amount;\n        totalStaked += amount;\n    }\n    function rewardOf(address user) external view returns (uint256) {\n        return totalStaked == 0 ? 0 : (stakes[user] * 1e18) / totalStaked;\n    }\n}",
+  "solidity_version": "^0.8.19",
+  "vulnerabilities": [
+    {
+      "vuln_type": "inflation_attack",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "Direct token transfer inflates reward calculation",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "StakingPool",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Direct token transfer inflates reward calculation."
+}

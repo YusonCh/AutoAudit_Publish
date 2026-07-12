@@ -1,0 +1,402 @@
+[
+  {
+    "case_id": 1,
+    "name": "CEIViolationReentrancy",
+    "ground_truth_protocol": "EtherStore",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract CEIViolationVault {\n    mapping(address => uint) public balances;\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n    function withdraw(uint amount) external {\n        require(balances[msg.sender] >= amount, \"insufficient balance\");\n        // CEI violation: external call BEFORE state update\n        (bool success, ) = msg.sender.call{value: amount}(\"\");\n        require(success, \"transfer failed\");\n        balances[msg.sender] -= amount;\n    }\n    receive() external payable {}\n}\n",
+    "ground_truth": "Reentrancy"
+  },
+  {
+    "case_id": 2,
+    "name": "ERC777HookReentrancy",
+    "ground_truth_protocol": "Lendf.Me",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IERC777 {\n    function send(address to, uint256 amount, bytes calldata data) external;\n    function balanceOf(address account) external view returns (uint256);\n}\ncontract ERC777Vault {\n    mapping(address => uint) public balances;\n    function deposit(address token, uint amount) external {\n        IERC777(token).send(address(this), amount, \"\");\n        balances[msg.sender] += amount;\n    }\n    function withdraw(address token, uint amount) external {\n        require(balances[msg.sender] >= amount);\n        balances[msg.sender] -= amount;\n        // send() triggers tokensToSend callback on recipient\n        IERC777(token).send(msg.sender, amount, \"\");\n    }\n}\n",
+    "ground_truth": "Reentrancy"
+  },
+  {
+    "case_id": 3,
+    "name": "CrossFunctionReentrancy",
+    "ground_truth_protocol": "EtherStore",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract CrossFunctionBank {\n    mapping(address => uint) public balances;\n    mapping(address => uint) public rewards;\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n        rewards[msg.sender] += msg.value / 100;\n    }\n    // Withdraw sends ETH before updating balances AND rewards\n    function withdrawAll() external {\n        uint bal = balances[msg.sender];\n        uint rew = rewards[msg.sender];\n        // External calls before both state updates\n        payable(msg.sender).call{value: bal + rew}(\"\");\n        balances[msg.sender] = 0;\n        rewards[msg.sender] = 0;\n    }\n    receive() external payable {}\n}\n",
+    "ground_truth": "Reentrancy"
+  },
+  {
+    "case_id": 4,
+    "name": "FlashloanOracleManipulation",
+    "ground_truth_protocol": "PancakeBunny",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IUniswapV2Pair {\n    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);\n}\ncontract PriceDependentLender {\n    IUniswapV2Pair public pair;\n    constructor(address _pair) { pair = IUniswapV2Pair(_pair); }\n    function getPrice() public view returns (uint) {\n        (uint112 reserve0, uint112 reserve1, ) = pair.getReserves();\n        // No TWAP, no staleness check — vulnerable to flashloan manipulation\n        return reserve1 * 1e18 / reserve0;\n    }\n    function borrow() external {\n        uint price = getPrice();\n        require(price > 0);\n    }\n}\n",
+    "ground_truth": "Oracle Manipulation"
+  },
+  {
+    "case_id": 5,
+    "name": "FlashMintPriceManipulation",
+    "ground_truth_protocol": "Harvest Finance",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IERC20 {\n    function balanceOf(address) external view returns (uint);\n    function transfer(address, uint) external returns (bool);\n}\ncontract CurvePool {\n    IERC20 public token0;\n    IERC20 public token1;\n    uint public reserve0;\n    uint public reserve1;\n    function getVirtualPrice() external view returns (uint) {\n        return reserve1 * 1e18 / reserve0;\n    }\n    function swap(address tokenIn, uint amountIn) external {\n        // No flash loan protection — attacker can flash-mint to manipulate reserves\n        uint priceBefore = getVirtualPrice();\n        // ... swap logic\n        uint priceAfter = getVirtualPrice();\n        require(priceAfter > priceBefore * 99 / 100);\n    }\n}\n",
+    "ground_truth": "Flash-Loan-Attack"
+  },
+  {
+    "case_id": 6,
+    "name": "TWAPManipulation",
+    "ground_truth_protocol": "PancakeBunny",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IUniswapV2Pair {\n    function getReserves() external view returns (uint112, uint112, uint32);\n    function price0CumulativeLast() external view returns (uint);\n    function price1CumulativeLast() external view returns (uint);\n}\ncontract TWAPOracle {\n    IUniswapV2Pair public pair;\n    uint public price;\n    // BUG: TWAP window too short, easily manipulated in one block\n    uint public twapWindow = 1 minutes;\n    function update() external {\n        (uint112 r0, uint112 r1, ) = pair.getReserves();\n        price = r1 * 1e18 / r0;\n    }\n    function getPrice() external view returns (uint) {\n        return price;\n    }\n}\n",
+    "ground_truth": "Oracle-Manipulation"
+  },
+  {
+    "case_id": 7,
+    "name": "MissingAccessControl",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Treasury {\n    mapping(address => uint) public balances;\n    address public owner;\n    constructor() { owner = msg.sender; }\n    // BUG: no access control on withdraw\n    function withdraw(uint amount) external {\n        require(balances[msg.sender] >= amount);\n        balances[msg.sender] -= amount;\n        payable(msg.sender).transfer(amount);\n    }\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n}\n",
+    "ground_truth": "Access-Control"
+  },
+  {
+    "case_id": 8,
+    "name": "TxOriginPhishing",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract SecureVault {\n    address public owner;\n    constructor() { owner = msg.sender; }\n    // BUG: tx.origin check is vulnerable to phishing via malicious contract\n    function transferTo(address payable recipient, uint amount) external {\n        require(tx.origin == owner, \"not owner\");\n        (bool success, ) = recipient.call{value: amount}(\"\");\n        require(success);\n    }\n    receive() external payable {}\n}\n",
+    "ground_truth": "Access-Control"
+  },
+  {
+    "case_id": 9,
+    "name": "ArbitraryCall",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Router {\n    // BUG: anyone can call arbitrary addresses with arbitrary data\n    function execute(address target, bytes calldata data) external payable {\n        (bool success, ) = target.call{value: msg.value}(data);\n        require(success);\n    }\n}\n",
+    "ground_truth": "Access-Control"
+  },
+  {
+    "case_id": 10,
+    "name": "UnprotectedInitialize",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Proxy {\n    address public implementation;\n    address public owner;\n    // BUG: init() has no access control, anyone can become owner\n    function init(address _impl) external {\n        require(owner == address(0), \"already initialized\");\n        implementation = _impl;\n        owner = msg.sender;\n    }\n    fallback() external payable {\n        (bool ok, ) = implementation.delegatecall(msg.data);\n        require(ok);\n    }\n}\n",
+    "ground_truth": "Initialization"
+  },
+  {
+    "case_id": 11,
+    "name": "UncheckedReturnValue",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Transferrer {\n    function sendEther(address payable to) external payable {\n        // BUG: low-level call return value ignored — silent failure\n        to.call{value: msg.value}(\"\");\n    }\n    function batchTransfer(address[] calldata recipients) external payable {\n        uint amount = msg.value / recipients.length;\n        for (uint i = 0; i < recipients.length; i++) {\n            // Silently fails if recipient reverts — funds lost forever\n            recipients[i].call{value: amount}(\"\");\n        }\n    }\n}\n",
+    "ground_truth": "Unchecked-Return-Value"
+  },
+  {
+    "case_id": 12,
+    "name": "ArithmeticOverflowLegacy",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.7.6;\ncontract Token {\n    mapping(address => uint256) public balanceOf;\n    uint256 public totalSupply;\n    function mint(address to, uint256 amount) external {\n        // BUG: no SafeMath, overflow wraps silently in Solidity < 0.8\n        balanceOf[to] += amount;\n        totalSupply += amount;\n    }\n    function transfer(address to, uint256 amount) external {\n        require(balanceOf[msg.sender] >= amount);\n        balanceOf[msg.sender] -= amount;\n        balanceOf[to] += amount;\n    }\n}\n",
+    "ground_truth": "Arithmetic"
+  },
+  {
+    "case_id": 13,
+    "name": "UnsafeDowncasting",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract TokenSale {\n    uint256 public totalSupply;\n    mapping(address => uint256) public balanceOf;\n    function mint(address to, uint256 amount) external {\n        // BUG: unsafe downcast truncates high bits if amount > type(uint128).max\n        uint128 unsafeAmount = uint128(amount);\n        totalSupply += amount;\n        balanceOf[to] += unsafeAmount;\n    }\n}\n",
+    "ground_truth": "Arithmetic"
+  },
+  {
+    "case_id": 14,
+    "name": "DelegatecallUntrusted",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Consumer {\n    address public implementation;\n    constructor(address _impl) { implementation = _impl; }\n    // BUG: delegates ALL operations to arbitrary address — storage hijack\n    fallback() external {\n        (bool ok, ) = implementation.delegatecall(msg.data);\n        require(ok);\n    }\n}\n",
+    "ground_truth": "Delegatecall-Vulnerability"
+  },
+  {
+    "case_id": 15,
+    "name": "WeakRandomnessBlockhash",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Lottery {\n    uint256 public constant TICKET_PRICE = 1 ether;\n    address public lastWinner;\n    function play() external payable {\n        require(msg.value >= TICKET_PRICE);\n        // BUG: block.timestamp and blockhash are controlled by miners/validators\n        uint256 random = uint256(keccak256(abi.encodePacked(block.timestamp, blockhash(block.number - 1), msg.sender)));\n        if (random % 100 == 0) {\n            lastWinner = msg.sender;\n            payable(msg.sender).transfer(address(this).balance);\n        }\n    }\n}\n",
+    "ground_truth": "Weak-Randomness"
+  },
+  {
+    "case_id": 16,
+    "name": "WeakRandomnessBlockhashOnly",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract PredictionGame {\n    function settle(uint256 blockNum) external {\n        // BUG: only uses past blockhash — miners can influence by choosing not to mine\n        bytes32 hash = blockhash(blockNum);\n        uint256 outcome = uint256(hash) % 2;\n    }\n}\n",
+    "ground_truth": "Weak-Randomness"
+  },
+  {
+    "case_id": 17,
+    "name": "ApproveFrontRunning",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Token {\n    mapping(address => mapping(address => uint256)) public allowance;\n    mapping(address => uint256) public balanceOf;\n    function approve(address spender, uint256 amount) external {\n        allowance[msg.sender][spender] = amount;\n    }\n    // Vulnerable to front-running: attacker watches mempool for approve(),\n    // front-runs with higher gas price to drain existing allowance\n    function transferFrom(address from, address to, uint amount) external {\n        require(balanceOf[from] >= amount);\n        require(allowance[from][msg.sender] >= amount);\n        balanceOf[from] -= amount;\n        balanceOf[to] += amount;\n        allowance[from][msg.sender] -= amount;\n    }\n}\n",
+    "ground_truth": "Front-Running"
+  },
+  {
+    "case_id": 18,
+    "name": "SwapWithoutSlippage",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract SimpleSwap {\n    function swap(address tokenIn, address tokenOut, uint amountIn) external {\n        // BUG: no slippage protection — MEV bot can sandwich this tx\n        // Front-run: detect tx in mempool, push price up\n        // Back-run: after swap, push price back down\n        // Result: attacker extracts value from the victim\n    }\n}\n",
+    "ground_truth": "Front-Running"
+  },
+  {
+    "case_id": 19,
+    "name": "DOSFailedCallInLoop",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Distributor {\n    address[] public refundAddresses;\n    mapping(address => uint) public refunds;\n    // BUG: if any single transfer fails, entire loop reverts (DOS)\n    // An attacker can make themselves a refund recipient that always reverts,\n    // blocking all other users from claiming their refunds\n    function refundAll() external {\n        for (uint x = 0; x < refundAddresses.length; x++) {\n            address payable recipient = payable(refundAddresses[x]);\n            uint amount = refunds[recipient];\n            refunds[recipient] = 0;\n            recipient.transfer(amount);\n        }\n    }\n}\n",
+    "ground_truth": "DOS-Attack"
+  },
+  {
+    "case_id": 20,
+    "name": "DOSArrayLength",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract AirDrop {\n    mapping(address => uint) public claims;\n    address[] public beneficiaries;\n    uint public lastClaimedIndex = 0;\n    // BUG: if attacker adds many addresses, legitimate users cannot catch up\n    function claim() external {\n        require(lastClaimedIndex < beneficiaries.length, \"all claimed\");\n        require(claims[beneficiaries[lastClaimedIndex]] == 0);\n        claims[beneficiaries[lastClaimedIndex]] = 1;\n        lastClaimedIndex++;\n    }\n    function addBeneficiaries(address[] calldata newAddrs) external {\n        for (uint i = 0; i < newAddrs.length; i++) {\n            beneficiaries.push(newAddrs[i]);\n        }\n    }\n}\n",
+    "ground_truth": "DOS-Attack"
+  },
+  {
+    "case_id": 21,
+    "name": "SignatureReplayNoNonce",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract SignatureVerifier {\n    mapping(address => bool) public isAdmin;\n    // BUG: no nonce — same signature can be replayed infinitely\n    function verify(bytes32 message, bytes calldata signature) external view returns (bool) {\n        bytes32 hash = keccak256(abi.encodePacked(message));\n        address signer = recover(hash, signature);\n        return isAdmin[signer];\n    }\n    function recover(bytes32 hash, bytes calldata sig) internal pure returns (address) {\n        bytes32 r; bytes32 s; uint8 v;\n        assembly { r := calldataload(sig.offset) s := calldataload(add(sig.offset, 32)) v := byte(0, calldataload(add(sig.offset, 64))) }\n        return ecrecover(hash, v, r, s);\n    }\n}\n",
+    "ground_truth": "Signature-Vulnerability"
+  },
+  {
+    "case_id": 22,
+    "name": "PermitReplayAttack",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract PermitToken {\n    mapping(address => uint) public nonces;\n    // BUG: permit() doesn't check deadline properly\n    function permit(address owner, address spender, uint value, uint deadline, uint8 v, bytes32 r, bytes32 s) external {\n        require(block.timestamp <= deadline + 3600, \"deadline extended\"); // BUG: grace period allows replay\n        require(owner == ecrecover(keccak256(abi.encodePacked(owner, spender, value, nonces[owner], deadline)), v, r, s));\n        _approve(owner, spender, value);\n        nonces[owner]++;\n    }\n    mapping(address => mapping(address => uint)) public allowance;\n    function _approve(address o, address s, uint v) internal { allowance[o][s] = v; }\n}\n",
+    "ground_truth": "Permit-Vulnerability"
+  },
+  {
+    "case_id": 23,
+    "name": "IncorrectRewardCalculation",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Staking {\n    mapping(address => uint) public stakes;\n    mapping(address => uint) public lastClaimTime;\n    uint public rewardRate = 100; // per second\n    function claim() external {\n        uint elapsed = block.timestamp - lastClaimTime[msg.sender];\n        // BUG: division before multiplication causes precision loss\n        uint reward = elapsed / 1 days * rewardRate * stakes[msg.sender];\n        lastClaimTime[msg.sender] = block.timestamp;\n        // attacker claims 0 reward but updates timestamp, locking out others\n    }\n}\n",
+    "ground_truth": "Incorrect-Reward-Calculation"
+  },
+  {
+    "case_id": 24,
+    "name": "RoundingDownDustLoss",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Dividend {\n    mapping(address => uint) public shares;\n    mapping(address => uint) public withdrawn;\n    uint public totalShares;\n    uint public accPerShare;\n    function deposit() external payable {\n        accPerShare += msg.value * 1e18 / totalShares;\n    }\n    function withdraw() external {\n        uint pending = shares[msg.sender] * accPerShare / 1e18 - withdrawn[msg.sender];\n        // BUG: rounding down means dust amounts are permanently lost in contract\n        withdrawn[msg.sender] = shares[msg.sender] * accPerShare / 1e18;\n        payable(msg.sender).transfer(pending);\n    }\n}\n",
+    "ground_truth": "Incorrect-calculation"
+  },
+  {
+    "case_id": 25,
+    "name": "LogicFlawLockedFunds",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Vault {\n    mapping(address => uint) public balances;\n    uint public constant MIN_WITHDRAW = 1 ether;\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n    function withdraw(uint amount) external {\n        require(balances[msg.sender] >= amount);\n        // BUG: balance locked if less than MIN_WITHDRAW remains\n        // Once balance < 1 ether, user cannot withdraw at all\n        if (balances[msg.sender] - amount < MIN_WITHDRAW) {\n            revert(\"minimum balance required\");\n        }\n        balances[msg.sender] -= amount;\n        payable(msg.sender).transfer(amount);\n    }\n}\n",
+    "ground_truth": "Logic-Flaw"
+  },
+  {
+    "case_id": 26,
+    "name": "LogicFlawUncheckedIncrement",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Counter {\n    uint public count;\n    // BUG: overflow wraps count, logic flaw in dependent code\n    function increment() external {\n        count += 1;\n    }\n    function execute() external {\n        require(count > 0, \"not incremented\");\n        // This check passes even when count overflowed back to 0\n    }\n}\n",
+    "ground_truth": "Logic-Flaw"
+  },
+  {
+    "case_id": 27,
+    "name": "StorageCollision",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract ImplementationV1 {\n    address public admin;       // slot 0\n    uint256 public value;       // slot 1\n    constructor() { admin = msg.sender; }\n}\ncontract ImplementationV2 {\n    uint256 public value;       // slot 0 — same slot as admin in V1!\n    address public admin;       // slot 1\n    constructor() { admin = msg.sender; }\n}\n// BUG: storage slots must match between implementations\n// When proxy delegates to V2, admin from V1 is read as value, causing incorrect behavior\n",
+    "ground_truth": "Storage-Collision"
+  },
+  {
+    "case_id": 28,
+    "name": "UUPSStorageCollision",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract UUPSV1 {\n    uint256 public version = 1;\n    address public implementation;\n    // slots: version=0, implementation=1\n    function upgrade(address newImpl) external {\n        implementation = newImpl;\n    }\n}\ncontract UUPSV2 {\n    uint256 public majorVersion = 2;\n    uint256 public minorVersion = 0;\n    address public implementation;\n    // slots: majorVersion=0, minorVersion=1, implementation=2 — MISMATCH with V1\n}\n// BUG: V2 slot layout differs from V1 — proxy reading wrong storage vars\n",
+    "ground_truth": "Storage-Collision"
+  },
+  {
+    "case_id": 29,
+    "name": "SelfdestructAnyoneDestroy",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Destructible {\n    // BUG: selfdestruct has no access control\n    function destroy() external {\n        selfdestruct(payable(address(0)));\n    }\n}\n",
+    "ground_truth": "Self-Destruct"
+  },
+  {
+    "case_id": 30,
+    "name": "ForceSendEther",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract ForceEther {\n    // BUG: selfdestruct can force-send ETH to any contract\n    // bypassing the receive() check — used to attack contracts\n    // that rely on address(this).balance for accounting\n    function attack(address target) external payable {\n        selfdestruct(payable(target));\n    }\n}\ncontract AccountingBug {\n    uint public totalDeposited;\n    mapping(address => uint) public balances;\n    function deposit() external payable {\n        totalDeposited += msg.value;\n        balances[msg.sender] += msg.value;\n    }\n    // BUG: selfdestruct can force ether in, breaking totalDeposited accounting\n}\n",
+    "ground_truth": "Self-Destruct"
+  },
+  {
+    "case_id": 31,
+    "name": "NFTMissingApprovalCheck",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IERC721 {\n    function safeTransferFrom(address, address, uint) external;\n    function ownerOf(uint) external view returns (address);\n    function getApproved(uint) external view returns (address);\n}\ncontract NFTAuction {\n    mapping(uint => address) public highestBidder;\n    mapping(uint => uint) public highestBid;\n    // BUG: no operator approval check — attacker can transfer NFTs they don't own\n    function bid(uint tokenId) external payable {\n        require(msg.value > highestBid[tokenId]);\n        highestBid[tokenId] = msg.value;\n        highestBidder[tokenId] = msg.sender;\n    }\n}\n",
+    "ground_truth": "NFT-Vulnerability"
+  },
+  {
+    "case_id": 32,
+    "name": "NFTHookNotHandled",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IERC721 {\n    function transferFrom(address, address, uint) external;\n    function safeTransferFrom(address, address, uint, bytes calldata) external;\n}\n// BUG: using transferFrom instead of safeTransferFrom can lose NFTs\n// sent to contracts that don't implement onERC721Received\ncontract NFTVault {\n    mapping(address => uint[]) public userTokens;\n    function deposit(uint tokenId) external {\n        // Should use safeTransferFrom but uses regular transferFrom\n        IERC721(msg.sender).transferFrom(msg.sender, address(this), tokenId);\n    }\n}\n",
+    "ground_truth": "NFT-Vulnerability"
+  },
+  {
+    "case_id": 33,
+    "name": "EncodePackedCollision",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract EncodePackedVerifier {\n    // BUG: abi.encodePacked collision — different inputs produce same hash\n    // encodePacked(\"ab\", \"c\") == encodePacked(\"a\", \"bc\")\n    function verify(bytes32 hash, bytes calldata signature) external pure returns (bool) {\n        // This is a placeholder — actual collision:\n        // abi.encodePacked(0x6162, 0x63) == abi.encodePacked(0x61, 0x6263)\n        return true;\n    }\n}\n",
+    "ground_truth": "Encoding"
+  },
+  {
+    "case_id": 34,
+    "name": "EcrecoverAddressZero",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract SignatureChecker {\n    // BUG: ecrecover returns address(0) for invalid signatures\n    // If not checked, invalid signatures are treated as from address(0)\n    function check(bytes32 hash, bytes32 r, bytes32 s, uint8 v) external pure returns (address) {\n        address signer = ecrecover(hash, v, r, s);\n        return signer;\n    }\n    function isAuthorized(address signer) external pure returns (bool) {\n        // Missing check: signer == address(0) silently accepted\n        return true;\n    }\n}\n",
+    "ground_truth": "Encoding"
+  },
+  {
+    "case_id": 35,
+    "name": "RugPullOwnerWithdraw",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract RuggyToken {\n    mapping(address => uint) public balances;\n    address public owner;\n    constructor() { owner = msg.sender; }\n    // BUG: owner can drain all tokens deposited by users\n    function withdrawPoolFunds() external {\n        require(msg.sender == owner);\n        // All user funds drained by owner at any time\n        payable(owner).transfer(address(this).balance);\n    }\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n}\n",
+    "ground_truth": "Rug-Pull"
+  },
+  {
+    "case_id": 36,
+    "name": "RugPullHiddenMint",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract HiddenMintToken {\n    mapping(address => uint) public balanceOf;\n    uint256 public totalSupply;\n    address public owner;\n    uint256 private secretMintLimit = 1000000 ether;\n    // BUG: hidden mint function only owner can call — infinite supply\n    function mint(address to, uint amount) external {\n        require(msg.sender == owner);\n        require(amount <= secretMintLimit);\n        balanceOf[to] += amount;\n        totalSupply += amount;\n    }\n    function transfer(address to, uint amount) external {\n        require(balanceOf[msg.sender] >= amount);\n        balanceOf[msg.sender] -= amount;\n        balanceOf[to] += amount;\n    }\n}\n",
+    "ground_truth": "Rug-Pull"
+  },
+  {
+    "case_id": 37,
+    "name": "BridgeArbitraryCall",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Bridge {\n    address public admin;\n    // BUG: _data parameter allows arbitrary calls from bridge\n    // attacker can craft _data to execute any contract function\n    function relay(address target, bytes calldata _data) external {\n        require(msg.sender == admin);\n        (bool ok, ) = target.call(_data);\n        require(ok);\n    }\n}\n",
+    "ground_truth": "Bridge"
+  },
+  {
+    "case_id": 38,
+    "name": "BridgeSlippage",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Bridge {\n    uint256 public bridgingFee = 0.003 ether;\n    function bridgeOut(address token, uint256 amount, bytes32 destChain) external payable {\n        require(msg.value >= bridgingFee);\n        // BUG: no slippage protection on bridging\n        // If bridging price changes, user gets less than expected on other chain\n    }\n}\n",
+    "ground_truth": "Not-Slippage-Protection"
+  },
+  {
+    "case_id": 39,
+    "name": "PrecisionLossDivideBeforeMultiply",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Interest {\n    mapping(address => uint) public balances;\n    uint public rate = 5; // basis points (0.05%)\n    // BUG: divide before multiply causes massive precision loss\n    function calculateInterest(address user) public view returns (uint) {\n        uint balance = balances[user];\n        // Dividing first loses all fractional interest for small balances\n        return balance / 100 * rate;\n    }\n}\n",
+    "ground_truth": "Precision-Loss"
+  },
+  {
+    "case_id": 40,
+    "name": "UninitializedStoragePointer",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.4.24;\ncontract UninitializedPtr {\n    struct Point { uint x; uint y; }\n    Point[] public points;\n    function add() external {\n        Point memory p;\n        // BUG: p is uninitialized in memory, pointing to slot 0\n        // Writing to p.x overwrites storage slot 0 (first storage variable)\n        p.x = 100;\n        points.push(p);\n    }\n}\n",
+    "ground_truth": "Uninitialized-State-Variables"
+  },
+  {
+    "case_id": 41,
+    "name": "ExternalCallInLoop",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract MultiSender {\n    address[] public recipients;\n    // BUG: external calls inside loops are gas-expensive and can DOS\n    // Gas left decreases with each iteration; if too many recipients,\n    // later ones will fail due to out-of-gas\n    function sendAll() external payable {\n        for (uint i = 0; i < recipients.length; i++) {\n            payable(recipients[i]).call{value: msg.value / recipients.length}(\"\");\n        }\n    }\n}\n",
+    "ground_truth": "DOS-Attack"
+  },
+  {
+    "case_id": 42,
+    "name": "TransientStorageMisuse",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract TransientStorageBug {\n    // BUG: TLOAD/TSTORE semantics in reentrancy context\n    // Transient storage is cleared between calls in the same transaction\n    // but persists within nested delegatecalls\n    function process() external {\n        assembly {\n            tstore(0, 42)\n        }\n        // If this triggers a delegatecall, the transient value persists\n        this.externalCall();\n    }\n    function externalCall() external {\n        assembly {\n            let val := tload(0)\n            // val is 42 — unexpected if caller expected cleared state\n        }\n    }\n}\n",
+    "ground_truth": "Transient-Storage-Misuse"
+  },
+  {
+    "case_id": 43,
+    "name": "BypassIsContractCheck",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Token {\n    mapping(address => uint) public balanceOf;\n    // BUG: isContract() check can be bypassed using CREATE2\n    // Contract creation happens in the same transaction,\n    // so the check passes forEOA but fails after contract exists\n    function deposit() external payable {\n        require(!isContract(msg.sender), \"contracts not allowed\");\n        balanceOf[msg.sender] += msg.value;\n    }\n    function isContract(address a) internal view returns (bool) {\n        return a.code.length > 0;\n    }\n}\n",
+    "ground_truth": "Bypass-Iscontract"
+  },
+  {
+    "case_id": 44,
+    "name": "CallDepthLimit",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract DeepCaller {\n    // BUG: stack too deep causes unexpected reverts at call depth ~20\n    // (mostly relevant for older Solidity versions)\n    function recursiveCall(uint depth) external {\n        if (depth > 0) {\n            this.recursiveCall(depth - 1);\n        }\n    }\n}\n",
+    "ground_truth": "DOS-Attack"
+  },
+  {
+    "case_id": 45,
+    "name": "ChainlinkStaleness",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface AggregatorV3Interface {\n    function latestRoundData() external view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);\n}\ncontract ChainlinkConsumer {\n    AggregatorV3Interface public priceFeed;\n    constructor(address _feed) { priceFeed = AggregatorV3Interface(_feed); }\n    // BUG: no staleness check — if chainlink oracle is paused/frozen,\n    // contract continues using stale price\n    function getPrice() public view returns (int) {\n        (uint80 roundId, int256 price, , uint256 updatedAt, uint80 answeredInRound) = priceFeed.latestRoundData();\n        // Missing: require(updatedAt >= block.timestamp - MAX_DELAY);\n        return price;\n    }\n}\n",
+    "ground_truth": "Oracle-Manipulation"
+  },
+  {
+    "case_id": 46,
+    "name": "SandwichAttackAMM",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ninterface IUniswapV2Pair {\n    function getReserves() external view returns (uint112, uint112, uint32);\n    function swap(uint, uint, address, bytes calldata) external;\n    function token0() external view returns (address);\n}\ncontract AMMSwap {\n    // BUG: no MEV protection — anyone watching mempool can sandwich\n    // Front-run: attacker detects swap, buys before, raises price\n    // Victim: swap executes at worse rate\n    // Back-run: attacker sells immediately at profit\n    function swap(address pair, uint amountOut, address to) external {\n        IUniswapV2Pair(pair).swap(0, amountOut, to, \"\");\n    }\n}\n",
+    "ground_truth": "Arbitrage"
+  },
+  {
+    "case_id": 47,
+    "name": "DonationAttack",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract DonationAttack {\n    mapping(address => uint) public shares;\n    uint public totalShares;\n    // BUG: donation attack — attacker donates tokens directly to this contract\n    // increasing the balance without updating shares\n    // When others withdraw, they receive inflated amounts\n    function withdraw() external {\n        uint balance = address(this).balance;\n        uint payment = balance * shares[msg.sender] / totalShares;\n        shares[msg.sender] = 0;\n        payable(msg.sender).transfer(payment);\n    }\n}\n",
+    "ground_truth": "Donation-Attack"
+  },
+  {
+    "case_id": 48,
+    "name": "BypassedInsolvencyCheck",
+    "ground_truth_protocol": "Unknown",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\ncontract Lending {\n    mapping(address => uint) public deposits;\n    uint public totalDeposits;\n    mapping(address => uint) public borrows;\n    // BUG: insolvency check uses balance instead of actual asset count\n    // When totalBorrows > totalDeposits, system is insolvent but check passes\n    function liquidate(address borrower) external {\n        require(borrows[borrower] > deposits[borrower] * 150 / 100, \"not underwater\");\n        // No check that totalBorrows <= totalDeposits (solvency)\n    }\n}\n",
+    "ground_truth": "Bypassed-Insolvency-Check"
+  },
+  {
+    "case_id": 49,
+    "name": "MissingReentrancyGuard",
+    "ground_truth_protocol": "EtherStore",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\nimport \"@openzeppelin/contracts/security/ReentrancyGuard.sol\";\ncontract PartiallyGuardedVault is ReentrancyGuard {\n    mapping(address => uint) public balances;\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n    // BUG: withdraw lacks nonReentrant modifier despite calling external address\n    function withdraw(uint amount) external {\n        require(balances[msg.sender] >= amount);\n        (bool success, ) = msg.sender.call{value: amount}(\"\");\n        require(success);\n        balances[msg.sender] -= amount;\n    }\n    // Only claimReward has the guard — inconsistent protection\n    function claimReward() external nonReentrant {\n        // protected\n    }\n}\n",
+    "ground_truth": "Reentrancy"
+  },
+  {
+    "case_id": 50,
+    "name": "SafeCEIBank",
+    "ground_truth_protocol": "None",
+    "top_k": 5,
+    "code": "\npragma solidity ^0.8.0;\nimport \"@openzeppelin/contracts/security/ReentrancyGuard.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\ncontract SafeCEIBank is ReentrancyGuard, Ownable {\n    mapping(address => uint) public balances;\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n    // CEI pattern: effects before interactions + nonReentrant guard\n    function withdraw(uint amount) external nonReentrant {\n        require(balances[msg.sender] >= amount, \"insufficient balance\");\n        balances[msg.sender] -= amount;\n        payable(msg.sender).transfer(amount);\n    }\n    receive() external payable {}\n}\n",
+    "ground_truth": "None"
+  }
+]

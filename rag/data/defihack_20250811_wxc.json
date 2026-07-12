@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250811_wxc",
+  "slug": "wxc_incorrecttokenb",
+  "vuln_type": "Incorrect Token Burn Mechanism",
+  "protocol_name": "WXC",
+  "attack_date": "2025-08-11",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Incorrect token burn mechanism",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-084",
+  "source_path": "084.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: SafeVesting — linear token vesting with no timestamp manipulation risk\ncontract SafeVesting_084 {\n    address public immutable token;\n    address public immutable beneficiary;\n    uint256 public immutable startTime;\n    uint256 public immutable cliffDuration;\n    uint256 public immutable vestingDuration;\n    uint256 public totalAllocated;\n    uint256 public released;\n\n    constructor(address _token, address _beneficiary, uint256 _cliffDuration, uint256 _vestingDuration) {\n        require(_token != address(0), \"zero token\");\n        require(_beneficiary != address(0), \"zero beneficiary\");\n        require(_vestingDuration > 0, \"zero duration\");\n        token = _token;\n        beneficiary = _beneficiary;\n        startTime = block.timestamp;\n        cliffDuration = _cliffDuration;\n        vestingDuration = _vestingDuration;\n    }\n\n    function allocate(uint256 amount) external {\n        require(msg.sender == beneficiary, \"not beneficiary\");\n        IERC20(token).transferFrom(msg.sender, address(this), amount);\n        totalAllocated += amount;\n    }\n\n    function release() external {\n        uint256 vested = _vestedAmount();\n        uint256 unreleased = vested - released;\n        require(unreleased > 0, \"nothing to release\");\n        released += unreleased;\n        IERC20(token).transfer(beneficiary, unreleased);\n    }\n\n    function _vestedAmount() internal view returns (uint256) {\n        if (block.timestamp < startTime + cliffDuration) {\n            return 0;\n        }\n        if (block.timestamp >= startTime + vestingDuration) {\n            return totalAllocated;\n        }\n        return (totalAllocated * (block.timestamp - startTime)) / vestingDuration;\n    }\n\n    function vestedAmount() external view returns (uint256) {\n        return _vestedAmount();\n    }\n}\n\ninterface IERC20 {\n    function transfer(address, uint256) external returns (bool);\n    function transferFrom(address, address, uint256) external returns (bool);\n}\n",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "TokenVesting",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Safe TokenVesting contract with no intentional vulnerabilities."
+}

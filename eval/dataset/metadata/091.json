@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-091",
+  "source_path": "091.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.13;\n// Archetype: TimelockController\n// Vulnerability: signature_replay - digest lacks chainId\n\ncontract TimelockController_signature_replay_091 {\n    mapping(bytes32 => bool) public executed;\n    address public admin;\n    constructor() { admin = msg.sender; }\n    function getDigest(address target, uint256 value, bytes calldata data, uint256 nonce)\n        public view returns (bytes32)\n    {\n        // [VULN]: missing chainId in digest - cross-chain replay\n        return keccak256(abi.encodePacked(target, value, data, nonce));\n    }\n    function execute(address target, uint256 value, bytes calldata data, uint256 nonce) external {\n        bytes32 d = getDigest(target, value, data, nonce);\n        require(!executed[d]);\n        executed[d] = true;\n        (bool ok,) = target.call{value: value}(data);\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.13",
+  "vulnerabilities": [
+    {
+      "vuln_type": "signature_replay",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "Digest lacks chainId — cross-chain replay possible",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "TimelockController",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Digest lacks chainId — cross-chain replay possible."
+}

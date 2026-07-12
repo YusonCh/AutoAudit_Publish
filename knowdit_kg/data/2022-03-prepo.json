@@ -1,0 +1,239 @@
+{
+  "semantics": [
+    {
+      "id": "S-138.1",
+      "name": "Pre-IPO Tokenized Market (PreCT and PrePO Markets)",
+      "category": "Derivatives",
+      "definition": "A prediction market where users mint PreCT (Pre Collateral Token) by depositing baseToken, then mint Long/Short tokens against PreCT to bet on the post-IPO valuation of a private company. After market expiry, the long/short price is set and redeemable.",
+      "description": "Collateral.sol accepts baseToken (USDC) deposits, mints PreCT shares, and routes the deposits to a strategy (typically yield-bearing) via SingleStrategyController. PrePOMarket per-market contract holds the long/short tokens, sets finalLongPrice after expiry, and allows redemption. Markets have an expiry timestamp and a final valuation.",
+      "files": [
+        "src/contracts/core/Collateral.sol",
+        "src/contracts/core/SingleStrategyController.sol",
+        "src/contracts/core/PrePOMarket.sol",
+        "src/contracts/core/AccountAccessController.sol"
+      ],
+      "purpose": "Provide tokenized exposure to private company valuations before IPO",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "mint()",
+        "burn()",
+        "setFinalLongPrice()",
+        "redeemLong()",
+        "redeemShort()"
+      ],
+      "invariants": [
+        "Collateral totalValue == strategy.totalValue + baseToken.balanceOf(this)",
+        "Market long supply + short supply == total supply"
+      ],
+      "external_calls": ["SingleStrategyController (strategy)", "baseToken", "AccountAccessController", "Long/Short tokens"]
+    },
+    {
+      "id": "S-138.2",
+      "name": "Single Strategy Controller with Deposit/Withdraw Routing",
+      "category": "Services",
+      "definition": "A controller that routes Collateral's baseToken deposits to a single yield-earning strategy (e.g., Aave, Yearn). The strategy can be migrated via setStrategy.",
+      "description": "SingleStrategyController.sol holds a reference to a single IStrategy. deposit(amount) pulls baseToken from the caller (Collateral) and deposits into the strategy. withdraw(to, amount) pulls from the strategy. setStrategy migrates to a new strategy, withdrawing from old and depositing to new.",
+      "files": ["src/contracts/core/SingleStrategyController.sol"],
+      "purpose": "Route Collateral's baseToken deposits to a single yield strategy",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "setStrategy()",
+        "totalValue()"
+      ],
+      "invariants": [
+        "Sum of Collateral.deposited + SingleStrategyController.deposited == strategy balance"
+      ],
+      "external_calls": ["Strategy (Aave, Yearn, etc.)", "baseToken"]
+    },
+    {
+      "id": "S-138.3",
+      "name": "Account Access Controller with Per-User Allowlist",
+      "category": "Services",
+      "definition": "A registry of allowed/blocked addresses with per-user deposit/withdrawal caps. Account owners can be allowlisted/blocked, and the global cap applies across all users.",
+      "description": "AccountAccessController.sol maintains allowedAccounts, blockedAccounts, and per-user global caps. deposit and withdraw functions in Collateral check allowlist/blocklist and caps. setAllowlist/setBlocklist/setGlobalCap are owner-only.",
+      "files": ["src/contracts/core/AccountAccessController.sol"],
+      "purpose": "Manage user allowlist and per-user/global caps",
+      "key_functions": [
+        "setAllowlist()",
+        "setBlocklist()",
+        "setGlobalCap()",
+        "setUserCap()",
+        "isAllowed()"
+      ],
+      "invariants": [
+        "user deposit <= globalCap + userCap",
+        "blockedAccounts cannot deposit"
+      ],
+      "external_calls": ["Collateral"]
+    },
+    {
+      "id": "S-138.4",
+      "name": "PrePOMarket Long/Short Redemption",
+      "category": "Derivatives",
+      "definition": "A market contract where users mint long tokens by depositing collateral and short tokens as the counterparty. After market expiry, the long price is set (finalLongPrice) and longs redeem based on the price; shorts redeem the residual.",
+      "description": "PrePOMarket.sol holds the long/short token pairs and the finalLongPrice. mintLong sends collateral + gets long tokens; mintShort sends collateral + gets short tokens. After expiry, setFinalLongPrice sets the final long price. redeemLong pays out price * long balance; redeemShort pays out (1 - price) * short balance.",
+      "files": ["src/contracts/core/PrePOMarket.sol"],
+      "purpose": "Provide long/short exposure to a private company's post-IPO valuation",
+      "key_functions": [
+        "mintLong()",
+        "mintShort()",
+        "redeemLong()",
+        "redeemShort()",
+        "setFinalLongPrice()"
+      ],
+      "invariants": [
+        "After expiry, total long payout + short payout == total collateral"
+      ],
+      "external_calls": ["Long/Short tokens", "baseToken (collateral)"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-138.1",
+      "title": "Collateral.deposit uses balanceOf(this) AFTER safeTransferFrom — direct transfer inflates deposit credit",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Collateral.deposit (line 59-65) calls _baseToken.safeTransferFrom(msg.sender, address(this), _amount), then computes _amountToDeposit = _baseToken.balanceOf(address(this)) (line 61). The amountToDeposit includes any tokens that were transferred directly to the contract before the deposit (not via deposit). A malicious user can transfer 1M tokens directly to Collateral, then deposit 1 wei via deposit, and receive credit for ~1M tokens minus fee. The strategy deposits this inflated amount, diluting other LPs. Recommend: use _amount directly, not balanceOf(this).",
+      "files": ["src/contracts/core/Collateral.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-32, H-46, H-99, H-82, M-77. Recommended fix: compute shares from _amount directly, or use balance-delta accounting (newBalance - oldBalance)."
+    },
+    {
+      "id": "F-138.2",
+      "title": "First depositor can break minting — getSharesForAmount returns 0 when totalAssets == 0",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Collateral.getSharesForAmount (line 147 area) computes shares = amount * totalSupply / totalAssets. When totalAssets == 0 (first deposit), totalAssets includes the fee transfer (line 73 _amountToDeposit -= _fee), which is non-zero. But when fee is small enough and amount < fee threshold, totalAssets becomes 0 after the fee transfer, leading to division by zero or shares = 0. The first depositor cannot mint shares. Combined with the dust attack, an attacker can permanently DoS new deposits. Recommend: require amount > MIN_DEPOSIT, or use virtual shares.",
+      "files": ["src/contracts/core/Collateral.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-27, H-56, H-130, M-55, M-81. Recommended fix: use virtual shares (1e-1 offset) or require MIN_DEPOSIT."
+    },
+    {
+      "id": "F-138.3",
+      "title": "Withdraw delay can be circumvented — withdrawal in same block when delay == 0",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Collateral.withdraw checks _delayedWithdrawalExpiry (line 144) and processes delayed withdrawal only if != 0. When _delayedWithdrawalExpiry == 0 (delay disabled), the user can withdraw immediately in the same block as the deposit. This bypasses any anti-flash-loan protection. Recommend: require delay > 0 in production, or document the implication.",
+      "files": ["src/contracts/core/Collateral.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-42, H-54, H-95, M-101, M-122. Recommended fix: require withdrawalDelay >= MIN_DELAY (e.g., 1 block)."
+    },
+    {
+      "id": "F-138.4",
+      "title": "Withdraw function can be called by anyone to steal funds (initialization bug)",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Collateral.withdraw (line 137) is permissionless and allows any user to call. The function burns msg.sender's PreCT and returns baseToken. If the contract is not properly initialized (e.g., _strategyController == address(0)), withdraw may revert due to missing strategy. Worse, if the contract's accounting is broken (e.g., after a malicious upgrade), withdraw may drain other users' funds. Recommend: ensure initialization checks and access control are enforced.",
+      "files": ["src/contracts/core/Collateral.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-45, H-48, H-53, H-79, H-80, M-49, M-128, M-129. Recommended fix: ensure initialization, and add a sanity check that withdraw amount <= user balance."
+    },
+    {
+      "id": "F-138.5",
+      "title": "AccountAccessController bypass via unsetting — previously blocked user regains deposit ability",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AccountAccessController allows the owner to set/unset blocked status. If a user is blocked, then unblocked, then blocked again, the state transitions may allow the user to deposit during the unblocked window. For timed block/unblock sequences, the user can sandwich the deposit. Recommend: use a queue with timestamps or maintain an immutable block history.",
+      "files": ["src/contracts/core/AccountAccessController.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-89, M-109. Recommended fix: track blocklist with timestamps; allow only monotonic transitions."
+    },
+    {
+      "id": "F-138.6",
+      "title": "Collateral strategy migration leaves tokens in old strategy — share price distorted",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "SingleStrategyController.setStrategy migrates to a new strategy by withdrawing from the old strategy and depositing to the new. If the migration is not atomic (e.g., the old strategy's withdrawal is delayed or fails), tokens are left in the old strategy. Collateral.totalValue does not include the old strategy's balance, so share price drops. Recommend: pause deposits during migration, or include old strategy balance in totalValue.",
+      "files": ["src/contracts/core/SingleStrategyController.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-26, H-72. Recommended fix: pause deposits during migration; track all strategies in totalValue."
+    },
+    {
+      "id": "F-138.7",
+      "title": "PrePOMarket finalLongPrice can be set to extreme value — long or short holders lose everything",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "PrePOMarket.setFinalLongPrice(uint256 price) is owner-only with no validation on price (except > 0). The owner can set price = 0 (longs get 0, shorts get all) or price = 1e18 (longs get all, shorts get 0). Combined with redeemLong = price * longBalance, the owner can rug one side. Recommend: require price from an oracle or commit-reveal from market participants.",
+      "files": ["src/contracts/core/PrePOMarket.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-68, M-25, M-125, M-123. Recommended fix: source price from oracle or multi-sig."
+    },
+    {
+      "id": "F-138.8",
+      "title": "SingleStrategyController.setStrategy does not verify new strategy uses same baseToken",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "SingleStrategyController.setStrategy(address newStrategy) does not check that newStrategy.baseToken() == current baseToken. The owner can set a strategy that uses a different token (or no token), breaking withdrawals. Recommend: check baseToken compatibility on setStrategy.",
+      "files": ["src/contracts/core/SingleStrategyController.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-62 (actually M-62). Recommended fix: check newStrategy.baseToken() == expected baseToken."
+    },
+    {
+      "id": "F-138.9",
+      "title": "PreCT deposit cap bypass — whale can exceed caps by ordering operations cleverly",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Collateral's deposit cap (per-user or global) can be bypassed by: (1) setting globalCap high temporarily via owner, depositing, then lowering cap; (2) splitting deposit across multiple users under common control; (3) using flashloans to deposit and withdraw in the same block. Recommend: enforce caps monotonically, or require twap-based cap checks.",
+      "files": [
+        "src/contracts/core/Collateral.sol",
+        "src/contracts/core/AccountAccessController.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-39, M-100, M-78. Recommended fix: require monotonic cap decreases, or use a per-block cap."
+    },
+    {
+      "id": "F-138.10",
+      "title": "Collateral.burn is public and unrestricted — anyone can burn PreCT shares (in some contexts)",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Collateral inherits ERC20BurnableUpgradeable, whose burn function is public. Any user can call burn(value) to burn their own PreCT, which is fine. However, if the protocol uses burn as a way to remove PreCT from circulation without redeeming, the function can grief holders by making supply volatile. Recommend: restrict burn to withdrawal-only paths, or document the implications.",
+      "files": ["src/contracts/core/Collateral.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-108. Recommended fix: restrict burn to a single internal path called by withdraw."
+    }
+  ],
+  "links": [
+    {"src": "S-138.1", "dst": "F-138.1", "kind": "in-project", "note": "Collateral.deposit uses balanceOf(this) AFTER safeTransferFrom, allowing attackers to inflate deposit credit via direct transfer."},
+    {"src": "S-138.1", "dst": "F-138.2", "kind": "in-project", "note": "Collateral.getSharesForAmount returns 0 when totalAssets is 0 or small, breaking first-depositor minting."},
+    {"src": "S-138.1", "dst": "F-138.3", "kind": "in-project", "note": "Collateral.withdraw skips delayed withdrawal when delay == 0, allowing same-block flash-loan deposits and withdrawals."},
+    {"src": "S-138.1", "dst": "F-138.4", "kind": "in-project", "note": "Collateral.withdraw is permissionless and may drain other users' funds if accounting is broken."},
+    {"src": "S-138.3", "dst": "F-138.5", "kind": "in-project", "note": "AccountAccessController block/unblock transitions allow previously blocked users to deposit during the unblocked window."},
+    {"src": "S-138.2", "dst": "F-138.6", "kind": "in-project", "note": "SingleStrategyController.setStrategy can leave tokens in the old strategy during migration, distorting share price."},
+    {"src": "S-138.4", "dst": "F-138.7", "kind": "in-project", "note": "PrePOMarket.setFinalLongPrice is owner-supplied without validation, allowing the owner to rug long or short holders."},
+    {"src": "S-138.2", "dst": "F-138.8", "kind": "in-project", "note": "SingleStrategyController.setStrategy does not verify that the new strategy uses the same baseToken."},
+    {"src": "S-138.1", "dst": "F-138.9", "kind": "in-project", "note": "Collateral deposit caps can be bypassed by ordering operations cleverly (cap raise/deposit/lower)."},
+    {"src": "S-138.1", "dst": "F-138.10", "kind": "in-project", "note": "Collateral.burn is publicly callable, allowing grief attacks on PreCT supply."}
+  ]
+}

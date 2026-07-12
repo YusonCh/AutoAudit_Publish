@@ -1,0 +1,22 @@
+{
+  "id": "defivuln_array_deletion_oversi",
+  "slug": "arraydeletionov_signaturevulner",
+  "vuln_type": "Signature-Vulnerability",
+  "protocol_name": "Array Deletion Oversight",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "In Solidity where improper deletion of elements from dynamic arrays can result in data inconsistency. When attempting to delete elements from an array, if the deletion process is not handled correctly, the array may still retain storage space and exhibit unexpected behavior. Mitigation: Option1: By copying the last element and placing it in the position to be removed. Option2: By shifting them from right to left. REF: https://twitter.com/1nf0s3cpt/status/1677167550277509120 https://blog.solidity",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n\n/*\nName: Array Deletion Oversight: leading to data inconsistency\n\nDescription:\nIn Solidity where improper deletion of elements from dynamic arrays can result in data inconsistency. \nWhen attempting to delete elements from an array, if the deletion process is not handled correctly, \nthe array may still retain storage space and exhibit unexpected behavior. \n\n\nMitigation:  \nOption1: By copying the last element and placing it in the position to be removed.\nOption2: By shifting them from right to left.\n\nREF:\nhttps://twitter.com/1nf0s3cpt/status/1677167550277509120\nhttps://blog.solidityscan.com/improper-array-deletion-82672eed8e8d\nhttps://github.com/sherlock-audit/2023-03-teller-judging/issues/88\n*/\n\ncontract ContractTest is Test {\n    ArrayDeletionBug ArrayDeletionBugContract;\n    FixedArrayDeletion FixedArrayDeletionContract;\n\n    function setUp() public {\n        ArrayDeletionBugContract = new ArrayDeletionBug();\n        FixedArrayDeletionContract = new FixedArrayDeletion();\n    }\n\n    function testArrayDeletion() public {\n        ArrayDeletionBugContract.myArray(1);\n        //delete incorrectly\n        ArrayDeletionBugContract.deleteElement(1);\n        ArrayDeletionBugContract.myArray(1);\n        ArrayDeletionBugContract.getLength();\n    }\n\n    function testFixedArrayDeletion() public {\n        FixedArrayDeletionContract.myArray(1);\n        //delete incorrectly\n        FixedArrayDeletionContract.deleteElement(1);\n        FixedArrayDeletionContract.myArray(1);\n        FixedArrayDeletionContract.getLength();\n    }\n\n    receive() external payable {}\n}\n\ncontract ArrayDeletionBug {\n    uint[] public myArray = [1, 2, 3, 4, 5];\n\n    function deleteElement(uint index) external {\n        require(index < myArray.length, \"Invalid index\");\n        delete myArray[index];\n    }\n\n    function getLength() public view returns (uint) {\n        return myArray.length;\n    }\n}\n\ncontract FixedArrayDeletion {\n    uint[] public myArray = [1, 2, 3, 4, 5];\n\n    //Mitigation 1: By copying the last element and placing it in the position to be removed.\n    function deleteElement(uint index) external {\n        require(index < myArray.length, \"Invalid index\");\n\n        // Swap the element to be deleted with the last element\n        myArray[index] = myArray[myArray.length - 1];\n\n        // Delete the last element\n        myArray.pop();\n    }\n\n    /*Mitigation 2: By shifting them from right to left.\n    function deleteElement(uint index) external {\n        require(index < myArray.length, \"Invalid index\");\n        \n        for (uint i = _index; i < myArray.length - 1; i++) {\n            myArray[i] = myArray[i + 1];\n        }\n        \n        // Delete the last element\n        myArray.pop();\n    }\n    */\n    function getLength() public view returns (uint) {\n        return myArray.length;\n    }\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/Array-deletion.sol",
+    "mitigation": "Option1: By copying the last element and placing it in the position to be removed. Option2: By shifting them from right to left. REF: https://twitter.com/1nf0s3cpt/status/1677167550277509120 https://blog.solidityscan.com/improper-array-deletion-82672eed8e8d https://github.com/sherlock-audit/2023-03-teller-judging/issues/88"
+  }
+}

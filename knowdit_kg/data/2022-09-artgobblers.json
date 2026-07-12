@@ -1,0 +1,199 @@
+{
+  "semantics": [
+    {
+      "id": "S-155.1",
+      "name": "ArtGobblers NFT with VRGDA Minting",
+      "category": "Services",
+      "definition": "A generative art NFT collection (Gobblers) with a VRGDA (Variable Rate Gradual Dutch Auction) minting schedule. The mint price decreases over time (linear decay) until a target number of Gobblers are minted, then increases to maintain scarcity.",
+      "description": "ArtGobblers.sol is the main NFT contract. mintGobbler mints a new Gobbler at gobblerPrice() (VRGDA-based). claimGoo claims Goo (the ecosystem token, ERC20) emission. mintLegendaryGobbler burns multiple standard Gobblers to mint a Legendary Gobbler (random). The contract uses Chainlink VRF for randomness.",
+      "files": [
+        "src/src/ArtGobblers.sol",
+        "src/src/Goo.sol (referenced)",
+        "src/src/VRGDAPrice.sol (referenced)",
+        "src/src/Pages.sol (referenced)"
+      ],
+      "purpose": "Provide generative art NFT with VRGDA minting and Goo emission",
+      "key_functions": [
+        "mintGobbler()",
+        "mintLegendaryGobbler()",
+        "claimGoo()",
+        "gobblerPrice()",
+        "legendaryGobblerPrice()"
+      ],
+      "invariants": [
+        "Goo supply == sum of unclaimed emissions + claimed",
+        "Gobbler IDs are unique",
+        "Legendary Gobbler count <= maxLegendary"
+      ],
+      "external_calls": ["Chainlink VRF", "Pages contract", "Goo token"]
+    },
+    {
+      "id": "S-155.2",
+      "name": "Goo ERC20 Emission Token",
+      "category": "Services",
+      "definition": "An ERC20 token that is emitted to Gobbler holders via claimGoo. Each Gobbler emits Goo at a rate proportional to its 'emission multiple' (calculated from neighboring Gobblers and Legendary Gobblers).",
+      "description": "Goo.sol is the Goo token (ERC20). claimGoo updates lastClaim[tokenId] and mints Goo based on the elapsed time and emission multiple. Users can burn Goo to mint new Gobblers.",
+      "files": ["src/src/Goo.sol (referenced)"],
+      "purpose": "Provide ecosystem emission token for Gobblers",
+      "key_functions": ["claimGoo()", "mint()", "burn()"],
+      "invariants": ["Total supply = sum of all claimed + burned"],
+      "external_calls": ["ArtGobblers"]
+    },
+    {
+      "id": "S-155.3",
+      "name": "Pages NFT for Artwork Storage",
+      "category": "Services",
+      "definition": "An ERC721 NFT representing an art page associated with a Gobbler. Pages store template/seed data and are used by the rendering pipeline.",
+      "description": "Pages.sol is the Pages NFT. Each Gobbler can have a Page minted to it (one Page per Gobbler). The Page stores the Gobbler's template hash and randomness seed.",
+      "files": ["src/src/Pages.sol (referenced)"],
+      "purpose": "Provide NFT for Gobbler artwork storage",
+      "key_functions": ["mintPageToGobbler()"],
+      "invariants": ["One Page per Gobbler"],
+      "external_calls": ["ArtGobblers"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-155.1",
+      "title": "ArtGobblers.gobblerPrice starts at excessively low price — front-run drain",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers.gobblerPrice uses VRGDA with a decay factor. The initial price (before any mints) can be 0 or near-0. A griefer can mint many Gobblers at near-0 cost at the start, then dump them. The VRGDA's scarcity assumption is violated. Recommend: enforce a minimum price floor.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-85. Recommended fix: enforce minimum price floor."
+    },
+    {
+      "id": "F-155.2",
+      "title": "Unknown safety function from user input address causes attack — arbitrary external call",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers calls a function on a user-supplied address (e.g., a hook, an art renderer). If the address is a contract with a malicious function (e.g., selfdestruct, re-entrancy), the call can drain funds or break invariants. Recommend: whitelist trusted addresses or use a typed interface.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-749",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-52. Recommended fix: whitelist or typed interface."
+    },
+    {
+      "id": "F-155.3",
+      "title": "Rounding integer causes price to not fall linearly — pricing drift",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "ArtGobblers.gobblerPrice computes the VRGDA price with integer arithmetic that rounds. Over time, the rounded price deviates from the intended linear decay. Some Gobblers are minted at inflated prices, others at deflated. Recommend: use a fixed-point math library (PRBMath, OpenZeppelin).",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-53. Recommended fix: use fixed-point math library."
+    },
+    {
+      "id": "F-155.4",
+      "title": "Knuth shuffle modulo bias — predictable legendary gobbler mint",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers' legendary gobbler selection uses a Knuth shuffle with modulo. The modulo operation introduces bias (non-uniform distribution), allowing sophisticated users to predict which Gobblers will be selected for the legendary mint. Recommend: use unbiased sampling (e.g., rejection sampling).",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-338",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-69, M-71. Recommended fix: unbiased sampling."
+    },
+    {
+      "id": "F-155.5",
+      "title": "Mint legendary gobbler with unrevealed gobblers — breaks emission assumption",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers allows a user to mint a legendary gobbler by burning standard gobblers. If some of those gobblers are unrevealed (not yet revealed via Chainlink VRF), they contribute 0 to the emission multiple but are still valid for burning. The legendary gobbler's expected emission is wrong. Recommend: prevent burning unrevealed gobblers, or attribute 0 correctly.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-67, M-152. Recommended fix: prevent unrevealed burn."
+    },
+    {
+      "id": "F-155.6",
+      "title": "mintLegendaryGobbler contains token accounting error — wrong Gobbler ID assignment",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "mintLegendaryGobbler burns standard gobblers and mints a legendary one. The accounting for the burned tokens (e.g., lastClaim updates, neighbor updates) has an error, allowing the user to retain Goo claim or to manipulate the legendary gobbler's emission. Recommend: audit and fix the accounting path.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-68. Recommended fix: fix accounting."
+    },
+    {
+      "id": "F-155.7",
+      "title": "Use safeTransferFrom instead of transferFrom for ERC721 — stuck tokens",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers (and related contracts) use transferFrom for ERC721 transfers. If the recipient is a contract that does not implement ERC721Receiver, the NFT is stuck. Recommend: use safeTransferFrom.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-303, M-360, M-409. Recommended fix: safeTransferFrom."
+    },
+    {
+      "id": "F-155.8",
+      "title": "Outdated compiler affects merkle root proofs — known vulnerabilities",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers uses an outdated Solidity compiler. Known compiler bugs (e.g., in keccak256 / merkle proof verification) may apply. Recommend: upgrade to the latest stable compiler.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-1104",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-270. Recommended fix: upgrade compiler."
+    },
+    {
+      "id": "F-155.9",
+      "title": "Exceed max overflow by ArtGobblers — uint256 overflow",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "ArtGobblers' totalSupply or similar counter can overflow uint256 if minted for billions of years. While Solidity 0.8.x reverts on overflow, the failure mode (DoS) is not handled. Recommend: cap the supply at a reasonable maximum.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-264. Recommended fix: cap supply."
+    },
+    {
+      "id": "F-155.10",
+      "title": "Incorrect Goo issuance — emission formula has bug",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ArtGobblers.claimGoo computes Goo issuance as lastEmissionMultiple * timeSinceLastClaim. The formula has a bug (e.g., wrong variable, wrong conversion) that mints less or more Goo than intended. The Goo economy is broken. Recommend: audit and fix the emission formula.",
+      "files": ["src/src/ArtGobblers.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-458. Recommended fix: fix formula."
+    }
+  ],
+  "links": [
+    {"src": "S-155.1", "dst": "F-155.1", "kind": "in-project", "note": "ArtGobblers.gobblerPrice starts near zero, allowing front-run drain at negligible cost."},
+    {"src": "S-155.1", "dst": "F-155.2", "kind": "in-project", "note": "ArtGobblers calls a function on a user-supplied address, allowing malicious calls (selfdestruct, reentrancy)."},
+    {"src": "S-155.1", "dst": "F-155.3", "kind": "in-project", "note": "VRGDA price uses integer arithmetic that rounds, causing the price to deviate from intended linear decay."},
+    {"src": "S-155.1", "dst": "F-155.4", "kind": "in-project", "note": "Knuth shuffle with modulo introduces bias, allowing users to predict legendary gobbler selection."},
+    {"src": "S-155.1", "dst": "F-155.5", "kind": "in-project", "note": "mintLegendaryGobbler accepts unrevealed gobblers, breaking the emission multiple calculation."},
+    {"src": "S-155.1", "dst": "F-155.6", "kind": "in-project", "note": "mintLegendaryGobbler has a token accounting error, allowing users to retain Goo claims."},
+    {"src": "S-155.1", "dst": "F-155.7", "kind": "in-project", "note": "ArtGobblers uses transferFrom instead of safeTransferFrom for ERC721, risking stuck tokens."},
+    {"src": "S-155.1", "dst": "F-155.8", "kind": "in-project", "note": "ArtGobblers uses an outdated Solidity compiler, exposing known vulnerabilities."},
+    {"src": "S-155.1", "dst": "F-155.9", "kind": "in-project", "note": "ArtGobblers' supply counter can overflow uint256 under extreme conditions."},
+    {"src": "S-155.2", "dst": "F-155.10", "kind": "in-project", "note": "claimGoo's emission formula has a bug, minting incorrect Goo amounts."}
+  ]
+}

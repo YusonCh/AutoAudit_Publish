@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-085",
+  "source_path": "085.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: SafeVault — simple deposit/withdraw vault with CEI pattern\ncontract SafeVault_085 {\n    mapping(address => uint256) public balances;\n\n    event Deposit(address indexed user, uint256 amount);\n    event Withdraw(address indexed user, uint256 amount);\n\n    function deposit() external payable {\n        require(msg.value > 0, \"zero deposit\");\n        balances[msg.sender] += msg.value;\n        emit Deposit(msg.sender, msg.value);\n    }\n\n    function withdraw(uint256 amount) external {\n        require(balances[msg.sender] >= amount, \"insufficient balance\");\n        // CEI pattern: checks → effects → interactions\n        balances[msg.sender] -= amount;\n        emit Withdraw(msg.sender, amount);\n        (bool ok,) = msg.sender.call{value: amount}(\"\");\n        require(ok, \"transfer failed\");\n    }\n\n    function balanceOf(address user) external view returns (uint256) {\n        return balances[user];\n    }\n}\n",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "SimpleVault",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Safe SimpleVault contract with no intentional vulnerabilities."
+}

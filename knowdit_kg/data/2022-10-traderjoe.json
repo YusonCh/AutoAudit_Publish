@@ -1,0 +1,319 @@
+{
+  "_trace": {
+    "project": "2022-10-traderjoe",
+    "audit_date": "2022-10",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-10-traderjoe/src/src/LBPair.sol",
+        "lines": 730,
+        "purpose": "LBPair main contract (~1048 lines). initialize, swap (bin-hop loop), flashLoan (with callback), mint (low-level addLiquidity), burn (low-level removeLiquidity), collectFees, setFeesParameters (onlyFactory), forceDecay (onlyFactory). Bin-based AMM with 65535 bins, ID = log2(price) * PRECISION, oracle samples cumulativeId/volatility/binCrossed."
+      }
+    ],
+    "key_architecture_observations": [
+      "Bin-based AMM (Liquidity Book): each bin is a discrete price (id = log price). When swap walks across bins, it pulls liquidity from each bin in turn. _pair.activeId is the current price bin.",
+      "swap loop: _amountIn = tokenX.received(_pair.reserveX, _pair.feesX.total); then while(true) hop bins; if (_pair.activeId == 0 && _swapForY) — _tree.findFirstBin(0, true) returns 0 (no bin below 0), so swap stops on first hop, but no error — silent no-progress.",
+      "swap has NO minAmountOut: caller passes _to and gets amountXOut/amountYOut. No slippage protection at the pair level — slippage must be enforced by the router.",
+      "flashLoan: transfers tokens, calls ILBFlashLoanCallback, then collects fees. Uses balance-delta. The callback can re-enter if not guarded by nonReentrant — but flashLoan is nonReentrant. The factory.flashLoanFee() is an external call (no check that factory is not malicious).",
+      "mint: receives tokens via balance-delta. _pair.feesX.total etc. used as 'previous reserve' for balance-delta. addLiquidity via LBFactory (router) is the recommended path; raw mint can be called by anyone for any bins.",
+      "burn: removes liquidity by IDs. Balance-delta. _ids must have liquidity. No pause. setFeesParameters / forceDecay are onlyFactory (factory owner can set anything).",
+      "Oracle samples: cumulativeId (sum of activeId over time), cumulativeVolatilityAccumulated, cumulativeBinCrossed. 65535 slots. _oracle.update writes only if delta > sampleLifetime. Stale oracle queries (getOracleSampleFrom with large _timeDelta) extrapolate from latest sample + now.",
+      "Packing: PairInformation is a private struct; everything is read-modify-write on _pairInformation. FeeHelper.FeeParameters also private.",
+      "Reentrancy: every external function is nonReentrant. Safe."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-176.1",
+      "name": "Trader Joe Liquidity Book Pair (Bin-based AMM)",
+      "category": "AMM",
+      "definition": "A constant-sum-per-bin AMM where liquidity is concentrated in discrete price bins (id = log_1.0001(price) * 1e18 / SCALE_OFFSET). When price walks out of a bin, swap hops to the next bin via the _tree.findFirstBin. Each bin holds tokenX (if id > activeId), tokenY (if id < activeId), or both (if id == activeId). Swap fees are split between LPs (accTokenXPerShare/accTokenYPerShare per bin) and protocol (feesXProtocol/feesYProtocol).",
+      "description": "LBPair.sol (~1048 lines). initialize (onlyFactory) sets tokenX, tokenY, _pairInformation.activeId, _pairInformation.oracleSampleLifetime, _feeParameters. swap (nonReentrant) loops over bins, calling Bin.getAmounts (SwapHelper) and Bin.updateFees, updating reserves and fees; on exit, calls Oracle.update. flashLoan (nonReentrant) transfers tokens, calls callback, settles fees via balance-delta. mint (low-level add) and burn (low-level remove) walk ids. collectFees walks user's bins to claim accTokenPerShare. setFeesParameters onlyFactory. forceDecay onlyFactory.",
+      "files": [
+        "src/src/LBPair.sol",
+        "src/src/LBToken.sol",
+        "src/src/LBFactory.sol",
+        "src/src/libraries/*.sol"
+      ],
+      "purpose": "Provide concentrated-liquidity AMM with bin-based pricing",
+      "key_functions": [
+        "swap()",
+        "flashLoan()",
+        "mint()",
+        "burn()",
+        "collectFees()",
+        "getOracleSampleFrom()",
+        "getReservesAndId()",
+        "getGlobalFees()"
+      ],
+      "invariants": [
+        "_pairInformation.activeId is always within [1, 2^23-1] in normal operation",
+        "Sum of bin reserves == pair reserves - pending fees",
+        "accTokenXPerShare is monotonically increasing per bin"
+      ],
+      "external_calls": [
+        "factory.flashLoanFee",
+        "factory.setFactoryLockedState",
+        "ILBFlashLoanCallback.LBFlashLoanCallback"
+      ]
+    },
+    {
+      "id": "S-176.2",
+      "name": "Trader Joe Liquidity Book Oracle (Time-weighted Cumulative)",
+      "category": "Services",
+      "definition": "A 65535-slot array storing time-weighted cumulativeId, cumulativeVolatilityAccumulated, cumulativeBinCrossed. Slots are filled in round-robin. getOracleSampleFrom(timeDelta) returns the linearly-interpolated sample at block.timestamp - timeDelta by extrapolating the latest sample if needed.",
+      "description": "libraries/Oracle.sol (referenced via using). _oracle.update writes when delta since oracleLastTimestamp > sampleLifetime. getSampleAt uses binary search over the active slots. The oracle is purely informational — no on-chain enforcement of any TWAP.",
+      "files": [
+        "src/src/libraries/Oracle.sol"
+      ],
+      "purpose": "Provide time-weighted cumulative price oracle",
+      "key_functions": [
+        "update()",
+        "getSampleAt()",
+        "getSampleAtMostRecent()"
+      ],
+      "invariants": [
+        "cumulativeId is monotonically increasing if activeId is non-decreasing",
+        "cumulativeVolatilityAccumulated grows only when volatility is non-zero"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-176.3",
+      "name": "Trader Joe Liquidity Book Factory (Pair Creation + Fee Governance)",
+      "category": "Services",
+      "definition": "Factory deploys LBPairs via CREATE2 (deterministic address from tokenX, tokenY, _binStep). Ownable. setFlashLoanFee, setFeeRecipient, setLockedState (renounce-ownership-equivalent).",
+      "description": "LBFactory.sol (referenced). createLBPair validates binStep in [1, 247] (i.e., 1bps to ~25%), deploys LBPair, initializes. setFeeRecipient is onlyOwner; feeRecipient receives the protocol share of fees via collectFees.",
+      "files": [
+        "src/src/LBFactory.sol"
+      ],
+      "purpose": "Manage LBPair deployment and protocol governance",
+      "key_functions": [
+        "createLBPair()",
+        "setFlashLoanFee()",
+        "setFeeRecipient()",
+        "setLockedState()"
+      ],
+      "invariants": [
+        "Only factory owner can set feeRecipient",
+        "LBPair address is deterministic"
+      ],
+      "external_calls": [
+        "LBPair.initialize"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-176.1",
+      "title": "swap() has no minAmountOut — MEV / sandwich attacks",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "swap() returns (amountXOut, amountYOut) but takes no _minAmountOut parameter. Slippage protection must be enforced by the caller (router). A malicious LBPair router implementation or front-running sandwich bot can extract value. Recommend: add _minAmountOut param.",
+      "files": [
+        "src/src/LBPair.sol (swap line 304)"
+      ],
+      "cwe": "CWE-20",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-01. Recommended fix: add minAmountOut."
+    },
+    {
+      "id": "F-176.2",
+      "title": "Oracle.getSampleAt returns extrapolated stale values past last sample",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "getOracleSampleFrom with _timeDelta > (oracleActiveSize * sampleLifetime) extrapolates from latest sample. If activeId has moved significantly since last sample, the returned cumulativeId is misleading. Recommend: revert if extrapolation > max extrapolated time, or require multiple samples.",
+      "files": [
+        "src/src/LBPair.sol (getOracleSampleFrom line 198), src/src/libraries/Oracle.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-04. Recommended fix: cap extrapolation or use median."
+    },
+    {
+      "id": "F-176.3",
+      "title": "flashLoan callback can manipulate oracle mid-swap",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "flashLoan transfers tokens, calls ILBFlashLoanCallback, then updates _oracle via swap (when amountIn != 0). The callback can call swap on the SAME pair (if not nonReentrant at the factory level), manipulating the oracle cumulativeId before the post-callback oracle update. But flashLoan is nonReentrant, so callback cannot re-enter flashLoan. Callback can call swap (different function), but the nonReentrant guard should also block that... Actually LBPair's nonReentrant only blocks the same contract; swapping via the router is via this pair too — locked. Recommend: not exploitable but worth noting.",
+      "files": [
+        "src/src/LBPair.sol (flashLoan line 420)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: not exploitable due to nonReentrant."
+    },
+    {
+      "id": "F-176.4",
+      "title": "First-deposit attack on low-liquidity bin via direct mint",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "mint() is permissionless — anyone can call it with any _ids. For a bin with zero liquidity, the first depositor can set the share price to arbitrary low (minting 1 share with tiny liquidity). Subsequent depositors are diluted. Recommend: lock mint to LBFactory or implement virtual shares.",
+      "files": [
+        "src/src/LBPair.sol (mint line 466)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-02. Recommended fix: virtual shares."
+    },
+    {
+      "id": "F-176.5",
+      "title": "setFeesParameters onlyFactory — owner can change fees to 0% or 100%",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "setFeesParameters is onlyFactory. Factory owner (single EOA, no timelock) can call setFeesParameters to set fees=100%, draining every swap. Recommend: timelock or rate-limit on setFeesParameters.",
+      "files": [
+        "src/src/LBPair.sol (setFeesParameters line 788)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-07. Recommended fix: timelock."
+    },
+    {
+      "id": "F-176.6",
+      "title": "forceDecay onlyFactory can grief — clears volatility accumulator",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "forceDecay is onlyFactory. It resets volatilityAccumulated, effectively making the next swap not see the volatility fee. Factory owner can force decay before a large swap. Recommend: timelock or remove forceDecay.",
+      "files": [
+        "src/src/LBPair.sol (forceDecay line 792)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-08. Recommended fix: timelock."
+    },
+    {
+      "id": "F-176.7",
+      "title": "BinStep parameter validation: 1..247 only — limited flexibility",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "LBFactory.createLBPair validates binStep in [1, 247]. Cannot create a zero-fee pair (binStep=0 reverts). Cannot create a 50%-fee pair (binStep>247). For typical AMMs this is fine, but the bound is somewhat arbitrary. Not a security bug, but limits flexibility.",
+      "files": [
+        "src/src/LBFactory.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note."
+    },
+    {
+      "id": "F-176.8",
+      "title": "Active ID overflow on extreme swaps — walks past max bin",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "_pair.activeId = _tree.findFirstBin(_pair.activeId, _swapForY). findFirstBin uses _tree[0..2] which is a uint256-bitwise tree. If activeId is at the maximum (e.g., 2^23-1) and swap walks further, findFirstBin returns 0 — silent no-progress, swap breaks without explicit revert. Recommend: revert with explicit error.",
+      "files": [
+        "src/src/LBPair.sol (swap line 371), src/src/libraries/TreeMath.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-12. Recommended fix: revert explicitly."
+    },
+    {
+      "id": "F-176.9",
+      "title": "feeRecipient receives protocol share even if set to malicious contract",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "LBFactory.setFeeRecipient sets feeRecipient single-step. A malicious feeRecipient contract that reverts on safeTransfer can block collectFees for protocol. Recommend: two-step pattern.",
+      "files": [
+        "src/src/LBFactory.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-15. Recommended fix: two-step."
+    },
+    {
+      "id": "F-176.10",
+      "title": "LBPair is not upgradeable — bugs are unfixable",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "LBPair is not upgradeable. Any bug discovered post-deployment requires migration. Recommend: either accept this or implement upgrade via factory (new pair + migrate).",
+      "files": [
+        "src/src/LBPair.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: design choice."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-176.1",
+      "dst": "F-176.1",
+      "kind": "in-project",
+      "note": "swap() accepts only _swapForY and _to, no minOut — MEV exposure."
+    },
+    {
+      "src": "S-176.2",
+      "dst": "F-176.2",
+      "kind": "in-project",
+      "note": "Oracle extrapolation past last sample returns misleading cumulativeId."
+    },
+    {
+      "src": "S-176.1",
+      "dst": "F-176.3",
+      "kind": "in-project",
+      "note": "flashLoan callback may attempt oracle manipulation; nonReentrant blocks reentry."
+    },
+    {
+      "src": "S-176.1",
+      "dst": "F-176.4",
+      "kind": "in-project",
+      "note": "Permissionless mint allows first-deposit attack on zero-liquidity bin."
+    },
+    {
+      "src": "S-176.3",
+      "dst": "F-176.5",
+      "kind": "in-project",
+      "note": "Factory owner can setFeesParameters to 100%."
+    },
+    {
+      "src": "S-176.3",
+      "dst": "F-176.6",
+      "kind": "in-project",
+      "note": "Factory owner can forceDecay to clear volatility fee before a large swap."
+    },
+    {
+      "src": "S-176.3",
+      "dst": "F-176.7",
+      "kind": "in-project",
+      "note": "Factory bounds binStep to [1, 247]."
+    },
+    {
+      "src": "S-176.1",
+      "dst": "F-176.8",
+      "kind": "in-project",
+      "note": "findFirstBin returns 0 at extreme activeId; swap breaks silently."
+    },
+    {
+      "src": "S-176.3",
+      "dst": "F-176.9",
+      "kind": "in-project",
+      "note": "feeRecipient is single-step settable; a malicious recipient blocks collectFees."
+    },
+    {
+      "src": "S-176.1",
+      "dst": "F-176.10",
+      "kind": "in-project",
+      "note": "LBPair is non-upgradeable."
+    }
+  ]
+}

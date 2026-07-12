@@ -1,0 +1,425 @@
+{
+  "_trace": {
+    "project": "2022-11-ens",
+    "audit_date": "2022-11",
+    "files_read": [
+      {"path": "src/contracts/wrapper/NameWrapper.sol", "lines": 1014, "purpose": "Core NameWrapper contract — ERC1155-backed wrapping of ENS names with fuse-based permissions, wrapping/unwrapping flows, subdomain management, upgrade mechanisms"},
+      {"path": "src/contracts/wrapper/ERC1155Fuse.sol", "lines": 371, "purpose": "ERC1155 variant storing owner+fuses+expiry in a single 256-bit token slot; implements getData/_setData/_preTransferCheck hooks"},
+      {"path": "src/contracts/wrapper/INameWrapper.sol", "lines": 141, "purpose": "Interface defining NameWrapper API, fuse constant definitions (CANNOT_UNWRAP, PARENT_CANNOT_CONTROL, IS_DOT_ETH, etc.), and all external-facing function signatures"},
+      {"path": "src/contracts/wrapper/INameWrapperUpgrade.sol", "lines": 23, "purpose": "Interface for the upgraded NameWrapper contract, exposing setSubnodeRecord and wrapETH2LD to the old NameWrapper during upgrade"},
+      {"path": "src/contracts/registry/ENSRegistry.sol", "lines": 239, "purpose": "Core ENS registry mapping node hash to (owner, resolver, TTL); all domain ownership flows route through this contract"},
+      {"path": "src/contracts/registry/ENS.sol", "lines": 65, "purpose": "ENS registry interface defining the full ENS API (setRecord, setSubnodeOwner, setResolver, owner, resolver, TTL)"},
+      {"path": "src/contracts/registry/ReverseRegistrar.sol", "lines": 191, "purpose": "Reverse registrar for mapping Ethereum addresses to ENS names (addr.reverse zone); claim/claimForAddr/setName flows"},
+      {"path": "src/contracts/ethregistrar/BaseRegistrarImplementation.sol", "lines": 206, "purpose": "ERC721 registrar for .eth 2LDs; manages token ownership, expiry, controller roles, and reclaim functionality"},
+      {"path": "src/contracts/ethregistrar/ETHRegistrarController.sol", "lines": 295, "purpose": "User-facing registrar controller using commit-reveal for atomic name registration and renewal with pricing oracle"},
+      {"path": "src/contracts/ethregistrar/IBaseRegistrar.sol", "lines": 50, "purpose": "Interface for the BaseRegistrar, exposing register, renew, reclaim, available, nameExpires"},
+      {"path": "src/contracts/dnsregistrar/DNSRegistrar.sol", "lines": 208, "purpose": "DNSSEC-proven DNS name claiming into ENS via _ens TXT record pattern; recursive enableNode for multi-level DNS delegation"},
+      {"path": "src/contracts/dnsregistrar/DNSClaimChecker.sol", "lines": 97, "purpose": "Library parsing DNS TXT RDATA to extract Ethereum address from _ens.<domain> TXT record (pattern: 'a=0x...')"},
+      {"path": "src/contracts/dnsregistrar/IDNSRegistrar.sol", "lines": 19, "purpose": "Interface exposing proveAndClaim and proveAndClaimWithResolver from DNSRegistrar"},
+      {"path": "src/contracts/dnsregistrar/PublicSuffixList.sol", "lines": 6, "purpose": "Interface for checking whether a DNS name is a public suffix (e.g. .com, .xyz) to gate DNSRegistrar claims"},
+      {"path": "src/contracts/dnssec-oracle/DNSSECImpl.sol", "lines": 421, "purpose": "DNSSEC oracle verifying signed DNS RRSETs using RSA/ECDSA algorithms and DS/DNSKEY digests up to trust anchors"},
+      {"path": "src/contracts/dnssec-oracle/DNSSEC.sol", "lines": 28, "purpose": "Abstract DNSSEC interface with RRSetWithSignature struct and verifyRRSet function signatures"},
+      {"path": "src/contracts/root/Root.sol", "lines": 46, "purpose": "Root contract managing TLD creation via controllers; supports lock() to permanently lock a label and setResolver for root node"},
+      {"path": "src/contracts/root/Controllable.sol", "lines": 22, "purpose": "Ownable extension adding controller role for privileged operations (used by Root, NameWrapper, ReverseRegistrar)"},
+      {"path": "src/contracts/resolvers/Resolver.sol", "lines": 91, "purpose": "Full resolver interface aggregating ABI, Address, ContentHash, DNS, Text, Pubkey, Name resolver profiles; includes multicall"},
+      {"path": "src/contracts/resolvers/ResolverBase.sol", "lines": 38, "purpose": "Abstract base for resolvers with record versioning and isAuthorised/authorised modifier pattern"},
+      {"path": "src/contracts/dnsregistrar/SimplePublicSuffixList.sol", "lines": 24, "purpose": "Ownable implementation of PublicSuffixList storing suffix→bool mapping, added in batches by owner"}
+    ],
+    "key_architecture_observations": [
+      "NameWrapper.sol L130-140: getData() overrides ERC1155Fuse.getData() to check expiry — if expired and PARENT_CANNOT_CONTROL is set, owner is zeroed. This creates a critical dual-state: a wrapped name can appear expired in NameWrapper while ENS registry owner remains the wrapper, enabling F-178.1 (H-14) fuse bypass.",
+      "NameWrapper.sol L953-963: _unwrap() always calls ens.setOwner(node, owner) regardless of whether owner==address(0); but getData() zeroes the owner when expired. This ENS/NameWrapper owner divergence is the root cause of multiple findings.",
+      "NameWrapper.sol L893-905: _checkParentFuses() enforces that PARENT_CONTROLLED_FUSES cannot be burned unless CANNOT_UNWRAP is burned on the parent — but this only checks the PARENT's CANNOT_UNWRAP, not the child's. If the parent is unwrapped (CANNOT_UNWRAP cleared), the child fuse checks pass but ENS registry ownership can be hijacked.",
+      "NameWrapper.sol L679-696: canCallSetSubnodeOwner() checks either (a) owner==0 and no CANNOT_CREATE_SUBDOMAIN on parent, or (b) owner!=0 and no PARENT_CANNOT_CONTROL on subnode. This allows a parent to re-claim ownership of a subnode after unwrapping it (case b false-positive), enabling H-14.",
+      "ERC1155Fuse.sol L219-229: _setData() packs (owner160bits, fuses32bits, expiry64bits) into a single 256-bit uint via bit shifting. getData() reverses this via uint160 cast and right-shifts. This is a critical data encoding design.",
+      "ERC1155Fuse.sol L247-253: In _mint(), oldExpiry > expiry is prevented (expiry=oldExpiry), but expiry can increase via renew. This is the basis for F-178.5 (M-11) fuses rollover with renew.",
+      "BaseRegistrarImplementation.sol L77-85: ownerOf() overrides ERC721.ownerOf() — if expiries[tokenId] <= block.timestamp, the function reverts, making expired names unownable in ERC721 sense. However NameWrapper.getData() still returns non-zero owner until grace period ends.",
+      "BaseRegistrarImplementation.sol L143-168: _register() sets expiries[id] = block.timestamp + duration then calls ens.setSubnodeOwner(). The registrar ERC721 and ENS registry are updated in the same transaction, but NameWrapper is a separate contract not involved in direct registration.",
+      "ETHRegistrarController.sol L176-182: register() calls nameWrapper.registerAndWrapETH2LD() which atomically registers and wraps a name — the NameWrapper becomes both ERC721 holder and ENS registry owner of the name.",
+      "DNSRegistrar.sol L181-207: enableNode() recursively traverses DNS domain labels, requiring each parent node is either unowned or owned by DNSRegistrar. This prevents claiming DNS names whose parents are owned by unrelated parties.",
+      "DNSClaimChecker.sol L70: parseString() only accepts the exact pattern 'a=0x' (hex 0x613d3078). This is a strict pattern — any variation (uppercase, spaces, different key names) will not parse, preventing claim spoofing via malformed TXT records.",
+      "DNSSECImpl.sol L105-123: verifyRRSet() iterates through input RRSETs, validating each chain link from anchor to leaf. This is the trust-building mechanism for DNS proofs.",
+      "Root.sol L22-28: setSubnodeOwner() requires !locked[label] and onlyController. Once locked, a TLD label can never have a new owner assigned — this is the permanent lock mechanism."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-178.1",
+      "name": "ENS NameWrapper",
+      "category": "Services",
+      "definition": "An ERC1155-based smart contract wrapper that wraps ENS domain names, storing them as ERC1155 tokens with embedded permission fuses (bitfield) and expiry timestamps, all packed into a single 256-bit token slot alongside the owner address.",
+      "description": "The NameWrapper is the central innovation of this audit's scope. It wraps ENS names as ERC1155 tokens, giving domain owners fine-grained, burnable permission fuses: CANNOT_UNWRAP (prevents unwrapping), CANNOT_BURN_FUSES (locks fuse state), CANNOT_TRANSFER (prevents ERC1155 transfer), CANNOT_SET_RESOLVER, CANNOT_SET_TTL, CANNOT_CREATE_SUBDOMAIN, PARENT_CANNOT_CONTROL (parent cannot manage child), IS_DOT_ETH (marks .eth 2LDs). Fuses are split into owner-settable (lower 16 bits) and parent-controlled (upper 16 bits). The contract maintains a `names` mapping (bytes32→bytes) storing the DNS-encoded name for each wrapped node. It interfaces with ENSRegistry (for domain ownership), BaseRegistrar (for .eth ERC721 tokens), and supports upgrade to a new NameWrapper implementation via an upgradeContract. Critical dual-state bug: when a name expires, getData() zeroes the owner but ENS registry owner remains the wrapper, enabling permission bypasses. The contract has an `onlyTokenOwner` modifier (L196-202) that checks canModifyName(), which in turn checks expiry against block.timestamp with a GRACE_PERIOD offset for .eth names.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/wrapper/ERC1155Fuse.sol",
+        "src/contracts/wrapper/INameWrapper.sol",
+        "src/contracts/wrapper/INameWrapperUpgrade.sol"
+      ],
+      "purpose": "Enables domain name ownership as ERC1155 tokens with programmable, irreversible permission fuses. Allows parents to set fuses on child domains and supports atomic registration+wrapping via ETHRegistrarController.",
+      "key_functions": [
+        "wrapETH2LD(string,address,uint16,address) — wraps an existing .eth 2LD by transferring ERC721 from user, reclaiming ENS record, minting ERC1155 token with PARENT_CANNOT_CONTROL|IS_DOT_ETH fuses",
+        "registerAndWrapETH2LD(string,address,uint256,address,uint16) — controller-only atomic registration+wrapping of .eth 2LD",
+        "wrap(bytes,address,address) — wraps a non-.eth domain (DNSSEC or subdomain) from the ENS registry",
+        "unwrapETH2LD(bytes32,address,address) — unwraps .eth 2LD, transfers ERC721 to registrant, sets ENS owner to controller",
+        "unwrap(bytes32,bytes32,address) — unwraps non-.eth domain, requires controller!=0 && controller!=address(this)",
+        "setSubnodeOwner(bytes32,string,address,uint32,uint64) — creates/updates a subdomain, wraps it, applies fuses (parent-controlled only via canCallSetSubnodeOwner modifier)",
+        "setSubnodeRecord(bytes32,string,address,address,uint64,uint32,uint64) — full subdomain creation with resolver+TTL",
+        "setFuses(bytes32,uint16) — owner burns owner-settable fuses on their own domain",
+        "setChildFuses(bytes32,bytes32,uint32,uint64) — parent sets child fuses (PARENT_CANNOT_CONTROL|CANNOT_CREATE_SUBDOMAIN) if parent is CANNOT_UNWRAP'd",
+        "upgradeETH2LD(string,address,address) / upgrade(bytes32,string,address,address) — burns old token, calls new wrapper to re-wrap with preserved fuses/expiry",
+        "getData(uint256) — returns (owner, fuses, expiry) with expiry corrected from registrar for .eth names, and owner zeroed if expired+PARENT_CANNOT_CONTROL set",
+        "canModifyName(bytes32,address) — returns true if addr is owner/approved AND (.eth name is not in grace period expired state)"
+      ],
+      "invariants": [
+        "ENS registry owner of a wrapped .eth 2LD is always the NameWrapper contract (until unwrap/register-only)",
+        "Fuses CANNOT_UNWRAP and PARENT_CANNOT_CONTROL must both be burned together on a .eth 2LD to ensure parent cannot re-claim it",
+        "If PARENT_CANNOT_CONTROL is burned on a subnode, the parent can never modify that subnode's ENS registry ownership",
+        "The ERC1155 token owner always mirrors the ENS registry owner (except during the grace-period-expiry window and during upgrade)",
+        "CANNOT_CREATE_SUBDOMAIN burned on a parent permanently prevents setSubnodeOwner/setSubnodeRecord on that parent by anyone"
+      ],
+      "external_calls": [
+        "ENSRegistry.setOwner / setSubnodeOwner / setSubnodeRecord / setRecord / setResolver / setTTL — all ENS registry mutations",
+        "BaseRegistrar.register / renew / reclaim / transferFrom / ownerOf — .eth ERC721 token operations",
+        "INameWrapperUpgrade.wrapETH2LD / setSubnodeRecord — called during upgrade from old to new NameWrapper",
+        "IMetadataService.uri — for ERC1155 metadata (token URI)"
+      ]
+    },
+    {
+      "id": "S-178.2",
+      "name": "ENS Registry",
+      "category": "Services",
+      "definition": "The ENS Registry is the foundational contract maintaining a mapping from namehash (bytes32) to (owner, resolver, TTL). All ENS names are organized in a tree structure where any node's owner can create or reassign subnodes. It serves as the single source of truth for domain ownership at the ENS layer.",
+      "description": "ENSRegistry implements the ENS interface with a simple Record struct mapping node→(owner, resolver, TTL). The `authorised(node)` modifier ensures only the current owner or their approved operators can modify records. A key design quirk: when `owner()` returns the contract's own address (self), it returns address(0) instead — this is how 'burned' or 'unowned' nodes are represented. The registry has no knowledge of NameWrapper's fuse system; it simply tracks ownership. The `recordExists()` function checks owner != address(0). The ENS tree starts at ROOT_NODE (bytes32(0)), with .eth being a TLD (child of root), and all subdomains further children. setSubnodeOwner computes subnode = keccak256(abi.encodePacked(node, label)) which must match the ENS namehash algorithm. The registry's `authorised` modifier only checks ENS registry ownership — it knows nothing about NameWrapper tokens.",
+      "files": [
+        "src/contracts/registry/ENS.sol",
+        "src/contracts/registry/ENSRegistry.sol"
+      ],
+      "purpose": "Provides the decentralized, hierarchical namespace for ENS domains. Acts as the authoritative owner registry that all ENS resolvers and registrars query to determine domain control.",
+      "key_functions": [
+        "setOwner(bytes32,address) — transfers ownership of a node to a new address (authorised by current owner)",
+        "setSubnodeOwner(bytes32,bytes32,address) — creates a new subnode: subnode=keccak256(node,label), sets owner, emits NewOwner",
+        "setRecord(bytes32,address,address,uint64) — atomic setOwner+setResolver+setTTL in one transaction",
+        "setSubnodeRecord(bytes32,bytes32,address,address,uint64) — creates subnode then sets resolver+TTL atomically",
+        "setResolver(bytes32,address) — updates resolver for a node",
+        "setTTL(bytes32,uint64) — updates TTL for a node",
+        "owner(bytes32) — returns owner or address(0) if owner==address(this)",
+        "recordExists(bytes32) — returns owner != address(0)",
+        "isApprovedForAll(address,address) → bool — checks operator approval"
+      ],
+      "invariants": [
+        "A node's owner is always either an EOA, a contract, or address(0) (meaning unowned/burned)",
+        "No two different nodes can have the same namehash",
+        "Any node's owner can create subnodes; subnode ownership is independent of parent ownership"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-178.3",
+      "name": ".eth Registrar",
+      "category": "Services",
+      "definition": "The .eth registrar consists of two contracts: BaseRegistrarImplementation (ERC721 managing individual 2LD tokens) and ETHRegistrarController (user-facing controller with commit-reveal registration and pricing). Together they provide the registration, renewal, and reclaim lifecycle for .eth second-level domains.",
+      "description": "BaseRegistrarImplementation extends ERC721 where each token ID is keccak256(label) of the domain name. Unlike standard ERC721, ownerOf() reverts for expired domains (when expiries[id] <= block.timestamp), making expired names technically unowned in ERC721 terms. The registrar maintains expiries[id] = registration_timestamp + duration, with a 90-day GRACE_PERIOD during which names can still be reclaimed. Controllers (added by owner) can call register, registerOnly, and renew. The reclaim() function allows the ERC721 owner to sync ENS registry ownership back to themselves (or any address) without transferring the token — this is critical for NameWrapper integration. ETHRegistrarController uses a commit-reveal scheme (commit→wait→register) to prevent front-running of name registrations, with pricing from a IPriceOracle. The new controller calls nameWrapper.registerAndWrapETH2LD() which atomically registers and wraps, while the old controller registers via registrar.registerOnly() without wrapping. During the deprecation period both controllers are active simultaneously, creating a window where implicit unwrapping can occur.",
+      "files": [
+        "src/contracts/ethregistrar/BaseRegistrarImplementation.sol",
+        "src/contracts/ethregistrar/ETHRegistrarController.sol",
+        "src/contracts/ethregistrar/IBaseRegistrar.sol",
+        "src/contracts/ethregistrar/IETHRegistrarController.sol"
+      ],
+      "purpose": "Provides the registration infrastructure for .eth domain names. Controls when names can be registered (availability check), for how long, and at what price. Manages the transition between old and new registrar controllers.",
+      "key_functions": [
+        "BaseRegistrar.register(uint256,address,uint256) — controller-only, sets expiry, mints ERC721, calls ens.setSubnodeOwner to set ENS registry owner",
+        "BaseRegistrar.registerOnly(uint256,address,uint256) — same as register but does NOT update ENS registry (used by old controller during deprecation)",
+        "BaseRegistrar.renew(uint256,uint256) — extends expiries[id] by duration, controller-only",
+        "BaseRegistrar.reclaim(uint256,address) — syncs ENS registry owner to specified address; called by NameWrapper.wrapETH2LD to claim ENS ownership",
+        "ETHRegistrarController.commit(bytes32) — stores commitment hash with block.timestamp",
+        "ETHRegistrarController.register(...) — validates commitment timing, calls nameWrapper.registerAndWrapETH2LD (new controller flow)",
+        "ETHRegistrarController.renew(string,uint256) — calls nameWrapper.renew (new controller), forwards payment",
+        "BaseRegistrar.available(uint256) → bool — returns expiries[id] + GRACE_PERIOD < block.timestamp"
+      ],
+      "invariants": [
+        "Name cannot be registered if available() returns false (not past grace period)",
+        "reclaim() can only be called by token owner or approved operator",
+        "register() atomically creates ERC721 token AND sets ENS registry owner",
+        "During deprecation, old controller's registerOnly() creates token+expiry but does NOT update ENS registry — creating NameWrapper/ENS divergence"
+      ],
+      "external_calls": [
+        "ENS.setSubnodeOwner in BaseRegistrar.register and reclaim",
+        "NameWrapper.registerAndWrapETH2LD in ETHRegistrarController.register",
+        "NameWrapper.renew in ETHRegistrarController.renew"
+      ]
+    },
+    {
+      "id": "S-178.4",
+      "name": "DNS Registrar + DNSSEC Oracle",
+      "category": "Services",
+      "definition": "DNSRegistrar allows owners of DNS domain names to claim corresponding ENS names by submitting DNSSEC proofs. The proof verifies DNS TXT records at _ens.<domain> containing an Ethereum address, establishing cryptographic ownership. DNSSECImpl validates the full DNSSEC chain from trust anchors to the leaf record.",
+      "description": "DNSRegistrar enables DNS-to-ENS bridging via DNSSEC proofs. A DNS name owner adds a TXT record `_ens.<domain>` with content `a=0x<ethereum_address>`. The DNSRegistrar.proveAndClaim() function validates a chain of signed DNS RRSETs via DNSSECImpl, extracts the Ethereum address from the TXT record via DNSClaimChecker, then calls ens.setSubnodeOwner(rootNode, labelHash, addr) to claim the ENS name. DNSSECImpl verifies signatures using configurable Algorithm contracts (RSA-SHA256, ECDSA-P256, etc.) and Digest contracts (SHA-256), anchored to hardcoded DS/DNSKEY records (anchors). The proof must be fresher than the stored inception (preventing replay). DNSClaimChecker parses TXT RDATA looking for the exact pattern 'a=0x' followed by 40 hex characters. The enableNode() function recursively claims ownership of parent labels if they are unowned or owned by DNSRegistrar, allowing multi-level DNS subdomain claiming. A TODO in the code acknowledges that old proofs could revert changes to claimed names (no inception time tracking for name updates).",
+      "files": [
+        "src/contracts/dnsregistrar/DNSRegistrar.sol",
+        "src/contracts/dnsregistrar/DNSClaimChecker.sol",
+        "src/contracts/dnsregistrar/IDNSRegistrar.sol",
+        "src/contracts/dnsregistrar/PublicSuffixList.sol",
+        "src/contracts/dnsregistrar/SimplePublicSuffixList.sol",
+        "src/contracts/dnssec-oracle/DNSSECImpl.sol",
+        "src/contracts/dnssec-oracle/DNSSEC.sol"
+      ],
+      "purpose": "Bridges traditional DNS domain names into the ENS namespace using DNSSEC proofs. Enables DNS domain holders to claim corresponding ENS .crypto, .xyz, etc. names on-chain without manual administration.",
+      "key_functions": [
+        "DNSRegistrar.proveAndClaim(bytes,DNSEC.RRSetWithSignature[]) — validates proof, checks public suffix, calls enableNode(), extracts address from TXT, sets ENS owner",
+        "DNSRegistrar.proveAndClaimWithResolver(bytes,DNSEC.RRSetWithSignature[],address,address) — same as proveAndClaim but also sets resolver and optionally setsAddr on resolver",
+        "DNSClaimChecker.getOwnerAddress(bytes,bytes) — parses TXT RDATA for 'a=0x<address>' pattern, returns (address,bool found)",
+        "DNSSECImpl.verifyRRSet(RRSetWithSignature[]) — iterates input RRSETs, validates each chain link from anchors, returns final data + inception",
+        "DNSSECImpl.validateSignedSet — checks inception/expiry (serial number arithmetic), validates all RRs have same name, calls verifySignature",
+        "DNSSECImpl.verifyWithKnownKey / verifyWithDS — two paths for signature verification depending on proof type",
+        "enableNode(bytes,uint256) — recursive: if parent unowned→claim it; if parent owned by DNSRegistrar→already claimed; else revert"
+      ],
+      "invariants": [
+        "DNSRegistrar can only claim names whose parent TLD is either unowned or owned by DNSRegistrar itself",
+        "TLD must be registered as a public suffix in the PublicSuffixList contract",
+        "DNSSEC proof must have inception > stored inception to prevent replay of old proofs",
+        "TXT record must contain 'a=0x' prefix followed by valid 40-character hex Ethereum address"
+      ],
+      "external_calls": [
+        "DNSSEC.verifyRRSet — external call to DNSSEC oracle",
+        "ENS.setSubnodeOwner — for claiming DNS names into ENS",
+        "ENS.setSubnodeRecord — for claim-with-resolver flow",
+        "AddrResolver.setAddr — to set address records when claim-with-resolver is used",
+        "Root.setSubnodeOwner — when enabling the root label for a TLD"
+      ]
+    },
+    {
+      "id": "S-178.5",
+      "name": "ENS Fuse Permission System",
+      "category": "Services",
+      "definition": "The ENS fuse system is a bitfield-based permission model embedded in the ERC1155Fuse token data. Fuses are burned irreversibly to grant immutable guarantees to name holders. The 32-bit fuses field is split: lower 16 bits are owner-settable, upper 16 bits are parent-controlled. Certain combinations (like burning non-parent-controlled fuses) require both PARENT_CANNOT_CONTROL and CANNOT_UNWRAP to be set first.",
+      "description": "The fuse system is the security backbone of the NameWrapper. Fuses live in the upper 160+32 bits of each 256-bit token slot (alongside the 160-bit owner address and 64-bit expiry). The 9 defined fuses: CANNOT_UNWRAP (bit 0, L9), CANNOT_BURN_FUSES (bit 1), CANNOT_TRANSFER (bit 2), CANNOT_SET_RESOLVER (bit 3), CANNOT_SET_TTL (bit 4), CANNOT_CREATE_SUBDOMAIN (bit 5), PARENT_CANNOT_CONTROL (bit 16, L16), IS_DOT_ETH (bit 17, L17). The critical invariant is: to burn a non-parent-controlled fuse, both PARENT_CANNOT_CONTROL AND CANNOT_UNWRAP must already be burned (enforced in _canFusesBeBurned, L985-994). This interlock is meant to ensure a name cannot be locked unless its parent is also locked. However, the parent's CANNOT_UNWRAP being burned only prevents the parent from being unwrapped — it does NOT prevent the parent from using ENSRegistry.setSubnodeOwner directly to reassign subnode ownership, because the ENS registry knows nothing about NameWrapper fuses. This is the root vulnerability of H-14. The PARENT_CONTROLLED_FUSES constant (0xFFFF0000, L19) masks out the upper 16 bits. USER_SETTABLE_FUSES (0xFFFDFFFF, L21) excludes IS_DOT_ETH from direct burning.",
+      "files": [
+        "src/contracts/wrapper/INameWrapper.sol",
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/wrapper/ERC1155Fuse.sol"
+      ],
+      "purpose": "Provides irrevocable, contract-enforced guarantees about ENS domain behavior. Users can burn fuses to prove to third parties (e.g., protocol integrations) that certain actions (transfer, unwrap, resolver change) are permanently impossible for that domain.",
+      "key_functions": [
+        "_canFusesBeBurned(bytes32,uint32) — checks if burning non-parent fuses requires PARENT_CANNOT_CONTROL|CANNOT_UNWRAP to be set",
+        "_checkFusesAreSettable(bytes32,uint32) — ensures only USER_SETTABLE_FUSES are being set (IS_DOT_ETH cannot be directly burned)",
+        "_checkParentFuses(bytes32,uint32,uint32) — checks isBurningParentControlledFuses && !parentHasNotBurnedCU → revert",
+        "operationAllowed(bytes32,uint32) — modifier checking no specified fuses are burned",
+        "setFuses(bytes32,uint16) — owner-only, burns owner-controlled fuses",
+        "setChildFuses(bytes32,bytes32,uint32,uint64) — parent sets child fuses if parent is CANNOT_UNWRAP'd",
+        "allFusesBurned(bytes32,uint32) → bool — checks if all fuses in mask are burned"
+      ],
+      "invariants": [
+        "IS_DOT_ETH cannot be directly burned (USER_SETTABLE_FUSES excludes it)",
+        "Burning CANNOT_UNWRAP without burning PARENT_CANNOT_CONTROL (or vice versa) is forbidden on non-parent fuses",
+        "CANNOT_CREATE_SUBDOMAIN and PARENT_CANNOT_CONTROL are the only parent-controlled fuses that can be burned by the parent on children",
+        "Once CANNOT_TRANSFER is burned, no ERC1155 transfer can occur regardless of expiry state",
+        "The fuse/owner/expiry state is preserved on _burn (token deletion) but owner is zeroed"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-178.6",
+      "name": "ENS Reverse Resolution",
+      "category": "Services",
+      "definition": "The ENS reverse resolution system maps Ethereum addresses back to ENS domain names. The ReverseRegistrar maintains the addr.reverse zone in the ENS registry, where each address has a deterministic reverse node (namehash of <address_hex>.addr.reverse). Users claim their reverse record via claim() or claimForAddr(), optionally setting a default resolver for the name.",
+      "description": "The ReverseRegistrar manages the special `addr.reverse` TLD zone in the ENS registry. Each Ethereum address has a deterministic ENS node: sha3HexAddress(addr) produces a label hash from the address's hex representation, and node = keccak256(ADDR_REVERSE_NODE, labelHash). The claim() function calls claimForAddr(msg.sender, owner, defaultResolver) which calls ens.setSubnodeRecord(ADDR_REVERSE_NODE, labelHash, owner, resolver, 0). The `authorised(addr)` modifier (L41-49) allows the address itself, controllers, ENS-approved operators, or contracts where the address is the Ownable.owner to call claimForAddr — enabling meta-transactions and app-driven reverse record setting. The sha3HexAddress assembly function (L165-182) converts an Ethereum address to its lowercase hex representation for the reverse node label. The ownsContract check uses try/catch on Ownable.owner() to safely handle non-Ownable contracts. setName(string) calls setNameForAddr which atomically claims the reverse record and calls NameResolver(resolver).setName(node, name) to set the ENS name on the resolver.",
+      "files": [
+        "src/contracts/registry/ReverseRegistrar.sol",
+        "src/contracts/registry/IReverseRegistrar.sol"
+      ],
+      "purpose": "Enables reverse ENS resolution — resolving an ENS name from an Ethereum address. Critical for Web3 UX where dapps display ENS names for addresses. Supports both simple claiming and full resolver-based name setting.",
+      "key_functions": [
+        "claim(address owner) → bytes32 — claims reverse record, sets owner, uses defaultResolver",
+        "claimForAddr(address,address,address) → bytes32 — authorised claim, creates subnode under addr.reverse",
+        "setName(string) → bytes32 — claims reverse AND sets name on resolver in one tx",
+        "setNameForAddr(address,address,address,string) → bytes32 — full flow: claimForAddr then resolver.setName",
+        "node(address) → bytes32 — computes deterministic reverse node for any address",
+        "sha3HexAddress(address) → bytes32 — assembly optimized address-to-hex conversion"
+      ],
+      "invariants": [
+        "Each Ethereum address maps to exactly one deterministic reverse node in addr.reverse zone",
+        "Only the address owner or authorised parties can set the reverse record",
+        "The reverse record owner can be different from the address itself (allowing third-party management)"
+      ],
+      "external_calls": [
+        "ENS.setSubnodeRecord — to create/update the reverse record",
+        "NameResolver.setName — on the resolver to set the ENS name"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-178.1",
+      "title": "PARENT_CANNOT_CONTROL and CANNOT_CREATE_SUBDOMAIN fuses can be bypassed via ENS registry manipulation after parent unwrap",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "When a parent wrapped domain is unwrapped, its ENS registry owner becomes the controller address (an EOA) while the NameWrapper's ERC1155 record remains valid (with PARENT_CANNOT_CONTROL|CANNOT_UNWRAP burned). The parent can then use ENSRegistry.setSubnodeOwner directly to reassign ownership of child nodes in the ENS registry — bypassing the PARENT_CANNOT_CONTROL fuse check in NameWrapper, because NameWrapper's canCallSetSubnodeOwner only validates against the ENS registry owner. This allows a malicious parent owner to re-claim or create subdomains on child names that had these fuses permanently burned.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/registry/ENSRegistry.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-14 (izhuer). Root cause: NameWrapper's permission checks (canCallSetSubnodeOwner L679-696) query ENSRegistry.owner(subnode), but after unwrap the ENS registry owner is the unwrapper's address while NameWrapper's ERC1155 record is still valid. Recommended fix: NameWrapper.unwrap() must also zero the ERC1155 token record (not just burn it), or the ENS registry owner should remain the NameWrapper even after unwrap for names with CANNOT_UNWRAP burned."
+    },
+    {
+      "id": "F-178.2",
+      "title": "Deprecation-period dual-controller implicit unwrap bypasses H-14 fix via old .eth registrar controller",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "During the deprecation period when both old and new .eth registrar controllers are active, a name registered via the old controller (registerOnly) does not update the ENS registry — it only creates the ERC721 token. If the same name is wrapped, the NameWrapper holds the ERC721 and has ENS registry ownership, but re-registering via the old controller implicitly unwraps the name (NameWrapper's ERC721 still exists but ENS registry owner becomes registrant). The attacker can then use ENSRegistry.setSubnodeOwner to manipulate child nodes in ways that bypass H-14's proposed fix, because the ENS registry owner diverges from the NameWrapper record. This attack can be launched any time after the deprecation period by re-registering the expired name via the old controller.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/ethregistrar/ETHRegistrarController.sol",
+        "src/contracts/ethregistrar/BaseRegistrarImplementation.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-16 (izhuer). The core issue is that BaseRegistrar.registerOnly() (L143-168) updates ERC721 ownership but does NOT call ens.setSubnodeOwner(), while NameWrapper's wrapETH2LD() calls registrar.reclaim() which DOES call ens.setSubnodeOwner(). The old controller's registerOnly skips the ENS update, creating a NameWrapper/ENS registry divergence. Recommended fix: Disable the old registrar controller entirely before enabling the new one, or have the new controller validate that ENS registry ownership matches NameWrapper ownership before wrapping."
+    },
+    {
+      "id": "F-178.3",
+      "title": "NameWrapper.getData() returns non-zero expiry for expired names, enabling onlyTokenOwner bypass after grace period",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "getData() (L118-141) computes expiry from registrar.nameExpires() + GRACE_PERIOD for .eth names, returning a future timestamp even after the name has expired in the registrar (expiries < block.timestamp). The canModifyName() check at L218 returns true as long as expiry - GRACE_PERIOD >= block.timestamp, which means names in their grace period still pass canModifyName. The onlyTokenOwner modifier uses canModifyName, so during grace period (after registrar expiry but before NameWrapper expiry), the unwrapped owner still has NameWrapper permissions. This enables a victim who still holds the ERC721 to unknowingly grant operations to the attacker who reclaimed ENS registry ownership during grace period.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/ethregistrar/BaseRegistrarImplementation.sol"
+      ],
+      "cwe": "CWE-835",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-3 (csanuragjain). Key lines: NameWrapper.getData() L130-133 computes expiry = registrar.nameExpires() + GRACE_PERIOD even when registrar name has expired. canModifyName() L218 checks expiry - GRACE_PERIOD >= block.timestamp. During grace period, canModifyName returns true even though the name is unregistered. Recommended fix: Check registrar.available() or compare block.timestamp directly against registrar.nameExpires() in canModifyName()."
+    },
+    {
+      "id": "F-178.4",
+      "title": "NameWrapper.upgrade() can be called on .eth nodes without ETH_NODE check, allowing ETH2LD upgrade that only transfers ENS registry ownership",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The NameWrapper.upgrade() function (L436-454) does not check that parentNode != ETH_NODE. Any caller who canModifyName() a .eth subdomain can call upgrade(parentNode=ETH_NODE, label='vitalik', ...) to upgrade a .eth 2LD node. The _prepareUpgrade() burns the ERC1155 token and reads fuses/expiry, then calls upgradeContract.wrapETH2LD(). However, the BaseRegistrar ERC721 token is NOT transferred to the new NameWrapper — only the ENS registry ownership moves. This creates a permanent divergence: the ERC721 is owned by the old NameWrapper while the ENS registry owner is the new NameWrapper. The old NameWrapper can never release the ERC721 because it was burned during _prepareUpgrade.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L01 (zzzitron) and QA item from izhuer-Q. The function comment at L426-434 states 'Upgrades a non .eth domain of any kind' but no enforcement exists. Line 436-454 shows the missing parentNode != ETH_NODE check. Recommended fix: Add require(parentNode != ETH_NODE, ...) in upgrade(), or use upgradeETH2LD for .eth domains."
+    },
+    {
+      "id": "F-178.5",
+      "title": "Renewing a wrapped .eth name through NameWrapper.renew() increases expiry and preserves fuses, but can extend PARENT_CANNOT_CONTROL-protected names indefinitely",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "When ETHRegistrarController.renew() (L208-229) calls nameWrapper.renew() (L288-293 in NameWrapper), it forwards the tokenId and duration to registrar.renew(). The registrar adds duration to expiries[id] (L182). In NameWrapper.getData(), the expiry returned is registrar.nameExpires() + GRACE_PERIOD. Since the registrar's renew can extend expiries beyond the original wrapped expiry, and NameWrapper's _normaliseExpiry() takes the max of (expiry, oldExpiry), the wrapped name's expiry can be extended. While fuses themselves don't roll over (they're bitfields), the extended expiry prolongs the period during which canModifyName() returns true, indirectly prolonging PARENT_CANNOT_CONTROL's effect on subdomain creation permissions.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/ethregistrar/ETHRegistrarController.sol",
+        "src/contracts/ethregistrar/BaseRegistrarImplementation.sol"
+      ],
+      "cwe": "CWE-835",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-11 (csanuragjain) and M-05 (zzzitron). The fuse rollover occurs in ERC1155Fuse._mint() L247-253 where oldExpiry > expiry prevents expiry reduction. Renewal extends the registrar's expiries, which flows through to NameWrapper.getData() via registrar.nameExpires(). The extended expiry allows _normaliseExpiry to keep expiry high, keeping canModifyName true. Recommended fix: NameWrapper.renew() should check that the new expiry doesn't exceed the originally-set wrapped expiry unless the caller is the wrapper owner."
+    },
+    {
+      "id": "F-178.6",
+      "title": "Expired names in NameWrapper are treated as unwrapped, allowing state manipulation via wrap() on previously PARENT_CANNOT_CONTROL-protected subdomains",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "NameWrapper.getData() (L135-140) zeroes the owner and sets fuses=0 when expiry < block.timestamp for .eth names with PARENT_CANNOT_CONTROL set. This means an expired .eth subdomain with PARENT_CANNOT_CONTROL|CANNOT_UNWRAP|CANNOT_CREATE_SUBDOMAIN burned is effectively 'unwrapped' in NameWrapper's eyes — its owner is address(0) and fuses are 0. An attacker who controls the parent domain (or can call ENSRegistry.setSubnodeOwner) can then call wrap() on this 'unwrapped' subdomain to re-claim it as the wrappedOwner, bypassing the permanently-burned PARENT_CANNOT_CONTROL fuse. The wrap() function at L303-331 only checks ENS registry ownership (owner == msg.sender || isApprovedForAll), not NameWrapper's internal state.",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-07 and M-08 (zzzitron). Lines L512-536 (setSubnodeOwner) and L550-588 (setSubnodeRecord) both call _wrap or _updateName on subdomains where ownerOf(uint256(node)) == address(0) after expiry. The PARENT_CANNOT_CONTROL fuse check in canCallSetSubnodeOwner (L679-696) only applies when the subnode already has an owner in the ENS registry, not when it's been cleared by getData() returning owner=0. Recommended fix: canCallSetSubnodeOwner should query getData() to check PARENT_CANNOT_CONTROL regardless of ENS registry owner state."
+    },
+    {
+      "id": "F-178.7",
+      "title": "setRecord() allows setting owner to address(0) for non-.eth names, bypassing unwrap's CANNOT_UNWRAP check",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "NameWrapper.setRecord() (L598-623) allows setting owner to address(0) for non-.eth names (L615-618: if IS_DOT_ETH, revert; else call _unwrap(node, address(0))). This is inconsistent with unwrap() (L365-377) which requires controller != address(0) and != address(this) (L373-374). While _unwrap() checks allFusesBurned(node, CANNOT_UNWRAP) before proceeding, the inconsistency in the entry points means setRecord() provides an alternative path to effectively unwrap a name with CANNOT_UNWRAP burned, by setting owner=address(0) through setRecord instead of unwrap().",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol"
+      ],
+      "cwe": "CWE-436",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of QA item from izhuer-Q (item 2). unwrap() L373-374 enforces controller != 0 && controller != address(this), but setRecord() L613-618 allows owner = address(0) for non-.eth names. The inconsistency could lead to unexpected state. Recommended fix: Standardize the unwrap path — setRecord should not allow address(0) owner for non-.eth names either, or the inconsistency should be explicitly documented and justified."
+    },
+    {
+      "id": "F-178.8",
+      "title": "Missing isWrapped() function leaves no on-chain way to verify a name is wrapped",
+      "severity": "Low",
+      "category": "Services",
+      "summary": "The NameWrapper README states that isWrapped() should check (1) NameWrapper is the owner in the Registry, and (2) the owner in NameWrapper is non-zero. However, no isWrapped() function is implemented in the NameWrapper contract. Off-chain consumers must manually check both ENS registry owner and NameWrapper.getData() to determine wrap status, creating a gap in the API and potential integration vulnerabilities where integrations assume a name is unwrapped when it is actually wrapped (or vice versa).",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/wrapper/INameWrapper.sol"
+      ],
+      "cwe": "CWE-489",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L00 (zzzitron). The README documents isWrapped() but the function is not present in NameWrapper.sol (1014 lines) or INameWrapper.sol (141 lines). Integrations relying on wrap-status checks may fail or behave unexpectedly. Recommended fix: Implement isWrapped(bytes32 node) public view returns (bool) checking ens.owner(node) == address(this) && ownerOf(uint256(node)) != address(0)."
+    },
+    {
+      "id": "F-178.9",
+      "title": "DNSRegistrar enableNode() TODO: old proofs can revert changes without inception tracking for claimed names",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "DNSRegistrar._claim() (L143-179) stores inceptions[node] = inception to prevent replay of old DNSSEC proofs. However, enableNode() recursively claims parent nodes without any inception tracking. An attacker who previously claimed a subdomain via DNSRegistrar could lose their ENS record if the DNS zone changes ownership: the new DNS owner can call proveAndClaim with a newer proof, overwriting the ENS record without any protection for the previous ENS owner. The TODO comment at L21 explicitly acknowledges: 'Record inception time of any claimed name, so old proofs can't be used to revert changes to a name.'",
+      "files": [
+        "src/contracts/dnsregistrar/DNSRegistrar.sol"
+      ],
+      "cwe": "CWE-287",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Acknowledged TODO at DNSRegistrar.sol L21. The inceptions mapping prevents old proofs for the LEAF node only; parent labels claimed by enableNode have no such protection. If a DNS domain changes hands, the new owner can overwrite the ENS record of previously-claimed subdomains. Recommended fix: Add inceptions tracking for all nodes in enableNode's traversal, or require that previously-claimed nodes owned by DNSRegistrar cannot be overwritten without an updated proof."
+    },
+    {
+      "id": "F-178.10",
+      "title": "DNSClaimChecker parseString() only accepts exact 'a=0x' pattern, preventing flexible TXT record formats and potentially causing silent claim failures",
+      "severity": "Low",
+      "category": "Services",
+      "summary": "DNSClaimChecker.parseString() (L64-73) checks for the exact 4-byte pattern 0x613d3078 ('a=0x') with len >= 44. Any variation — uppercase 'A=0x', spaces around the equals sign, different keys like 'owner=0x' — causes the parse to return (address(0), false). This strict pattern matching means legitimate DNS operators who use slightly different TXT record formats will silently fail to claim their ENS names. There is no error message or event indicating why the claim failed, only a silent return of address(0).",
+      "files": [
+        "src/contracts/dnsregistrar/DNSClaimChecker.sol"
+      ],
+      "cwe": "CWE-20",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Referenced in DNSClaimChecker.sol L69: 'TODO: More robust parsing that handles whitespace and multiple key/value pairs'. The current implementation at L70 checks exactly 0x613d3078 and len >= 44. This is an intentional design to prevent spoofing but creates UX friction. Recommended fix: Add case-insensitive key matching, trim whitespace, and emit an event on parse failure to aid debugging."
+    }
+  ],
+  "links": [
+    {"src": "S-178.1", "dst": "F-178.1", "kind": "in-project", "note": "NameWrapper.getData() is the core mechanism enabling the fuse bypass: it returns non-zero owner in ERC1155Fuse even when ENS registry owner has diverged, making canCallSetSubnodeOwner() give false negatives. The canCallSetSubnodeOwner() check at L690 queries ens.owner(subnode) rather than NameWrapper's internal record, so after unwrap (ENS owner changes, ERC1155 owner stays wrapper), the subnode appears to have no PARENT_CANNOT_CONTROL protection."},
+    {"src": "S-178.1", "dst": "F-178.2", "kind": "in-project", "note": "BaseRegistrar.registerOnly() called by the old controller does NOT call ens.setSubnodeOwner() (updateRegistry=false, L161), so ENS registry ownership remains with the NameWrapper while the ERC721 moves. When the name expires and is re-registered via old controller, NameWrapper's ERC1155 token still exists (with fuses burned) but ENS owner is implicit-unwrapped. This divergence is exploited in H-16's attack scenario."},
+    {"src": "S-178.1", "dst": "F-178.3", "kind": "in-project", "note": "canModifyName() at L218 returns (owner==addr || isApprovedForAll) && (fuses & IS_DOT_ETH == 0 || expiry - GRACE_PERIOD >= block.timestamp). During grace period, the second clause passes even though registrar ownerOf() already reverts. The NameWrapper owner (ERC1155 holder) retains onlyTokenOwner permissions on a name that has already been released by the registrar."},
+    {"src": "S-178.1", "dst": "F-178.4", "kind": "in-project", "note": "NameWrapper.upgrade() at L436-454 lacks the parentNode != ETH_NODE check. The _prepareUpgrade() at L840-855 burns the ERC1155 token, but BaseRegistrar.transferFrom is never called, so the ERC721 stays with the old NameWrapper. This creates a permanent split: new NameWrapper owns ENS registry, old NameWrapper owns ERC721."},
+    {"src": "S-178.1", "dst": "F-178.5", "kind": "in-project", "note": "NameWrapper.renew() at L288-293 forwards to registrar.renew() which extends expiries[id]. NameWrapper.getData() L130-133 reads registrar.nameExpires() + GRACE_PERIOD, so the extended registrar expiry flows into the NameWrapper's expiry. ERC1155Fuse._mint() L247-253 prevents expiry from being reduced but allows increases, enabling indefinite extension of wrapped name expiry."},
+    {"src": "S-178.1", "dst": "F-178.6", "kind": "in-project", "note": "NameWrapper.getData() L135-140 zeroes owner and fuses for expired .eth names with PARENT_CANNOT_CONTROL set. setSubnodeOwner() L530 checks ownerOf(uint256(node)) == address(0) to decide whether to create vs. update. Since the expired subdomain's ERC1155 owner is zeroed, canCallSetSubnodeOwner() takes the 'owner == address(0)' branch at L683-687 which only checks parent's CANNOT_CREATE_SUBDOMAIN, not the subdomain's burned PARENT_CANNOT_CONTROL."},
+    {"src": "S-178.1", "dst": "F-178.7", "kind": "in-project", "note": "setRecord() L613-618 allows owner = address(0) for non-.eth names, calling _unwrap(node, address(0)). But unwrap() L373-374 explicitly rejects controller == address(0). The inconsistency means CANNOT_UNWRAP's protection is bypassed via setRecord by setting owner to address(0), which _unwrap() handles (L960 calls ens.setOwner(node, address(0)))."},
+    {"src": "S-178.1", "dst": "F-178.8", "kind": "in-project", "note": "INameWrapper.sol (141 lines) and NameWrapper.sol (1014 lines) contain no isWrapped() function. Integrations must check both ens.owner(node) == address(this) and ownerOf(uint256(node)) != address(0) manually. The README-specified function is missing from the implementation entirely."},
+    {"src": "S-178.4", "dst": "F-178.9", "kind": "in-project", "note": "DNSRegistrar.enableNode() L181-207 recursively claims parent labels without storing inceptions. The inceptions mapping at L31 only tracks the leaf node's claim. If a DNS domain changes owner, the new owner can overwrite the ENS record of a subdomain that was previously claimed. The TODO at L21 explicitly flags this known vulnerability."},
+    {"src": "S-178.4", "dst": "F-178.10", "kind": "in-project", "note": "DNSClaimChecker.parseString() at L70 checks exactly 0x613d3078 ('a=0x'), causing any TXT record variation to silently fail. This is a direct dependency: DNSRegistrar._claim() at L176 calls DNSClaimChecker.getOwnerAddress() which internally uses parseString(). If parseString returns (address(0), false), the claim proceeds with addr=address(0), which would then be set as the ENS owner."},
+    {"src": "S-178.2", "dst": "F-178.1", "kind": "in-project", "note": "ENSRegistry is the source of the owner divergence exploited in H-14. After NameWrapper.unwrap() calls ens.setOwner(node, controller), the ENS registry owner is the controller (EOA). But NameWrapper's ERC1155 record (via ERC1155Fuse._tokens) still has the old owner. NameWrapper's canCallSetSubnodeOwner() checks ens.owner(subnode), not its own ERC1155 state, so PARENT_CANNOT_CONTROL on the subnode becomes unenforceable."},
+    {"src": "S-178.3", "dst": "F-178.2", "kind": "in-project", "note": "BaseRegistrar._register() L143-168 with updateRegistry=true calls ens.setSubnodeOwner(). But registerOnly() with updateRegistry=false skips this call. The old ETHRegistrarController does NOT call nameWrapper.registerAndWrapETH2LD(), only registrar.registerOnly(). This is the root cause of the implicit unwrap in the deprecation period."},
+    {"src": "S-178.5", "dst": "F-178.1", "kind": "in-project", "note": "The fuse system's security guarantee — that PARENT_CANNOT_CONTROL prevents a parent from managing a child — only holds as long as ENS registry owner == NameWrapper. The _checkParentFuses() at L893-905 enforces the fuse lock on the NameWrapper side, but ENSRegistry has no knowledge of fuses, so once NameWrapper loses ENS ownership (via unwrap), the fuse is purely advisory in the ENS namespace."},
+    {"src": "S-178.5", "dst": "F-178.4", "kind": "in-project", "note": "The upgrade mechanism transfers ERC1155 fuses/expiry to the new NameWrapper but has no safeguards for .eth domains. _canFusesBeBurned() at L985-994 checks fuse validity but not domain type. IS_DOT_ETH at L17 marks .eth 2LDs in the fuses field, and _getEthLabelhash() at L1003-1013 uses this to extract the labelhash for registrar lookups."},
+    {"src": "S-178.6", "dst": "F-178.8", "kind": "in-project", "note": "ReverseRegistrar.claimForAddr() at L79-91 calls ens.setSubnodeRecord(ADDR_REVERSE_NODE, labelHash, owner, resolver, 0). If the address has a wrapped .eth domain, the NameWrapper's canModifyName() check at L218 determines whether the reverse record can be set. If the name is in grace period or expired, canModifyName may still pass, creating confusion about who controls the reverse record."}
+  ]
+}

@@ -1,0 +1,225 @@
+{
+  "semantics": [
+    {
+      "id": "S-131.1",
+      "name": "Convex LP Staking Wrapper with Multi-Reward Distribution",
+      "category": "Yield",
+      "definition": "An ERC20 wrapper that stakes Convex LP tokens (cvx3Crv or similar) on behalf of users and distributes multiple reward tokens (CRV, CVX, extra rewards) pro-rata via a reward integral accumulator.",
+      "description": "ConvexStakingWrapper is the base contract. Users deposit curve LP tokens (via the parent CollateralVault / Join) and receive wrappedConvex (wCVX) ERC20 shares. The wrapper deposits into Convex Booster (convexBooster) and stakes into the convexPool. Rewards (CRV + extra rewards from the pool) are tracked per-reward via reward_integral (uint128) and reward_remaining. On user_checkpoint or getReward, the integral is updated and claimable rewards are credited. The CVX reward is computed separately via cvx_reward_integral and CvxMining.ConvertCrvToCvx.",
+      "files": ["src/contracts/ConvexStakingWrapper.sol", "src/contracts/CvxMining.sol"],
+      "purpose": "Provide a yield-bearing ERC20 wrapper for Convex LP positions with multi-token reward distribution",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "wrap()",
+        "unwrap()",
+        "user_checkpoint()",
+        "getReward()",
+        "earned()",
+        "_calcRewardIntegral()",
+        "_calcCvxIntegral()"
+      ],
+      "invariants": [
+        "Total wrappedConvex supply == Convex Booster deposit amount (modulo shutdown)",
+        "reward_integral is monotonically non-decreasing",
+        "claimable_reward for each (user, reward) decreases monotonically when claimed"
+      ],
+      "external_calls": ["Convex Booster (convexBooster)", "Convex Pool (convexPool)", "Curve token", "CRV/CVX tokens"]
+    },
+    {
+      "id": "S-131.2",
+      "name": "Yield Cauldron Collateral Integration",
+      "category": "Lending",
+      "definition": "An adapter that allows a wrappedConvex position to be used as collateral in the Yield Protocol Cauldron (a fixed-rate lending system). Tracks per-user vault ownership and exposes the user's collateral balance as sum of direct wrappedConvex balance plus ink in registered Cauldron vaults.",
+      "description": "ConvexYieldWrapper extends ConvexStakingWrapper. It tracks per-user vaults[account] = bytes12[] of Cauldron vault IDs owned by the account. _getDepositedBalance returns the direct _balanceOf plus the sum of ink across all vaults registered to the account. addVault/removeVault manage this list. collateralVault points to the Join (escrow) where the wrappedConvex is held.",
+      "files": ["src/contracts/ConvexYieldWrapper.sol"],
+      "purpose": "Bridge Convex LP positions to Yield Cauldron as collateral while preserving reward distribution",
+      "key_functions": [
+        "addVault()",
+        "removeVault()",
+        "point()",
+        "wrap()",
+        "unwrap()",
+        "_getDepositedBalance()",
+        "recoverERC20()",
+        "shutdownAndRescue()"
+      ],
+      "invariants": [
+        "vaults[account] contains only vaultIds whose cauldron.vaults(vaultId).owner == account",
+        "Sum of ink across registered vaults <= user's actual Cauldron ink"
+      ],
+      "external_calls": ["Cauldron (vaults, balances)", "Join (collateralVault)"]
+    },
+    {
+      "id": "S-131.3",
+      "name": "Cvx3Crv Oracle with Chainlink Stablecoin Pricing",
+      "category": "Services",
+      "definition": "An oracle contract that provides a price quote between cvx3Crv (the wrapped Curve 3-pool LP) and ETH. Uses Curve's 3pool virtual_price combined with the minimum of DAI/USDC/USDT Chainlink feeds (in ETH terms) to derive the price.",
+      "description": "Cvx3CrvOracle.peek/get returns (quoteAmount, updateTime) for base=ETH/quote=cvx3Crv (or vice versa). It computes minStable = min(DAI/ETH, USDC/ETH, USDT/ETH) and price = threecrv.get_virtual_price() * minStable / 1e18. The quote is then baseAmount * price / 1e18 (or inverse). setSource is auth-restricted.",
+      "files": ["src/contracts/Cvx3CrvOracle.sol"],
+      "purpose": "Provide an on-chain price for cvx3Crv in ETH terms",
+      "key_functions": ["peek()", "get()", "setSource()"],
+      "invariants": [
+        "base/quote must be (ETH, cvx3Crv) in either order",
+        "All three stablecoin prices must be > 0"
+      ],
+      "external_calls": ["Curve 3pool (get_virtual_price)", "Chainlink DAI/USDC/USDT feeds"]
+    },
+    {
+      "id": "S-131.4",
+      "name": "Convex Yield Module for Cauldron Integration",
+      "category": "Services",
+      "definition": "A thin module contract that ties the ConvexYieldWrapper to a Cauldron series, providing the join address and the price oracle identifier (cvx3CrvId).",
+      "description": "ConvexModule.sol holds configuration for integrating ConvexYieldWrapper with a Cauldron series. The module provides the join, oracle, and series identifier that the Yield protocol uses to treat wrappedConvex as collateral.",
+      "files": ["src/contracts/ConvexModule.sol"],
+      "purpose": "Wire ConvexYieldWrapper into a Cauldron series via the Yield protocol module pattern",
+      "key_functions": ["moduleConfig()"],
+      "invariants": [],
+      "external_calls": ["ConvexYieldWrapper", "Cauldron"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-131.1",
+      "title": "wrap() and unwrap() lack access control — anyone can wrap Convex held by the contract or unwrap on behalf of anyone",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "ConvexYieldWrapper.wrap(to_, from_) (line 125-135) takes a from_ parameter but has no access control: anyone can call wrap with any to_/from_ combination. The function mints wrappedConvex to to_ and stakes from the contract's balance, but the to_ user receives the wrappedConvex. Similarly unwrap(to_) lets anyone unwrap to any address, consuming the contract's balance. When the Convex balance is non-zero (left over from rewards or shutdown), the attacker can wrap it for themselves or unwrap it to themselves. Recommend: restrict wrap/unwrap to the collateralVault (Join), or require from_ == msg.sender.",
+      "files": ["src/contracts/ConvexYieldWrapper.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-3, H-87. Recommended fix: require(msg.sender == collateralVault, 'not authorized') in wrap and unwrap."
+    },
+    {
+      "id": "F-131.2",
+      "title": "addRewards() is public — anyone can push to the rewards array, causing unbounded growth / DoS",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "ConvexStakingWrapper.addRewards() (line 101-121) is public with no access control. The function appends IRewardStaking(extraPool).rewardToken() entries to the rewards array on each call. Since rewardsLength > 0 after the first call (line 106 only pushes CRV if empty), subsequent calls always run the loop from line 115 with startIndex = rewardsLength - 1. If extraCount > rewardsLength, the loop appends duplicate reward entries on every call. Over time, the rewards array grows unbounded, making _checkpoint loop over thousands of entries and consuming block gas limit. Recommend: restrict addRewards to auth, or check that the reward is not already in the array.",
+      "files": ["src/contracts/ConvexStakingWrapper.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-36. Recommended fix: require auth in addRewards, or check reward_token uniqueness before push."
+    },
+    {
+      "id": "F-131.3",
+      "title": "reward_integral is stored as uint128 — overflow when d_reward * 1e20 / supply exceeds 2^128",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "ConvexStakingWrapper._calcRewardIntegral (line 222-223) computes rewardIntegral = uint128(rewardIntegral) + uint128((d_reward * 1e20) / supply) and stores it back as uint128. For pools with high reward emissions (e.g., CVX incentives worth >~$30M at start), d_reward * 1e20 can exceed uint128.max (~3.4e38). Solidity 0.8 will revert on the uint128 cast, DoSing all reward claims. Additionally, when supply is very small (early users with single LP position), the multiplication d_reward * 1e20 overflows uint256 before the division. Recommend: use uint256 for reward_integral, or check overflow before cast.",
+      "files": ["src/contracts/ConvexStakingWrapper.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-137, H-116. Recommended fix: use uint256 for reward_integral, or apply SafeCast with bounds check."
+    },
+    {
+      "id": "F-131.4",
+      "title": "Cvx3CrvOracle.peek ignores Chainlink updatedAt — stale prices pass the >0 check",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Cvx3CrvOracle._peek (line 120-127) destructures latestRoundData() but discards updatedAt: `(, int256 daiPrice, , , ) = DAI.latestRoundData()`. It only requires daiPrice > 0 (line 125). A Chainlink feed that has not been updated for hours (heartbeat exceeded) returns a stale price, which passes the >0 check. For a liquidation oracle, a stale-but-positive price is exploitable: the attacker can liquidate at the last-known-good price even though the true price has moved. Recommend: check updatedAt >= block.timestamp - heartbeat, and revert if stale.",
+      "files": ["src/contracts/Cvx3CrvOracle.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-41, H-138, M-90, M-104, M-115, M-132, M-136, M-78, M-53, M-2. Recommended fix: check updatedAt >= block.timestamp - heartbeat (per asset) and revert if stale."
+    },
+    {
+      "id": "F-131.5",
+      "title": "getReward has no nonReentrant — reentrancy via safeTransfer claim callback",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "ConvexStakingWrapper.getReward (line 347-350) calls _checkpointAndClaim which transfers reward tokens via IERC20(...).safeTransfer(_accounts[u], receiveable). If a reward token is a hook-enabled ERC777 or has a callback, the recipient can re-enter getReward (or wrap/unwrap) before the integrals are fully updated, double-claiming rewards. Recommend: add nonReentrant to getReward, or use checks-effects-interactions ordering and update integrals before transfer.",
+      "files": ["src/contracts/ConvexStakingWrapper.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-85. Recommended fix: add nonReentrant modifier to getReward."
+    },
+    {
+      "id": "F-131.6",
+      "title": "Malicious users can transfer wrappedConvex to themselves/others to duplicate protocol yield via checkpoint user parameter",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "user_checkpoint(address[2] _accounts) takes an arbitrary [a, b] pair and calls _checkpoint which updates cvx_reward_integral_for[a] and cvx_reward_integral_for[b] to the latest integral. An attacker calls user_checkpoint([attacker, victim]) right before victim withdraws, which updates victim's integral to the current value but resets attacker's integral too. Then attacker transfers wrappedConvex to victim, victim withdraws, attacker checkpoints again with victim as the second account, and gets a share of accrued rewards. Combined with M-86 the attacker can extract additional yield. Recommend: only allow user_checkpoint for msg.sender, or restrict who can be in the _accounts array.",
+      "files": ["src/contracts/ConvexStakingWrapper.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-86, H-89. Recommended fix: require(msg.sender in _accounts) in user_checkpoint, or restrict the second slot to be address(0)."
+    },
+    {
+      "id": "F-131.7",
+      "title": "_getDepositedBalance does not check if vault is undercollateralised — oracle griefing triggers reward mis-calculation",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ConvexYieldWrapper._getDepositedBalance (line 100-120) sums ink across all vaults registered to the account without checking if the vault is undercollateralised or in liquidation. An account that opens a vault with low collateral ratio but does not get liquidated yet still earns rewards on the full ink. If the vault then gets liquidated, the rewards credited before liquidation stay with the account. Recommend: query the vault's safe state from Cauldron and exclude undercollateralised vaults, or query the liquidation price.",
+      "files": ["src/contracts/ConvexYieldWrapper.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-139. Recommended fix: check vault.safe == true in _getDepositedBalance loop."
+    },
+    {
+      "id": "F-131.8",
+      "title": "Cvx3CrvOracle uses min-stable price — when one stable depegs, oracle returns the depegged price, losing USD peg accuracy",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Cvx3CrvOracle._peek (line 130-133) computes minStable = min(DAI, USDC, USDT). If DAI is trading at $0.95 (post-2023 USDC depeg scenario), the oracle returns price based on DAI's $0.95, even though USDC is at $1.00. This causes the cvx3Crv price to be undervalued, allowing attackers to borrow more against cvx3Crv collateral or buy cvx3Crv cheaply on-chain. Recommend: use a TWAP of stables, or use a different price oracle (e.g., Curve's internal price), or floor the min-stable price to a sane minimum.",
+      "files": ["src/contracts/Cvx3CrvOracle.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use a TWAP or median instead of min, or floor minStable to a sane minimum (e.g., $0.98)."
+    },
+    {
+      "id": "F-131.9",
+      "title": "shutdownAndRescue does not claim pending rewards — reward tokens remain stuck in the wrapper after shutdown",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ConvexYieldWrapper.shutdownAndRescue (line 168-180) withdraws balance_ from the convexPool and transfers convexToken to rescueAddress_. It does NOT call getReward to claim the pending CRV/CVX/extra rewards. After isShutdown=true is set, _checkpoint (line 261) early-returns, so subsequent reward claims are impossible. The unclaimed rewards are stuck in the wrapper forever. Recommend: call getReward before setting isShutdown, or document that rewards are forfeit on shutdown.",
+      "files": ["src/contracts/ConvexYieldWrapper.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: call IRewardStaking(convexPool).getReward(address(this), true) before withdraw."
+    },
+    {
+      "id": "F-131.10",
+      "title": "addVault O(n²) duplicate check — DoS for users with many Cauldron vaults",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "ConvexYieldWrapper.addVault (line 63-65) iterates the user's vaults array to check for duplicates. For a user with N vaults, each addVault is O(N) gas. Combined with unbounded vault growth, the cost grows quadratically. An attacker can grief by repeatedly adding/removing vaults to drive gas above block limit. Recommend: use a mapping for O(1) duplicate check, or use a sorted list and binary search.",
+      "files": ["src/contracts/ConvexYieldWrapper.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-36. Recommended fix: maintain a mapping(vaultId => bool) for O(1) duplicate check."
+    }
+  ],
+  "links": [
+    {"src": "S-131.2", "dst": "F-131.1", "kind": "in-project", "note": "ConvexYieldWrapper.wrap/unwrap lack access control, allowing anyone to wrap Convex held by the contract or unwrap on behalf of anyone."},
+    {"src": "S-131.1", "dst": "F-131.2", "kind": "in-project", "note": "ConvexStakingWrapper.addRewards is public, allowing unbounded growth of the rewards array and DoS."},
+    {"src": "S-131.1", "dst": "F-131.3", "kind": "in-project", "note": "ConvexStakingWrapper._calcRewardIntegral stores reward_integral as uint128, overflowing when d_reward * 1e20 exceeds 2^128."},
+    {"src": "S-131.3", "dst": "F-131.4", "kind": "in-project", "note": "Cvx3CrvOracle.peek discards Chainlink updatedAt, allowing stale prices to pass the >0 check."},
+    {"src": "S-131.1", "dst": "F-131.5", "kind": "in-project", "note": "ConvexStakingWrapper.getReward has no nonReentrant, allowing reentrancy via hook-enabled reward tokens."},
+    {"src": "S-131.1", "dst": "F-131.6", "kind": "in-project", "note": "user_checkpoint takes arbitrary _accounts, allowing an attacker to update the victim's reward integral and duplicate yield via wCVX transfer."},
+    {"src": "S-131.2", "dst": "F-131.7", "kind": "in-project", "note": "ConvexYieldWrapper._getDepositedBalance does not check vault.safe, allowing undercollateralised vaults to earn rewards."},
+    {"src": "S-131.3", "dst": "F-131.8", "kind": "in-project", "note": "Cvx3CrvOracle uses min-stable price, losing accuracy when one stablecoin depegs."},
+    {"src": "S-131.2", "dst": "F-131.9", "kind": "in-project", "note": "shutdownAndRescue does not claim pending rewards, leaving them stuck in the wrapper after shutdown."},
+    {"src": "S-131.2", "dst": "F-131.10", "kind": "in-project", "note": "ConvexYieldWrapper.addVault O(n²) duplicate check, allowing DoS for users with many vaults."}
+  ]
+}

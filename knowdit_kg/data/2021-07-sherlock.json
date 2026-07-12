@@ -1,0 +1,355 @@
+{
+  "_trace": {
+    "project": "2021-07-sherlock",
+    "audit_date": "2021-07",
+    "files_read": [
+      {"path": "src/contracts/NativeLock.sol", "lines": 37, "purpose": "Base lock token contract; Ownable + ERC20; onlyOwner can mint/burn; transferOwnership to Sherlock on construction"},
+      {"path": "src/contracts/ForeignLock.sol", "lines": 33, "purpose": "Cross-chain lock token extending NativeLock; adds _beforeTokenTransfer hook to call Sherlock._beforeTokenTransfer on every transfer"},
+      {"path": "src/contracts/facets/Gov.sol", "lines": 353, "purpose": "Core governance facet: protocol registry, token initialization, token disable/enable, unstaking parameters (cooldown, window), govMain transfer"},
+      {"path": "src/contracts/facets/GovDev.sol", "lines": 33, "purpose": "Dev controller facet: owns diamond cut rights; transfers contract owner; updateSolution delegates to LibDiamond.diamondCut"},
+      {"path": "src/contracts/facets/Manager.sol", "lines": 455, "purpose": "Protocol premium & token price management; updates usdPerBlock/usdPool accounting; computes sherXPerBlock from total supply and USD metrics"},
+      {"path": "src/contracts/facets/PoolBase.sol", "lines": 443, "purpose": "Token pool base: protocol deposits/withdrawals, cooldown/unstake flow, SherX reward accounting, exchange rates lockToken<->underlying"},
+      {"path": "src/contracts/facets/PoolOpen.sol", "lines": 57, "purpose": "Public staking entry point: stake() calls _stake which calls LibPool.stake; enforces stakes flag; uses bps() selector via calldata assembly"},
+      {"path": "src/contracts/facets/PoolDevOnly.sol", "lines": 23, "purpose": "Development-only staking: stake() restricted to diamond contract owner; overrides PoolOpen for initial testing"},
+      {"path": "src/contracts/facets/PoolStrategy.sol", "lines": 108, "purpose": "Yield strategy management: deposit/withdraw into IStrategy (e.g. AaveV2); enforceGovPool caller check; strategy must return correct want() token"},
+      {"path": "src/contracts/facets/Payout.sol", "lines": 192, "purpose": "Insurance payout execution: _doSherX burns SherX and transfers underlying; payout() reduces stakeBalance/firstMoneyOut/unallocatedSherX per pool"},
+      {"path": "src/contracts/facets/SherX.sol", "lines": 359, "purpose": "SherX accrual and distribution: setWeights, harvest, redeem, doYield; calls LibSherX and LibPool for accounting; _beforeTokenTransfer triggers yield"},
+      {"path": "src/contracts/facets/SherXERC20.sol", "lines": 130, "purpose": "ERC20 implementation for SherX token: custom storage via SherXERC20Storage; transfer/transferFrom/approve/mint/burn using SafeMath"},
+      {"path": "src/contracts/storage/PoolStorage.sol", "lines": 92, "purpose": "Per-token pool storage: stakeBalance, lockToken, unallocatedSherX, sWeight/sWithdrawn for reward accounting, protocolBalance/protocolPremium, strategy pointer"},
+      {"path": "src/contracts/storage/GovStorage.sol", "lines": 47, "purpose": "Global governance storage: govMain, protocolAgents, tokensStaker, tokensSherX, watsonsAddress/weight, unstakeCooldown/unstakeWindow"},
+      {"path": "src/contracts/storage/SherXStorage.sol", "lines": 30, "purpose": "SherX global state: tokenUSD mapping, totalUsdPerBlock, totalUsdPool, sherXPerBlock, internalTotalSupply"},
+      {"path": "src/contracts/storage/SherXERC20Storage.sol", "lines": 28, "purpose": "ERC20 balances and allowances for SherX: totalSupply, balances mapping, allowances mapping"},
+      {"path": "src/contracts/storage/PayoutStorage.sol", "lines": 22, "purpose": "Payout governance address storage: govPayout"},
+      {"path": "src/contracts/libraries/LibPool.sol", "lines": 121, "purpose": "Pool utility library: stake(), stakeBalance(), payOffDebtAll(), accruedDebt(), getTotalUnmintedSherX(), getUnallocatedSherXFor()"},
+      {"path": "src/contracts/libraries/LibSherX.sol", "lines": 141, "purpose": "SherX utility: viewAccrueUSDPool(), getTotalSherX(), calcUnderlying(), accrueSherX() per token, accrueSherXWatsons()"},
+      {"path": "src/contracts/libraries/LibSherXERC20.sol", "lines": 45, "purpose": "ERC20 library: mint/burn/approve with SafeMath; emits Transfer events"},
+      {"path": "src/contracts/strategies/AaveV2.sol", "lines": 104, "purpose": "AaveV2 yield strategy: deposits staked tokens into Aave for yield; claims AAVE incentives; withdraws via lendingPool"},
+      {"path": "src/contracts/interfaces/ISherlock.sol", "lines": 38, "purpose": "ISherlock is diamond interface inheriting IERC173, IDiamondLoupe, IDiamondCut, ISherX, ISherXERC20, IGov, IGovDev, IPayout, IManager, IPoolBase, IPoolStake, IPoolStrategy"},
+      {"path": "src/contracts/interfaces/ILock.sol", "lines": 33, "purpose": "Lock token interface: getOwner, underlying, mint, burn"},
+      {"path": "src/contracts/interfaces/IManager.sol", "lines": 124, "purpose": "ProtocolManager interface: setTokenPrice, setProtocolPremium (single/batch/matrix), setProtocolPremiumAndTokenPrice"},
+      {"path": "src/contracts/interfaces/IGov.sol", "lines": 183, "purpose": "Gov interface: protocol registry, token lifecycle, unstaking config"},
+      {"path": "src/contracts/interfaces/IGovDev.sol", "lines": 34, "purpose": "Dev governance interface: getGovDev, transferGovDev, updateSolution"},
+      {"path": "src/contracts/interfaces/IPoolBase.sol", "lines": 301, "purpose": "Pool base interface: all token-pool view/mutate functions including protocol deposits, cooldown/unstake, SherX rates"},
+      {"path": "src/contracts/interfaces/IPoolStake.sol", "lines": 23, "purpose": "Staking interface: stake()"},
+      {"path": "src/contracts/interfaces/IPoolStrategy.sol", "lines": 32, "purpose": "Strategy management interface: strategyUpdate/Remove/Deposit/Withdraw/WithdrawAll"},
+      {"path": "src/contracts/interfaces/IPayout.sol", "lines": 45, "purpose": "Payout interface: payout() with arrays of tokens/firstMoneyOut/amounts/unallocatedSherX"},
+      {"path": "src/contracts/interfaces/ISherX.sol", "lines": 181, "purpose": "SherX accrual/distribution interface: calcUnderlying, harvest, redeem, _beforeTokenTransfer, setWeights, accrueSherX"},
+      {"path": "src/contracts/interfaces/ISherXERC20.sol", "lines": 44, "purpose": "ERC20 metadata interface: name, symbol, decimals, initializeSherXERC20, approve management"},
+      {"path": "src/contracts/interfaces/IStrategy.sol", "lines": 21, "purpose": "Strategy interface: want, balanceOf, deposit, withdraw, withdrawAll"},
+      {"path": "src/contracts/interfaces/IRemove.sol", "lines": 30, "purpose": "Token swap interface for tokenUnload: swap() returns newToken, newFmo, newSherxUnderlying"},
+      {"path": "src/contracts/util/ERC20Mock.sol", "lines": 47, "purpose": "ERC20 mock for testing: standard and non-18-decimal variants"},
+      {"path": "src/contracts/util/StrategyMock.sol", "lines": 0, "purpose": "Strategy mock for testing"},
+      {"path": "src/contracts/util/RemoveMock.sol", "lines": 0, "purpose": "IRemove mock for testing"},
+      {"path": "src/contracts/util/Import.sol", "lines": 0, "purpose": "Import consolidation file"},
+      {"path": "src/contracts/interfaces/aaveV2/*.sol", "lines": 0, "purpose": "AaveV2 interfaces: ILendingPool, IAToken, IAaveIncentivesController, IStakeAave, ILendingPoolAddressesProvider, IGovernanceV2Helper, IExecutorWithTimelock, IAaveGovernanceV2, IAaveDistributionManager, DataTypes, MockAave, IProposalValidator"}
+    ],
+    "key_architecture_observations": [
+      "Sherlock uses EIP-2535 Diamond pattern (diamond-2) with 8 facets: Gov, GovDev, Manager, PoolBase, PoolOpen, PoolDevOnly, PoolStrategy, Payout, SherX, SherXERC20 — facades share state via storage libraries (PoolStorage, GovStorage, SherXStorage, SherXERC20Storage, PayoutStorage) using diamond storage keccak slots (NativeLock.sol:13-14, PoolStorage.sol:14, GovStorage.sol:12, SherXStorage.sol:12)",
+      "LockToken (NativeLock/ForeignLock) is ERC20 with onlyOwner mint/burn; NativeLock transfers ownership to Sherlock on construction (NativeLock.sol:21) so only the diamond can create/burn lock tokens; ForeignLock adds _beforeTokenTransfer hook that calls Sherlock._beforeTokenTransfer on every transfer (ForeignLock.sol:25-31)",
+      "Protocols pay premiums per block (uint256 premium per block stored in PoolStorage.Base.protocolPremium, PoolStorage.sol:62); debt accrues as premium x blocks via _accruedDebt in LibPool (LibPool.sol:106-112); protocols can over-collateralize by depositing protocolBalance via depositProtocolBalance (PoolBase.sol:260-272)",
+      "SherX is a yield-bearing token whose underlying is the set of premium tokens (tokensSherX in GovStorage); underlying value = sum of sherXUnderlying + accruedDebt across all tokens; SherX can be minted continuously via _accrueSherX called on staking/weight updates (LibSherX.sol:75-81); redeem() in SherX.sol:265-295 burns SherX and returns proportional underlying",
+      "The first money out (FMO) pool is a separate staker entitlement that pays out before regular stakers in a liquidation/payout scenario; stored in PoolStorage.Base.firstMoneyOut; funded by cooldown fees (activateCooldown in PoolBase.sol:295-315) and by SherX protocol rewards (doYield in SherX.sol:338-345)",
+      "Cooldown+unstake window mechanism: activateCooldown locks lockTokens and charges a fee to firstMoneyOut (PoolBase.sol:295-315); cancelCooldown requires cooldown not expired (PoolBase.sol:317-330); unstakeWindowExpiry callable by anyone after full period (PoolBase.sol:332-349); unstake requires COOLDOWN_ACTIVE but not UNSTAKE_WINDOW_EXPIRED (PoolBase.sol:351-373)",
+      "Yield strategy via IStrategy (e.g. AaveV2.sol): stakeBalance excludes strategy funds; stakeBalance = balance excluding firstMoneyOut and strategy; actual token balance = stakeBalance + strategy.balanceOf (LibPool.sol:21-29); strategy deposit withdraws from stakeBalance (PoolStrategy.sol:67-70); if strategy is faulty and balance never returns 0, it can never be removed (PoolStrategy.sol:44-47)",
+      "GovMain and GovDev are two separate governance roles: GovDev (diamond owner) can set initial govMain (Gov.sol:100-108) and initial govPayout (Payout.sol:48-56), then transferGovMain transfers control to GovMain (Gov.sol:110-114); GovMain controls all protocol and token management; GovDev retains diamond cut rights",
+      "Watsons is a separate SherX reward beneficiary (auditors/developers); gets share of sherXPerBlock via watsonsSherxWeight (GovStorage.sol:36); _accrueSherXWatsons mints SherX directly to watsonsAddress (LibSherX.sol:104-121); if watsonsSherxWeight is set to uint16(-1) = 100% in setInitialWeight (SherX.sol:180-190), all SherX mints go to Watsons",
+      "payout() function in Payout.sol can arbitrarily reduce stakeBalance and firstMoneyOut for any token; caller must be govPayout (PayoutStorage.ps().govPayout); it can also burn unallocatedSherX and deduct from usdPool (Payout.sol:72-191); if parameters are misaligned with actual storage, it could drain pools below accounting values",
+      "bps() selector extraction (PoolBase.sol:432-442, PoolOpen.sol:46-56, PoolStrategy.sol:97-107) uses assembly to read the last 20 bytes of calldata as an IERC20 address — this is how the diamond routes calls to the correct token pool; no function selector matching, purely positional"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-204.1",
+      "name": "Sherlock DeFi Insurance Protocol",
+      "category": "Insurance",
+      "definition": "A DeFi insurance marketplace where protocols pay premiums to Sherlock and stakers deposit collateral to back the insurance coverage. The protocol covers smart contract exploits for enrolled protocols, governed by a DAO (GovMain).",
+      "description": "Sherlock is an insurance protocol that insures DeFi protocols against smart contract exploits. Protocols register with Sherlock (Gov.protocolAdd, Gov.sol:134-146) by specifying a protocol agent (EOA that can withdraw deposited premiums) and manager. Protocols then pay per-block premiums (Manager.setProtocolPremium, Manager.sol:61-69) in supported tokens. Stakers deposit tokens into Sherlock pools (PoolOpen.stake, PoolOpen.sol:19-39) and receive lockTokens (e.g. lockDAI) representing their stake. The stake earns yield from both protocol premiums and external yield strategies. In case of a covered exploit, GovMain authorizes a payout via the Payout facet (Payout.sol:108-191).",
+      "files": ["src/contracts/facets/Gov.sol", "src/contracts/facets/Manager.sol", "src/contracts/facets/PoolOpen.sol", "src/contracts/facets/Payout.sol", "src/contracts/NativeLock.sol"],
+      "purpose": "Core protocol: protocol enrollment, premium management, staking, claims payout",
+      "key_functions": [
+        "Gov.protocolAdd(bytes32,address,address,IERC20[]) — register new protocol",
+        "Manager.setProtocolPremium(bytes32,IERC20,uint256) — set per-block premium",
+        "PoolOpen.stake(uint256,address,IERC20) — stake tokens, receive lockTokens",
+        "Payout.payout(address,IERC20[],uint256[],uint256[],uint256[],address) — execute insurance claim"
+      ],
+      "invariants": [
+        "stakeBalance >= firstMoneyOut (PoolBase.sol:319: stakeBalance.sub(firstMoneyOut) used for unstake amount)",
+        "protocolBalance >= 0 (never goes negative)",
+        "sherXUnderlying = tokens deposited by protocols that have been settled via payOffDebtAll",
+        "totalSupply(lockToken) > 0 implies stakeBalance > 0 (LibPool.stake, LibPool.sol:73-79)"
+      ],
+      "external_calls": [
+        "IERC20.transferFrom (PoolBase.sol:270, PoolBase.sol:299, PoolBase.sol:366, PoolOpen.sol:36)",
+        "IStrategy.deposit/withdraw (PoolStrategy.sol:70,79,88)",
+        "ILendingPool (AaveV2.sol:80,88,95)",
+        "IAaveIncentivesController.claimRewards (AaveV2.sol:102)"
+      ]
+    },
+    {
+      "id": "S-204.2",
+      "name": "SherX Yield-Bearing Governance Token",
+      "category": "Yield",
+      "definition": "SherX is an accruing token whose underlying value is the aggregate of all premium token balances (sherXUnderlying) and accrued protocol debt (accruedDebt) across all enrolled protocols. Its price per token is totalUsdPool / totalSupply.",
+      "description": "SherX is minted continuously to stakers and Watsons based on the total USD premium income per block. The core formula is: sherXPerBlock = internalTotalSupply * totalUsdPerBlock / totalUsdPool (Manager.sol:444). totalUsdPerBlock is the sum of (tokenUSD * premiumPerBlock) across all protocol-token pairs (Manager.sol:396-408). When premiums are updated, usdPerBlock and usdPool are recalculated and sherXPerBlock is re-derived. Stakers earn SherX via harvest() which calls doYield() to materialize their accrued rewards (SherX.sol:249-257, 309-358). SherX holders can redeem for underlying tokens (SherX.sol:265-295) or hold to passively accrue as underlying grows.",
+      "files": ["src/contracts/facets/SherX.sol", "src/contracts/facets/SherXERC20.sol", "src/contracts/libraries/LibSherX.sol", "src/contracts/storage/SherXStorage.sol", "src/contracts/storage/SherXERC20Storage.sol"],
+      "purpose": "Governance token that accrues value from protocol premiums; distributed to stakers and Watsons",
+      "key_functions": [
+        "LibSherX.accrueSherX() — mint SherX to pool and Watsons based on sherXPerBlock and weights",
+        "SherX.doYield(ILock,address,address,uint256) — called on every lockToken transfer; materializes yield",
+        "SherX.harvest(ILock) — claim accrued SherX rewards for a specific lockToken",
+        "SherX.redeem(uint256,address) — burn SherX and receive proportional underlying",
+        "LibSherX.calcUnderlying(uint256) — compute proportional token amounts for given SherX amount"
+      ],
+      "invariants": [
+        "getTotalSherX() = internalTotalSupply + (block.number - internalTotalSupplySettled) * sherXPerBlock (LibSherX.sol:38-46)",
+        "totalUsdPool = sum(sherXUnderlying[i] * tokenUSD[i]) across tokensSherX (SherX.sol:155-165)",
+        "unallocatedSherX + sWeight = total SherX minted but not yet harvested by stakers"
+      ],
+      "external_calls": [
+        "IERC20.safeTransfer in redeem (SherX.sol:291)",
+        "LibPool.payOffDebtAll if amounts[i] > sherXUnderlying (SherX.sol:282-284)"
+      ]
+    },
+    {
+      "id": "S-204.3",
+      "name": "LockToken (Stake Receipt NFT-like ERC20)",
+      "category": "Yield",
+      "definition": "A non-standard ERC20 token that represents a staker's claim on a Sherlock pool. LockTokens are minted 1:1 with underlying tokens (initial 1:1 via 10^18 lockTokens, thereafter proportionally). Only the Sherlock diamond (as owner) can mint/burn them.",
+      "description": "NativeLock (base) is an Ownable ERC20 where onlyOwner can mint/burn (NativeLock.sol:29-35). Ownership is transferred to the Sherlock diamond on construction (NativeLock.sol:21). ForeignLock extends NativeLock and adds a _beforeTokenTransfer hook that triggers Sherlock._beforeTokenTransfer (ForeignLock.sol:25-31), ensuring yield accrual happens atomically with every lockToken transfer (including during stake/unstake/transfer). LockTokens have no decimals() override — they inherit 18 decimals from OpenZeppelin ERC20. The exchange rate from lockToken to underlying (LockToToken) is: stakeBalance * lockAmount / totalSupply (PoolBase.sol:226-234), meaning lockToken holders share proportionally in the pool's balance (underlying + strategy yield - firstMoneyOut).",
+      "files": ["src/contracts/NativeLock.sol", "src/contracts/ForeignLock.sol", "src/contracts/facets/SherX.sol"],
+      "purpose": "Stake receipt token; enables transfer of staked positions with automatic yield accounting",
+      "key_functions": [
+        "NativeLock.mint/burn — onlyOwner (Sherlock diamond) can create/destroy lockTokens",
+        "ForeignLock._beforeTokenTransfer — calls Sherlock._beforeTokenTransfer on every lockToken move",
+        "PoolBase.LockToToken(uint256,IERC20) — convert lockToken amount to underlying at current rate",
+        "PoolBase.TokenToLock(uint256,IERC20) — convert underlying amount to lockToken at current rate"
+      ],
+      "invariants": [
+        "totalSupply(lockToken) > 0 implies stakeBalance > 0 (initial mint of 10^18 for first depositor, LibPool.sol:73-79)",
+        "LockToToken(lockSupply, token) = stakeBalance when exchange rate is 1:1",
+        "Only Sherlock diamond (owner of lockToken) can mint/burn lockTokens"
+      ],
+      "external_calls": [
+        "ISherlock._beforeTokenTransfer in ForeignLock (ForeignLock.sol:30)"
+      ]
+    },
+    {
+      "id": "S-204.4",
+      "name": "First Money Out (FMO) Priority Pool",
+      "category": "Insurance",
+      "definition": "A sub-pool within each token pool that holds priority entitlements for stakers who activate the cooldown mechanism. FMO holders are paid out before regular stakers in the event of a payout or protocol claim.",
+      "description": "The FMO pool accumulates via two mechanisms: (1) cooldown fees when stakers activate cooldown (PoolBase.sol:300-306) — the fee in lockTokens is burned and the representative underlying amount is added to firstMoneyOut, and (2) SherX harvested by the SherX pool itself (SherX.sol:338-342) — when doYield processes a from==address(this) transfer, the withdrawable yield is added to the SherX pool's firstMoneyOut. In the payout() function (Payout.sol:155-156), firstMoneyOut is subtracted from the pool before the regular stakeBalance, giving FMO stakers priority in the insurance payout sequence. unstake() (PoolBase.sol:367) uses stakeBalance for the withdrawal amount, which excludes FMO, so FMO holders must first go through the payout mechanism to claim.",
+      "files": ["src/contracts/facets/PoolBase.sol", "src/contracts/facets/SherX.sol", "src/contracts/facets/Payout.sol", "src/contracts/storage/PoolStorage.sol"],
+      "purpose": "Priority queue for cooldown-activated stakers in insurance payout scenarios",
+      "key_functions": [
+        "PoolBase.activateCooldown — lockTokens sent to contract, fee added to firstMoneyOut (PoolBase.sol:295-315)",
+        "SherX.doYield (from==address(this)) — harvested SherX added to SherX pool's firstMoneyOut (SherX.sol:338-342)",
+        "Payout.payout — deducts firstMoneyOut before stakeBalance per pool (Payout.sol:155-158)"
+      ],
+      "invariants": [
+        "firstMoneyOut <= stakeBalance (enforced by construction: firstMoneyOut is added from fees on existing balance)",
+        "FMO is funded before regular stakers in payout sequence"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-204.5",
+      "name": "Diamond Pattern Upgrade Mechanism",
+      "category": "Services",
+      "definition": "Sherlock uses EIP-2535 (Diamond Standard) with a single contractOwner (GovDev) holding diamond cut rights. Facets are stateless logic libraries that read/write shared storage via storage libraries with deterministic diamond storage slots.",
+      "description": "The diamond pattern separates logic (facets) from storage. Storage libraries use keccak256 hash of a constant prefix + key to derive storage slots, ensuring no collisions with other storage libraries or the diamond's own storage. GovDev (contract owner) can call updateSolution (GovDev.sol:25-32) which delegates to LibDiamond.diamondCut, adding/removing/replacing facet functions. Initial govMain and govPayout must be set by the diamond deployer (Gov.sol:100-108, Payout.sol:48-56). After initial setup, GovDev can transfer ownership of the diamond to a multisig/DAO while GovMain controls protocol operations. The bps() pattern (reading last 20 bytes of calldata as IERC20) in PoolBase/PoolOpen/PoolStrategy routes calls to token-specific storage without needing function selectors.",
+      "files": ["src/contracts/facets/GovDev.sol", "src/contracts/facets/Gov.sol", "src/contracts/facets/Payout.sol", "src/contracts/storage/PoolStorage.sol", "src/contracts/storage/GovStorage.sol", "src/contracts/storage/SherXStorage.sol"],
+      "purpose": "Upgradeable proxy architecture for the Sherlock protocol diamond",
+      "key_functions": [
+        "GovDev.updateSolution — add/replace/remove facet functions via diamondCut",
+        "GovDev.transferGovDev — transfer diamond ownership",
+        "Gov.setInitialGovMain — set initial GovMain (one-time, onlyDev, GovStorage.sol:100-108)",
+        "Gov.tokenInit — initialize a new token pool (Gov.sol:203-242)"
+      ],
+      "invariants": [
+        "Diamond storage slots are collision-free (each library uses unique prefix)",
+        "Only GovDev can cut facets; only GovMain can manage protocols/tokens"
+      ],
+      "external_calls": [
+        "LibDiamond.diamondCut (diamond-2 library)"
+      ]
+    },
+    {
+      "id": "S-204.6",
+      "name": "Protocol Premium Accounting System",
+      "category": "Insurance",
+      "definition": "A per-block debt accrual system where each enrolled protocol builds up debt equal to premium_per_block x blocks_elapsed. Protocols must pre-deposit balance via depositProtocolBalance; the difference between balance and accrued debt is available for withdrawal.",
+      "description": "Protocol premiums are stored per (protocol, token) pair in PoolStorage.protocolPremium (PoolStorage.sol:62). Debt accrues linearly with blocks: accruedDebt = blocksElapsed * protocolPremium (LibPool.sol:111). When Manager.setProtocolPremium is called, it first calls payOffDebtAll (LibPool.sol:84-95) to settle all outstanding debt to the sherXUnderlying pool. The usdPerBlock and usdPool accounting in Manager tracks the USD value of premiums to compute sherXPerBlock. cleanProtocol (PoolBase.sol:380-425) can remove a protocol only if debt is cleared or force-paid. This creates a debt ceiling: protocolBalance must always cover accrued debt, otherwise the protocol is underwater and the debt socializes to SherX holders.",
+      "files": ["src/contracts/facets/Manager.sol", "src/contracts/facets/PoolBase.sol", "src/contracts/libraries/LibPool.sol", "src/contracts/storage/PoolStorage.sol"],
+      "purpose": "Track and enforce protocol premium payments; prevent insolvency from unpaid premiums",
+      "key_functions": [
+        "Manager.setProtocolPremium — update premium, settle existing debt via payOffDebtAll",
+        "LibPool.payOffDebtAll — iterate all protocols, pay off debt, move to sherXUnderlying",
+        "PoolBase.depositProtocolBalance — protocol deposits tokens to cover future premiums",
+        "PoolBase.cleanProtocol — remove protocol; requires debt cleared or _forceDebt=true",
+        "PoolBase.getAccruedDebt — view current debt for a (protocol, token) pair"
+      ],
+      "invariants": [
+        "accruedDebt = (block.number - totalPremiumLastPaid) * totalPremiumPerBlock (LibPool.sol:119)",
+        "protocolBalance must be >= 0; if < accruedDebt, protocol is insolvent",
+        "settling debt moves tokens from protocolBalance to sherXUnderlying (LibPool.sol:93)"
+      ],
+      "external_calls": [
+        "IERC20.safeTransferFrom in depositProtocolBalance (PoolBase.sol:270)",
+        "IERC20.safeTransfer in withdrawProtocolBalance (PoolBase.sol:291)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-204.1",
+      "title": "Withdrawing protocol balance does not check for accrued debt",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Protocol agents can withdraw their entire protocolBalance via withdrawProtocolBalance (PoolBase.sol:274-293) without any check that the withdrawn amount does not exceed the protocol's accrued debt. A rational actor would only withdraw the non-encumbered balance (balance - accruedDebt), but there is no on-chain enforcement. If accruedDebt > protocolBalance, the protocol is insolvent but the agent can still withdraw everything.",
+      "files": ["src/contracts/facets/PoolBase.sol"],
+      "cwe": "CWE-789",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Core issue: withdrawProtocolBalance (PoolBase.sol:274-293) calls LibPool.payOffDebtAll (PoolBase.sol:285) which updates sherXUnderlying with the debt, but then transfers the full _amount without verifying _amount <= protocolBalance. A malicious or rational agent will withdraw all, leaving Sherlock with an unpaid debt that socializes to SherX holders. Recommended fix: add `require(_amount <= ps.protocolBalance[_protocol], 'EXCEEDS_BALANCE')` after payOffDebtAll, or compute encumbered balance explicitly."
+    },
+    {
+      "id": "F-204.2",
+      "title": "activateCooldown can be called with stale lockToken balance during active cooldown",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "activateCooldown (PoolBase.sol:295-315) transfers lockTokens from the user and creates an UnstakeEntry. However, if the user calls activateCooldown again before the cooldown expires (e.g. via cancelCooldown), the second call can be executed as long as cancelCooldown's cooldown check passes. Multiple concurrent UnstakeEntries for the same user accumulate, each independently subject to the cooldown+window rules. This creates a scenario where a user can lock their entire balance in overlapping entries, and if the cooldown is set to 0 (Gov.sol:129-132: no lower bound), they can activate and immediately unstake in the same block.",
+      "files": ["src/contracts/facets/PoolBase.sol", "src/contracts/storage/PoolStorage.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Gov.setCooldown has no minimum value — 0 is valid. This means cooldown = 0 and if unstakeWindow = 0, a user can stake, immediately activateCooldown, and immediately unstake in a single transaction. While this may not be economically exploitable if the protocol is functioning normally, it bypasses the intended cooldown protection. Also, multiple overlapping UnstakeEntries for the same user (PoolStorage.sol:34: mapping(address => UnstakeEntry[]) unstakeEntries) could lead to griefing if another account can call unstakeWindowExpiry for the first entry before the unstake transaction confirms."
+    },
+    {
+      "id": "F-204.3",
+      "title": "setWeights sum check can be bypassed by weight redistribution without accrual",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "setWeights (SherX.sol:192-225) requires that sum(_weights) + _watsons == sum(current_sherXWeight) + current_watsonsSherxWeight. However, if this function is called in the same block as setInitialWeight (which sets watsonsSherxWeight to uint16(-1)), the Watsons share becomes 100% and the sum constraint means all other weights must sum to 0. If weights are set before any accrual occurs, the constraint passes but the rebalancing transfers future yield entirely to Watsons, leaving stakers with zero weight and zero SherX distribution for that period.",
+      "files": ["src/contracts/facets/SherX.sol", "src/contracts/facets/Manager.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The setWeights function in SherX.sol:192-225 only validates that the sum of new weights equals the sum of current weights. It does not validate that the new distribution is economically sensible. A governance proposal to set watsonsSherxWeight=100% while keeping all other weights would pass the check, effectively redirecting all future SherX emissions to Watsons. Combined with the ability to call accrueSherX at any time (SherX.sol:297-307), an attacker (who is GovMain) could set weights to 100% Watsons, then call accrueSherX to mint a large batch of SherX to the Watsons address. Recommended fix: add a minimum weight threshold per category or require a timelock between weight changes."
+    },
+    {
+      "id": "F-204.4",
+      "title": "payout() accepts arbitrary arrays without on-chain validation against storage",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "The payout() function (Payout.sol:108-191) receives _firstMoneyOut, _amounts, and _unallocatedSherX as calldata parameters. It validates that unallocatedSherX <= ps.unallocatedSherX for each token (Payout.sol:140) and that tokens.length matches all array lengths (Payout.sol:123-125). However, it does NOT validate that _firstMoneyOut[i] <= ps.firstMoneyOut or that _amounts[i] <= ps.stakeBalance. A compromised or malicious govPayout could submit values larger than actual storage, causing underflow when subtracting (Payout.sol:158: stakeBalance.sub(total)) or incorrect FMO deduction. The check at line 140 only covers the unallocatedSherX array, not the balance-related arrays.",
+      "files": ["src/contracts/facets/Payout.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Payout.sol:151-167: the _firstMoneyOut[i] and _amounts[i] are directly subtracted from ps.firstMoneyOut and ps.stakeBalance without comparing to actual storage values. For _amounts: if _amounts[i] > ps.stakeBalance, line 158 would underflow and revert, but if _amounts[i] == ps.stakeBalance and the actual stakeBalance was 0 (e.g., all in strategy), it would underflow. More critically, if strategy funds exist but are not counted in stakeBalance, the payout could exceed the on-chain accounting. Recommended fix: add `require(firstMoneyOut <= ps.firstMoneyOut)` and `require(amounts <= ps.stakeBalance)` inside the loop."
+    },
+    {
+      "id": "F-204.5",
+      "title": "Strategy can permanently lock funds if balanceOf() always returns > 0",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "strategyUpdate (PoolStrategy.sol:50-59) requires that the current strategy's balanceOf() == 0 before a new strategy can be set. strategyRemove (PoolStrategy.sol:40-48) also has a comment saying 'don't check if the current strategy balance = 0' and just deletes the pointer. If a faulty AaveV2 strategy (or any strategy) experiences a situation where its balanceOf() always reverts or always returns > 0 (e.g., a token gets paused, or Aave governance bricks the position), the token pool becomes permanently locked — no new strategy can be set (blocking strategyUpdate) and the existing strategy cannot be removed without leaving orphaned funds. Additionally, the comment in PoolStrategy.sol:44-47 explicitly acknowledges this risk.",
+      "files": ["src/contracts/facets/PoolStrategy.sol", "src/contracts/strategies/AaveV2.sol"],
+      "cwe": "CWE-670",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "PoolStrategy.sol:54-56: if address(ps.strategy) != address(0), the function requires strategy.balanceOf() == 0 before allowing strategy replacement. AaveV2.sol:67-69: balanceOf() returns aWant.balanceOf(address(this)), which depends on Aave's aToken not being paused/frozen. If Aave governance pauses transfers or the aToken has a bug, AaveV2.balanceOf() could revert (causing all view calls to revert) or return a stale value. Recommended fix: implement a force-remove mechanism gated by GovMain or add an emergency withdrawal path in the strategy."
+    },
+    {
+      "id": "F-204.6",
+      "title": "Race condition in _accrueSherX when sherXPerBlock is 0 and then set",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "LibSherX._accrueSherX (LibSherX.sol:123-140) computes sherX = blocksElapsed * sherXPerBlock * weight / uint16(-1). If sherXPerBlock was 0 for a period (Manager.sol:446: when usdPool == 0), then becomes non-zero (Manager.sol:442-444), the first accrual call will compute sherX using the full blocksElapsed since sherXLastAccrued (which was never updated while sherXPerBlock was 0). This creates a retroactive mint of SherX for all blocks where sherXPerBlock was 0, effectively front-running the first accrual after the rate is set.",
+      "files": ["src/contracts/libraries/LibSherX.sol", "src/contracts/facets/Manager.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "LibSherX.sol:125: `block.number.sub(ps.sherXLastAccrued)` — if sherXLastAccrued was set at block N when sherXPerBlock was 0, and then sherXPerBlock becomes non-zero at block M > N, the first call to _accrueSherX at block M will mint (M-N) * newSherXPerBlock * weight / uint16(-1). This rewards stakers retroactively for the zero-reward period. The comment in Manager.sol:415 explicitly acknowledges the usdPool == 0 case leading to sherXPerBlock == 0. While this might be intentional as a 'catch-up' mechanism, it could be gamed by a staker who stakes just before the rate is set and immediately harvests."
+    },
+    {
+      "id": "F-204.7",
+      "title": "Protocol can front-run premium update to avoid a rate increase",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Manager.setProtocolPremium calls payOffDebtAll (LibPool.payOffDebtAll, LibPool.sol:84-95) which settles all outstanding protocol debt for the token BEFORE updating the premium rate. A protocol that monitors the mempool can see a pending setProtocolPremium call increasing its rate and front-run it with a depositProtocolBalance call, then immediately call withdrawProtocolBalance after the rate change settles — paying the old (lower) rate for the blocks while benefiting from the new higher coverage.",
+      "files": ["src/contracts/facets/Manager.sol", "src/contracts/facets/PoolBase.sol", "src/contracts/libraries/LibPool.sol"],
+      "cwe": "CWE-362",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Manager.sol:66-69: setProtocolPremium calls payOffDebtAll first, which settles debt up to the current block at the OLD premium rate. Then the new premium is stored. A protocol could: (1) monitor mempool for setProtocolPremium, (2) front-run by depositing maximum balance, (3) after the transaction settles, withdraw the full balance. The protocol pays nothing extra for those blocks. This is a game-theoretic issue rather than a direct bug. Recommended fix: require a minimum time between premium increase announcement and activation."
+    },
+    {
+      "id": "F-204.8",
+      "title": "uniswapV2Oracle in AaveV2 strategy is hardcoded and unaudited",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "The AaveV2 strategy (AaveV2.sol) claims AAVE incentive tokens via aaveIncentivesController.claimRewards (AaveV2.sol:102) and sends them to a hardcoded aaveLmReceiver address (AaveV2.sol:32,49). The claimRewards call uses uint256(-1) as the amount parameter (AaveV2.sol:102), approving the entire reward balance. If the Aave incentive controller is compromised or the aaveLmReceiver address is a malicious contract, all incentive rewards could be redirected. Additionally, the lpAddressProvider (AaveV2.sol:24-25: 0xB53C1a33016B2DC2fF3653530bfF1848a515c8c5) is hardcoded and if Aave upgrades their address provider, the strategy would break.",
+      "files": ["src/contracts/strategies/AaveV2.sol"],
+      "cwe": "CWE-345",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "AaveV2.sol:102: aaveIncentivesController.claimRewards(assets, uint256(-1), aaveLmReceiver) — passing uint256(-1) means all available rewards are claimed, and they are sent to aaveLmReceiver. If aaveLmReceiver is a contract with a fallback that forwards tokens elsewhere, rewards are diverted. The strategy owner is set in the constructor (Ownable), but the aaveLmReceiver is also set in the constructor (AaveV2.sol:49) and there is no function to update it. If the LM receiver needs to change, a new strategy must be deployed."
+    },
+    {
+      "id": "F-204.9",
+      "title": "tokenUnload requires all tokens in single transaction but swap can fail",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "tokenUnload (Gov.sol:271-327) requires that firstMoneyOut and sherXUnderlying are swapped in a SINGLE call to _native.swap(). If the swap fails or returns unexpected values, the entire tokenUnload reverts. This means if a token needs to be migrated (e.g., DAI to USDC), and the IRemove implementation (swap) has any issue, the token cannot be unloaded and thus cannot be removed from the system. The comment in Gov.sol:292-298 explicitly explains the atomicity requirement but does not provide a fallback.",
+      "files": ["src/contracts/facets/Gov.sol", "src/contracts/interfaces/IRemove.sol"],
+      "cwe": "CWE-703",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Gov.sol:299-311: if totalToken > 0, _native.swap must be called. The returned newToken's pool is validated to have a govPool (Gov.sol:306), and all values (stakeBalance, firstMoneyOut, sherXUnderlying) are updated. If swap returns a token that doesn't have a pool or returns values that don't preserve economic value, the tokenUnload could corrupt state. The function also requires !ps.stakes (Gov.sol:286), !ps.premiums (Gov.sol:287), and address(ps.strategy) == 0 (Gov.sol:288), meaning all other cleanup must happen before swap can be called."
+    },
+    {
+      "id": "F-204.10",
+      "title": "Missing event emissions for critical governance state changes",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "Gov.sol functions setWatsonsAddress (Gov.sol:116-122), transferGovMain (Gov.sol:110-114), setUnstakeWindow (Gov.sol:124-127), setCooldown (Gov.sol:129-132), protocolUpdate (Gov.sol:148-163), protocolRemove (Gov.sol:186-201), tokenDisableStakers (Gov.sol:244-255), and tokenDisableProtocol (Gov.sol:257-268) all modify critical governance state but emit no events. This makes it impossible for off-chain monitoring systems and UI to detect unauthorized or accidental changes. Only protocolAdd has an implicit event from the underlying mapping writes.",
+      "files": ["src/contracts/facets/Gov.sol"],
+      "cwe": "CWE-778",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "For a protocol that manages insurance funds, transparent audit trails are critical. The absence of events for setWatsonsAddress, transferGovMain, setUnstakeWindow, setCooldown, protocolUpdate, protocolRemove, tokenDisableStakers, and tokenDisableProtocol means that changes to the auditor reward recipient, governance admin, unstaking security parameters, and token configuration cannot be detected by indexers. An attacker who compromises GovMain could make sweeping changes without on-chain evidence."
+    }
+  ],
+  "links": [
+    {"src": "S-204.1", "dst": "F-204.1", "kind": "in-project", "note": "F-204.1 exploits the protocol agent's ability to withdrawProtocolBalance without debt check, directly draining protocol collateral that should back insurance claims"},
+    {"src": "S-204.1", "dst": "F-204.7", "kind": "in-project", "note": "F-204.7 describes a front-running vulnerability in the premium payment flow where protocols can avoid rate increases by manipulating deposit/withdrawal timing"},
+    {"src": "S-204.2", "dst": "F-204.3", "kind": "in-project", "note": "F-204.3 exploits setWeights to redirect 100% of SherX emissions to Watsons, bypassing the sum-check by providing correct total weight"},
+    {"src": "S-204.2", "dst": "F-204.6", "kind": "in-project", "note": "F-204.6 describes a retroactive SherX minting issue when sherXPerBlock transitions from 0 to non-zero, creating phantom rewards for past periods"},
+    {"src": "S-204.3", "dst": "F-204.2", "kind": "in-project", "note": "F-204.2 exploits the lockToken cooldown mechanism by allowing multiple overlapping UnstakeEntries and optional zero cooldown setting"},
+    {"src": "S-204.4", "dst": "F-204.4", "kind": "in-project", "note": "F-204.4 allows payout() to drain firstMoneyOut and stakeBalance via unchecked array parameters, directly impacting FMO priority queue integrity"},
+    {"src": "S-204.5", "dst": "F-204.10", "kind": "in-project", "note": "F-204.10 highlights missing event emissions for governance functions (Gov.sol) that are part of the diamond upgrade/governance mechanism"},
+    {"src": "S-204.3", "dst": "F-204.1", "kind": "in-project", "note": "LockTokens (S-204.3) are burned during unstake (PoolBase.sol:371), and the protocol balance withdrawal (F-204.1) mechanism operates on the same underlying token accounting"},
+    {"src": "S-204.6", "dst": "F-204.1", "kind": "in-project", "note": "F-204.1 directly relates to S-204.6's core invariant that protocolBalance must cover accrued debt; withdrawing protocolBalance without checking debt breaks this invariant"},
+    {"src": "S-204.6", "dst": "F-204.7", "kind": "in-project", "note": "F-204.7 exploits the debt settlement timing in S-204.6's premium system: payOffDebtAll settles at old rate, allowing protocol to benefit from rate increase timing"},
+    {"src": "S-204.5", "dst": "F-204.5", "kind": "in-project", "note": "F-204.5 describes a permanent fund lock in the yield strategy management system (S-204.5's PoolStrategy facet) when the strategy becomes unresponsive"},
+    {"src": "S-204.5", "dst": "F-204.3", "kind": "in-project", "note": "GovDev (S-204.5's upgrade mechanism) and GovMain have distinct but overlapping control; setWeights (F-204.3 target) is GovMain-only but could be combined with diamond cuts by GovDev"},
+    {"src": "S-204.2", "dst": "F-204.4", "kind": "in-project", "note": "Payout (F-204.4) burns SherX via _doSherX (Payout.sol:72-106) and reduces usdPool, directly affecting SherX's underlying value (S-204.2)"},
+    {"src": "S-204.4", "dst": "F-204.9", "kind": "in-project", "note": "F-204.9 blocks the tokenUnload flow which is required to migrate a token's FMO and sherXUnderlying to a new token (S-204.4's FMO is part of the unload process)"},
+    {"src": "S-204.2", "dst": "S-204.4", "kind": "in-project", "note": "FMO (S-204.4) is funded partly by SherX rewards harvested by the SherX pool itself (SherX.sol:338-342), linking the two semantics"},
+    {"src": "S-204.2", "dst": "S-204.3", "kind": "in-project", "note": "LockTokens (S-204.3) are the stake receipt; their transfer triggers doYield (SherX.sol:309-358) which accrues SherX rewards (S-204.2) to the lockToken holder"},
+    {"src": "S-204.1", "dst": "S-204.3", "kind": "in-project", "note": "Stakers deposit underlying tokens (S-204.1's stake function) and receive lockTokens (S-204.3) representing their proportional share of the pool"},
+    {"src": "S-204.1", "dst": "S-204.6", "kind": "in-project", "note": "Protocol premium payments (S-204.6) fund the sherXUnderlying that backs SherX (S-204.2) and ultimately pay out insurance claims (S-204.1's payout function)"}
+  ]
+}

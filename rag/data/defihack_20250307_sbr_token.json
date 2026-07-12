@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250307_sbr_token",
+  "slug": "sbrtoken_oraclemanipulat",
+  "vuln_type": "Oracle-Manipulation",
+  "protocol_name": "SBR Token",
+  "attack_date": "2025-03-07",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Price Manipulation",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250416_roar",
+  "slug": "roar_rugpull",
+  "vuln_type": "Rug-Pull",
+  "protocol_name": "Roar",
+  "attack_date": "2025-04-16",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Rug Pull",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

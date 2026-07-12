@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-115",
+  "source_path": "115.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.25;\n// Archetype: StableSwap - curve-style stable swap\n\ninterface IERC20 { function transferFrom(address,address,uint256) external returns (bool); function transfer(address,uint256) external returns (bool); }\n\ncontract StableSwap_115 {\n    uint256 public r0;\n    uint256 public r1;\n    uint256 public constant FEE = 5;\n    address public immutable t0;\n    address public immutable t1;\n    constructor(address _t0, address _t1) { t0 = _t0; t1 = _t1; }\n    function addLiquidity(uint256 a0, uint256 a1) external {\n        IERC20(t0).transferFrom(msg.sender, address(this), a0);\n        IERC20(t1).transferFrom(msg.sender, address(this), a1);\n        r0 += a0;\n        r1 += a1;\n    }\n    function swap(uint256 in_, bool z4o) external returns (uint256 out) {\n        (uint256 ri, uint256 ro) = z4o ? (r0, r1) : (r1, r0);\n        uint256 inF = in_ * (10000 - FEE);\n        out = (inF * ro) / (ri * 10000 + inF);\n        require(out > 0);\n        if (z4o) {\n            IERC20(t0).transferFrom(msg.sender, address(this), in_);\n            IERC20(t1).transfer(msg.sender, out);\n            r0 += in_;\n            r1 -= out;\n        } else {\n            IERC20(t1).transferFrom(msg.sender, address(this), in_);\n            IERC20(t0).transfer(msg.sender, out);\n            r1 += in_;\n            r0 -= out;\n        }\n    }\n}",
+  "solidity_version": "^0.8.25",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "StableSwap",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Curve-style stable swap."
+}

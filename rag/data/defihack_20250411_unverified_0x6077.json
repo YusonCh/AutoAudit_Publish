@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250411_unverified_0",
+  "slug": "unverified0x607_swc103accesscon",
+  "vuln_type": "SWC-103-ACCESS-CONTROL",
+  "protocol_name": "Unverified 0x6077",
+  "attack_date": "2025-04-11",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Lack of Access Control",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

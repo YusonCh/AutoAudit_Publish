@@ -1,0 +1,390 @@
+{
+  "_trace": {
+    "project": "2021-08-notional",
+    "audit_date": "2021-08",
+    "files_read": [
+      {"path": "src/contracts/internal/markets/Market.sol", "lines": 836, "purpose": "Core AMM logic: liquidity provision, fCash trade pricing via logit curve, Newton's method solver, rate oracle update mechanism"},
+      {"path": "src/contracts/internal/markets/CashGroup.sol", "lines": 387, "purpose": "Cash group configuration: rate scalars, fees, haircuts, market initialization parameters, oracle rate interpolation for idiosyncratic maturities"},
+      {"path": "src/contracts/internal/valuation/ExchangeRate.sol", "lines": 108, "purpose": "Chainlink oracle integration for ETH/USD rates, buffer/haircut/liquidationDiscount application"},
+      {"path": "src/contracts/internal/valuation/FreeCollateral.sol", "lines": 495, "purpose": "Free collateral calculation: net ETH value aggregation across all currencies, portfolios, nTokens, bitmap assets"},
+      {"path": "src/contracts/internal/liquidation/LiquidateCurrency.sol", "lines": 537, "purpose": "Local and cross-currency liquidation: liquidity token withdrawal, nToken liquidation, liquidation factors computation"},
+      {"path": "src/contracts/external/actions/nTokenAction.sol", "lines": 290, "purpose": "nToken ERC20-like transfers, approvals, incentive claiming; two-allowance system (whitelist + specific)"},
+      {"path": "src/contracts/external/adapters/nTokenERC20Proxy.sol", "lines": 136, "purpose": "ERC20 proxy facade for nTokens; forwards to Notional router; Approval event emission bug"},
+      {"path": "src/contracts/internal/balances/TokenHandler.sol", "lines": 260, "purpose": "Token transfers (ETH, cToken, cETH, ERC20); safeTransferIn/Out with checkReturnCode; setToken approval handling"},
+      {"path": "src/contracts/external/governance/GovernorAlpha.sol", "lines": 546, "purpose": "DAO governance: proposals, voting, quorum, timelock queue; inherits vulnerable TimelockController"},
+      {"path": "src/contracts/external/governance/NoteERC20.sol", "lines": 456, "purpose": "NOTE governance token: checkpoint-based voting, unclaimed incentives in getPriorVotes, UUPS upgrade, initialize front-run risk"},
+      {"path": "src/contracts/external/adapters/CompoundToNotionalV2.sol", "lines": 99, "purpose": "Compound to Notional V2 migration adapter: notionalCallback with sender==address(this) auth bypass"},
+      {"path": "src/contracts/external/adapters/NotionalV1ToNotionalV2.sol", "lines": 203, "purpose": "Notional V1 to V2 migration adapter: similar callback auth bypass, raw receive() for ETH"},
+      {"path": "src/contracts/external/actions/TradingAction.sol", "lines": 569, "purpose": "Trade execution: lend/borrow, liquidity add/remove, settleCashDebt, purchaseNTokenResidual; slippage guards on some paths only"},
+      {"path": "src/contracts/global/Types.sol", "lines": 348, "purpose": "All core data structures: PortfolioAsset, MarketParameters, AccountContext, BalanceState, LiquidationFactors, Token, nTokenPortfolio"},
+      {"path": "src/contracts/internal/valuation/AssetHandler.sol", "lines": 275, "purpose": "fCash PV calculation: risk-adjusted vs non-adjusted, liquidity token value (cash claims), haircut claims"},
+      {"path": "src/contracts/external/Router.sol", "lines": 234, "purpose": "Router pattern: routes method signatures to implementation contracts via delegatecall; selector collision risk"},
+      {"path": "src/contracts/external/governance/Reservoir.sol", "lines": 73, "purpose": "NOTE token drip mechanism to treasury; TARGET address zero-check gap"},
+      {"path": "src/contracts/global/Constants.sol", "lines": 122, "purpose": "All protocol constants: RATE_PRECISION=1e9, IMPLIED_RATE_TIME=31104000, storage slot offsets, liquidation parameters"},
+      {"path": "src/contracts/internal/liquidation/LiquidatefCash.sol", "lines": 507, "purpose": "fCash liquidation: discount factors, local and cross-currency fCash liquidation paths"}
+    ],
+    "key_architecture_observations": [
+      "Market.sol L81-140: AMM uses a logit curve exchange rate: rate = rateAnchor + ln(proportion/(1-proportion))/rateScalar, where proportion = totalfCash/(totalfCash+totalCashUnderlying). Rate anchor preserves implied rate across maturities via Newton's method convergence. The oracle rate is a TWAP over rateOracleTimeWindow (minutes to hours) to prevent flash loan manipulation of fCash valuations.",
+      "Market.sol L739-777: getfCashGivenCashAmount uses Newton's method (250 iterations, ~11.3k gas each) to numerically invert the logit pricing function — only callable via view functions, not in-state.",
+      "FreeCollateral.sol L209-284: Free collateral is calculated as net ETH value across all currencies. Each currency's value = cashBalance + portfolio PV (fCash discounted at oracle rate with haircuts) + nToken haircut PV. Uses risk-adjusted PV (haircut for positive, buffer for negative balances). Bitmap portfolios handle idiosyncratic fCash without storage array.",
+      "AssetHandler.sol L59-103: fCash PV = notional * e^(-oracleRate * timeToMaturity). Risk-adjusted version adds debtBuffer to oracle rate for debt (more discounting) and subtracts fCashHaircut for assets (less discounting), creating asymmetric collateral requirements.",
+      "nTokenAction.sol L64-73: Two-tier approval system: nTokenWhitelist[owner][spender] checked FIRST; if zero or insufficient, falls back to nTokenAllowance[owner][spender][currencyId]. Finding M-66: if whitelist has partial allowance, it consumes that allowance and reverts if insufficient, never falling back to specific allowance.",
+      "ExchangeRate.sol L78-84: Chainlink latestRoundData() called directly — does NOT trigger a price update. Price may be stale if Chainlink's update happens after the aggregator's threshold. Finding H-18.",
+      "TokenHandler.sol L239-258: checkReturnCode() assemby: case 0 (no return) → success=true for non-standard tokens; case 32 → reads returndata; default → reverts. For USDT (returns nothing), case 0 fires setting success=true. For tokens that return false (not revert), this would correctly fail. However, USDT's transfer() DOES revert when amount is 0 or insufficient balance, so the non-standard handling works but is fragile.",
+      "GovernorAlpha.sol L311-326: executeProposal removes the original TimelockController queued-state check (require(state==Queued)), allowing anyone to call executeProposal with matching calldata hashes after timelock delay. Combined with OZ TimelockController vulnerability where _executeBatch checks queue status only after execution, attackers can escalate EXECUTOR→PROPOSER→TIMELOCK_ADMIN. Finding H-58.",
+      "NoteERC20.sol L326-333: getUnclaimedVotes() called inside getPriorVotes() and getCurrentVotes(), meaning unclaimed NOTE incentives accrued on nToken positions are added to voting power in real-time. Users who didn't hold NOTE at proposal creation time can farm incentives to vote. Finding M-76.",
+      "CompoundToNotionalV2.sol L58-92: notionalCallback requires sender==address(this). But address(this) is controllable: an attacker calling notionalCallback directly with sender=attackerContract where attackerContract==this (i.e., calling from the adapter contract itself) would pass the check. Finding H-69.",
+      "Market.sol L31-49: addLiquidity mints liquidity tokens proportional to assetCash/totalAssetCash ratio. fCash returned = market.totalfCash * assetCash / totalAssetCash (negative). LPs effectively short fCash (receive negative fCash). Finding H-85: LP token value = cashClaim + fCashClaim_PV, where both depend on current market reserves (spot price), enabling flash loan manipulation.",
+      "TradingAction.sol L334-421: _settleCashDebt uses _getfCashSettleAmount which calls calculateOracleRate → for idiosyncratic maturities, interpolates between two traded market oracle rates. No slippage protection on this path. Finding H-30."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-209.1",
+      "name": "fCash (Fixed Cash / Fixed-Rate Instrument)",
+      "category": "Lending",
+      "definition": "A bearer-style future cash flow representing the right to receive (if positive) or pay (if negative) a notional amount of an underlying currency at a specific maturity date, traded on Notional's AMM. Priced via a logit curve AMM that continuously compounds implied interest rates.",
+      "description": "fCash is the core primitive of Notional's fixed-rate lending. Each fCash position has a currencyId, maturity (a quarterly date), and notional amount. Positive fCash = lender (will receive cash at maturity), negative fCash = borrower (will pay cash at maturity). fCash trades on Market.sol's AMM where the exchange rate follows: exchangeRate = rateAnchor + (1/rateScalar)*ln(totalfCash/(totalfCash+totalCashUnderlying)). The rate is continuously compounded and expressed as an implied rate (RATE_PRECISION=1e9 for 100%). fCash valuations in free collateral use oracle rates (TWAP over rateOracleTimeWindow) with fCashHaircut for positive positions and debtBuffer for negative positions. Matures to cash automatically — no active settlement action required by the holder.",
+      "files": [
+        "src/contracts/internal/markets/Market.sol",
+        "src/contracts/internal/valuation/AssetHandler.sol",
+        "src/contracts/internal/portfolio/PortfolioHandler.sol",
+        "src/contracts/global/Types.sol"
+      ],
+      "purpose": "Enables fixed-rate lending: lenders lock in a rate at trade time, borrowers get immediate cash liquidity at a fixed rate. fCash can be used as collateral (subject to fCashHaircut) or be liquidated at liquidationfCashHaircut discount. Idiosyncratic fCash (non-standard maturities) is supported via bitmap portfolios with interpolated oracle rates.",
+      "key_functions": [
+        "Market.calculateTrade (L81): executes fCash trade, updates totalfCash, totalAssetCash, lastImpliedRate, returns (netCashToAccount, cashToReserve)",
+        "Market.addLiquidity (L31): mints liquidity tokens proportional to deposit; returns (liquidityTokenAmount, negative_fCash)",
+        "Market.removeLiquidity (L54): burns liquidity tokens; returns (assetCash, positive_fCash)",
+        "AssetHandler.getPresentValue (L59): PV = notional * e^(-oracleRate * timeToMaturity)",
+        "AssetHandler.getRiskAdjustedPresentValue (L76): adds fCashHaircut for positive, debtBuffer for negative"
+      ],
+      "invariants": [
+        "fCash total supply is net-zero across all accounts (system is-matched)",
+        "fCash maturing in the past has zero value and cannot be traded",
+        "totalfCash >= 0 in a market; borrowing cannot exceed available fCash supply (L89 check)",
+        "impliedRate > 0 always; zero implied rate means market is uninitialized"
+      ],
+      "external_calls": [
+        "Chainlink AggregatorV2V3Interface.latestRoundData() for asset rate (underlying→cToken exchange rate)",
+        "ABDKMath64x64.ln() for logit curve natural log computation",
+        "ABDKMath64x64.exp() for implied↔exchange rate conversion"
+      ]
+    },
+    {
+      "id": "S-209.2",
+      "name": "nToken (Notional ERC20 Token)",
+      "category": "Yield",
+      "definition": "An ERC20-compliant composite token representing liquidity provider stakes in Notional's fCash markets. Each currency has a unique nToken. nTokens accrue value from trading fees, NOTE incentive emissions, and Compound yields on the underlying cToken balances held as cash in the nToken's portfolio.",
+      "description": "nTokens are mintable/redeemable for underlying assets via nTokenMintAction/nTokenRedeemAction. The nToken account acts as a special LP holder whose portfolio includes: (1) liquidity tokens across all markets for its currency, (2) cash balance (actually held as cToken balance earning Compound yields), (3) idiosyncratic fCash residuals. nToken value per token = (totalAssetPV * PV_HAIRCUT_PERCENTAGE) / totalSupply. TotalAssetPV includes the present value of all fCash + cash claims from liquidity tokens + cash balance, converted to underlying via AssetRate. nTokens receive NOTE incentives via a Reservoir contract that drips NOTE tokens proportional to nToken holdings. The incentive emission rate is governance-configurable per currency. nTokens cannot hold nToken balances (checked in nTokenAction._transfer L266).",
+      "files": [
+        "src/contracts/external/actions/nTokenAction.sol",
+        "src/contracts/external/actions/nTokenMintAction.sol",
+        "src/contracts/external/actions/nTokenRedeemAction.sol",
+        "src/contracts/external/adapters/nTokenERC20Proxy.sol",
+        "src/contracts/internal/nTokenHandler.sol",
+        "src/contracts/external/governance/NoteERC20.sol"
+      ],
+      "purpose": "Provides liquidity to fCash AMM markets, earning trading fees and NOTE incentives. Acts as the automated market maker that always provides two-sided liquidity (can always lend/borrow up to available reserves). Governed by InitializeMarketsAction which settles old nToken positions and creates new ones each quarter.",
+      "key_functions": [
+        "nTokenMintAction.mintNToken (deposit underlying, receive nToken at PV)",
+        "nTokenRedeemAction.redeemNToken (burn nToken, receive underlying at PV)",
+        "nTokenAction.nTokenClaimIncentives (claim accrued NOTE incentives)",
+        "nTokenHandler.getNTokenAssetPV (calculates total portfolio PV for nToken)",
+        "InitializeMarketsAction.initializeMarkets (called quarterly to settle/refresh nToken portfolio)"
+      ],
+      "invariants": [
+        "nToken total supply * nTokenValuePerShare = total nToken portfolio PV (accounting for PV_HAIRCUT_PERCENTAGE)",
+        "nToken account never has debt (only provides liquidity)",
+        "nToken cannot be transferred to another nToken address (L266 check)"
+      ],
+      "external_calls": [
+        "Compound cToken.mint() for cToken minting on underlying deposit",
+        "Compound cToken.redeem() for cToken redemption on nToken redeem",
+        "NoteERC20 (NOTE token) for incentive distribution",
+        "Reservoir.drip() for NOTE emission rate control"
+      ]
+    },
+    {
+      "id": "S-209.3",
+      "name": "Free Collateral / Liquidation Engine",
+      "category": "Lending",
+      "definition": "The risk management system that continuously evaluates whether an account maintains sufficient collateral (denominated in ETH) against its fCash debt positions. An account is liquidatable when its net ETH value < 0. The system supports three liquidation types: local currency, cross-currency collateral, and fCash liquidation — each using haircut/buffer/liquidationDiscount parameters to protect protocol solvency.",
+      "description": "Free Collateral (FreeCollateral.sol) calculates net ETH value = sum over all currencies of (cashBalance + portfolio PV + nToken haircut PV) * ETH rate. Portfolio PV uses risk-adjusted fCash present values: positive fCash discounted at oracleRate + fCashHaircut (more haircut → less collateral value), negative fCash discounted at oracleRate - debtBuffer (more buffer → more debt required). Haircut PV is applied to nToken holdings via PV_HAIRCUT_PERCENTAGE. Liquidation has three paths: (1) LiquidateCurrency.liquidateLocalCurrency — pure arbitrage, no capital required, liquidator earns TOKEN_REPO_INCENTIVE_PERCENT (10%) on local liquidity token withdrawal; (2) LiquidateCurrency.liquidateCollateralCurrency — cross-currency, liquidator provides collateral currency to cover local debt; (3) LiquidatefCash — liquidate specific fCash positions at liquidationfCashHaircut/liquidationDebtBuffer discounts. DEFAULT_LIQUIDATION_PORTION = 40% caps per-transaction liquidation to prevent excessive loss from a single tx.",
+      "files": [
+        "src/contracts/internal/valuation/FreeCollateral.sol",
+        "src/contracts/internal/liquidation/LiquidateCurrency.sol",
+        "src/contracts/internal/liquidation/LiquidatefCash.sol",
+        "src/contracts/internal/liquidation/LiquidationHelpers.sol",
+        "src/contracts/internal/valuation/ExchangeRate.sol",
+        "src/contracts/global/Constants.sol"
+      ],
+      "purpose": "Ensures protocol solvency by liquidating undercollateralized positions before losses exceed buffer. Enables permissionless liquidation by anyone, ensuring competitive liquidation rates. Protects lenders (positive fCash holders) from borrower defaults via haircut on positive portfolio values.",
+      "key_functions": [
+        "FreeCollateral.getFreeCollateralStateful (L209): calculates net ETH value, updates AccountContext flags",
+        "FreeCollateral.getLiquidationFactors (L398): gathers all data needed for liquidation calculation",
+        "LiquidateCurrency.liquidateLocalCurrency (L50): no capital required, purely incentive-driven",
+        "LiquidateCurrency.liquidateCollateralCurrency (L134): requires liquidator capital, cross-currency",
+        "LiquidatefCash.liquidatefCashLocal (fCash-specific liquidation)",
+        "AssetHandler.getRiskAdjustedPresentValue (L76): core PV formula with haircut/buffer"
+      ],
+      "invariants": [
+        "netETHValue >= 0 for all non-liquidatable accounts at rest",
+        "Liquidation discount (liquidationfCashHaircut < fCashHaircut) ensures liquidators profit over honest valuation",
+        "LOCAL_CURRENCY_ENABLED flag must be set in PauseRouter for liquidations to proceed",
+        "nToken accounts are safe from LP token manipulation attacks because nTokens don't borrow (confirmed in sponsor response to H-85)"
+      ],
+      "external_calls": [
+        "Chainlink for ETH exchange rates per currency",
+        "AssetRateAdapter for underlying→cToken conversion rates",
+        "BitmapAssetsHandler for bitmap-based fCash valuation"
+      ]
+    },
+    {
+      "id": "S-209.4",
+      "name": "Logit AMM (fCash Market Maker)",
+      "category": "Dexes",
+      "definition": "Notional's custom AMM for fCash that uses a logit-curve pricing function to continuously set implied interest rates. Unlike constant-product AMMs, the logit curve naturally produces higher implied rates at higher utilization (more borrowing relative to lending), creating a self-correcting interest rate mechanism without governance-set rate parameters.",
+      "description": "The AMM is implemented in Market.sol. The exchange rate function is: rate(totalfCash, totalCashUnderlying, fCashToAccount) = rateAnchor + (1/rateScalar)*ln((totalfCash - fCashToAccount) / (totalfCash - fCashToAccount + totalCashUnderlying)). The rateAnchor is set at trade time to preserve the last implied rate, then rolls down as timeToMaturity decreases. rateScalar is governance-configured per market and time-scaled: rateScalar(cashGroup) = cashGroup.rateScalar * IMPLIED_RATE_TIME / timeToMaturity, so slippage decreases with time to maturity. Fees (getTotalFee, in basis points) are applied in exchange rate terms: for lending, fee reduces the exchange rate; for borrowing, fee increases it. The fee split: (getReserveFeeShare)% goes to protocol reserve, remainder to LPs. Newton's method (250 iterations) is used to invert the pricing function for 'how much fCash do I get for a given cash amount'. The oracle rate = TWAP(lastImpliedRate, oracleRate) over rateOracleTimeWindow, preventing flash loan manipulation of fCash valuations used in free collateral.",
+      "files": [
+        "src/contracts/internal/markets/Market.sol",
+        "src/contracts/internal/markets/CashGroup.sol",
+        "src/contracts/global/Constants.sol",
+        "src/contracts/math/ABDKMath64x64.sol"
+      ],
+      "purpose": "Provides liquidity for fCash trading at rates determined by supply/demand. Enables fixed-rate lending and borrowing with continuous rate discovery. Supports up to 7 concurrent maturity markets per currency (3-month to 7×90-day = 1.75 years). Rate scalars and market indices are governance-configurable.",
+      "key_functions": [
+        "Market.calculateTrade (L81-140): core trade execution with fee calculation and market state update",
+        "Market._getExchangeRate (L364-387): logit curve implementation, fails if rate < RATE_PRECISION",
+        "Market._getNetCashAmountsUnderlying (L182-247): fee calculation in exchange rate denomination",
+        "Market.getImpliedRate (L310-338): continuous compound rate from exchange rate: ln(rate) * IMPLIED_RATE_TIME / timeToMaturity",
+        "Market.getExchangeRateFromImpliedRate (L342-356): inverse function using ABDKMath64x64.exp",
+        "Market._getRateAnchor (L283-306): preserves implied rate across maturity roll-downs",
+        "Market._updateRateOracle (L435-466): TWAP calculation over rateOracleTimeWindow"
+      ],
+      "invariants": [
+        "rate >= RATE_PRECISION always (interest rate cannot be negative/zero)",
+        "lastImpliedRate is updated atomically with every trade",
+        "oracleRate is always TWAP-weighted, never jumps",
+        "totalfCash cannot go negative (L89 check)",
+        "Rate scalar > 0 always (enforced in CashGroup.getRateScalar L51)"
+      ],
+      "external_calls": [
+        "ABDKMath64x64.ln() and ABDKMath64x64.exp() for continuous compounding math",
+        "AssetRateAdapter for underlying/asset cash conversion (AssetRate.convertToUnderlying)"
+      ]
+    },
+    {
+      "id": "S-209.5",
+      "name": "NOTE Governance Token & DAO",
+      "category": "Services",
+      "definition": "The NOTE ERC20 token (8 decimals, 100M total supply) serves dual roles: (1) governance token for Notional DAO voting via GovernorAlpha, and (2) incentive emission token distributed to nToken holders via a Reservoir contract. Voting power is checkpointed but includes real-time unclaimed nToken incentives via getPriorVotes, which is a known vulnerability (M-76).",
+      "description": "NoteERC20.sol inherits from Initializable and UUPSUpgradeable (vulnerable to initialization front-running, H-98). Voting uses Compound-style checkpointing via _writeCheckpoint. Key bug: getPriorVotes and getCurrentVotes both add getUnclaimedVotes(account) (NOTE accrued from nToken positions but not yet claimed), meaning unclaimed incentives add to voting power dynamically. The GovernorAlpha inherits from OpenZeppelin TimelockController v3.4.0 which has a known vulnerability (H-58, OZ GHSA-fg47-3c2x-m2wr) where EXECUTOR role can escalate to PROPOSER. GovernorAlpha.executeProposal removes the queued-state check, making this exploitable by any proposal creator. Proposals require quorumVotes (configurable) and simple majority (forVotes > againstVotes) to succeed. The Reservoir contract drips NOTE to the GovernorAlpha treasury at a configurable rate per second.",
+      "files": [
+        "src/contracts/external/governance/NoteERC20.sol",
+        "src/contracts/external/governance/GovernorAlpha.sol",
+        "src/contracts/external/governance/Reservoir.sol",
+        "src/contracts/external/Router.sol"
+      ],
+      "purpose": "Decentralized governance of Notional protocol parameters (fees, haircuts, rate scalars, new currencies). NOTE incentives reward nToken liquidity providers, bootstrapping market depth. Treasury funded via Reservoir ensures long-term DAO operation.",
+      "key_functions": [
+        "NoteERC20.getPriorVotes (L273): returns historical checkpoint votes + unclaimed incentives",
+        "NoteERC20.getUnclaimedVotes (L326): calls NotionalV2.nTokenGetClaimableIncentives",
+        "GovernorAlpha.propose (L178): requires > proposalThreshold NOTE votes",
+        "GovernorAlpha.castVote (L408): records vote, updates forVotes/againstVotes",
+        "GovernorAlpha.executeProposal (L311): executes via TimelockController after vote passes and timelock delay",
+        "GovernorAlpha.queueProposal (L268): schedules in TimelockController",
+        "Reservoir.drip (L57): calculates drip amount = min(reservoirBalance, DRIP_RATE*(blockTime-DRIP_START)-dripped)"
+      ],
+      "invariants": [
+        "NoteERC20 totalSupply == 100M NOTE (fixed at deployment, no mint function)",
+        "GovernorAlpha quorumVotes threshold must be met for proposal to succeed",
+        "Reservoir TARGET address should be non-zero (L50 only requires dripRate > 0, not TARGET != 0)",
+        "minDelay in TimelockController constructor must be set; GovernorAlpha constructor revokes TIMELOCK_ADMIN from deployer"
+      ],
+      "external_calls": [
+        "NotionalProxy.nTokenGetClaimableIncentives for unclaimed vote calculation",
+        "OpenZeppelin TimelockController for proposal queuing and execution",
+        "ECDSA.recover for vote-by-signature functionality"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-209.1",
+      "title": "Self transfer of nToken can lead to unlimited NOTE incentive mint",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In nTokenAction._transfer (L251-289), when sender == recipient, the amountInt is negated to negative, then negated again in netNTokenTransfer. The balance state finalization in BalanceHandler doesn't prevent double-counting incentive claims, allowing an attacker to generate excess nToken balances and claim unlimited NOTE incentives.",
+      "files": ["src/contracts/external/actions/nTokenAction.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-1 and H-6. Root cause: nTokenAction._transfer at L278-279: int256 amountInt = SafeCast.toInt256(amount); senderBalance.netNTokenTransfer = amountInt.neg() sets a negative value, but BalanceHandler finalization converts this via abs() operations that can round to zero for small amounts while still recording a non-zero transfer. Recommended fix: add require(sender != recipient) check in _transfer."
+    },
+    {
+      "id": "F-209.2",
+      "title": "GovernorAlpha inherits vulnerable TimelockController — EXECUTOR can escalate to PROPOSER",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "GovernorAlpha inherits OpenZeppelin TimelockController which has a known vulnerability (OZ GHSA-fg47-3c2x-m2wr). In TimelockController._executeBatch, the queue-status check occurs AFTER transaction execution, not before. GovernorAlpha.executeProposal (L311-326) removes the queued-state check present in the original TimelockController.execute (require(state==Queued)). Combined with the OZ vulnerability, an attacker who creates a proposal can insert a grantRole(TIMELOCK_ADMIN) call as one of the proposal actions, execute it, and then call scheduleBatch directly to become proposer. This allows arbitrary execution as the DAO.",
+      "files": ["src/contracts/external/governance/GovernorAlpha.sol"],
+      "cwe": "CWE-269",
+      "owasp": "SCW-002",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (H-58). GovernorAlpha inherits TimelockController at L15 and at L312 calls _executeBatch without a queued-state check. The vulnerability allows any proposal creator to escalate privileges via the proposal itself. Recommended fix: update to TimelockController v3.4.2 or re-add the require(state(proposalId) == ProposalState.Queued) check before _executeBatch."
+    },
+    {
+      "id": "F-209.3",
+      "title": "latestRoundData() does not update Chainlink oracle — stale price risk",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ExchangeRate.buildExchangeRate (L78-84) calls AggregatorV2V3Interface.latestRoundData() to get ETH/USD rates. This is a purely passive read — it does NOT trigger a Chainlink price update. If Chainlink's update frequency is slower than Notional's rateOracleTimeWindow, fCash valuations in free collateral may use stale prices. An attacker could deposit funds before a price drop (credited at inflated price), wait for Chainlink to update, and withdraw at the true lower price.",
+      "files": ["src/contracts/internal/valuation/ExchangeRate.sol"],
+      "cwe": "CWE-1275",
+      "owasp": "SCW-003",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (H-18). ExchangeRate.sol L84: the latestRoundData() call reads the latest answer without triggering an update. The staleness of the answer is not checked (no answerInRound validation). Recommended fix: call the oracle and wait for a callback fulfillment, or add staleness checks against previous answers."
+    },
+    {
+      "id": "F-209.4",
+      "title": "CompoundToNotionalV2 and NotionalV1ToNotionalV2 callback authorization bypassed via sender=address(this)",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Both adapter contracts verify notionalCallback via require(sender == address(this)) (CompoundToNotionalV2.sol L63, NotionalV1ToNotionalV2.sol L149). However, this check is insufficient because address(this) refers to the adapter contract itself — not a verified counterparty. An attacker who first tricks a victim into approving the adapter can front-run the victim's migration transaction, passing sender=attackerContract where attackerContract==this, stealing approved tokens. Additionally, for NotionalV1ToNotionalV2, the raw receive() function (L202) accepts any ETH, potentially trapping ETH with no recovery path.",
+      "files": [
+        "src/contracts/external/adapters/CompoundToNotionalV2.sol",
+        "src/contracts/external/adapters/NotionalV1ToNotionalV2.sol"
+      ],
+      "cwe": "CWE-346",
+      "owasp": "SCW-004",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (H-69 and H-71). CompoundToNotionalV2.sol L63: require(sender == address(this)) — sender is caller-controlled. NotionalV1ToNotionalV2.sol L149: same pattern. NotionalV1ToNotionalV2.sol L202: receive() external payable {} accepts all ETH with no validation against msg.sender == WETH. Recommended fix: use msg.sender == expectedNotionalV2 check instead of sender parameter."
+    },
+    {
+      "id": "F-209.5",
+      "title": "TokenHandler safeTransferIn/safeTransferOut do not work with non-standard ERC20 (USDT, OUSD)",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "TokenHandler.checkReturnCode() (L239-258) uses inline assembly to handle return values. For USDT (which returns nothing on transfer/transferFrom), the assembly falls to 'case 0' and sets success=true. However, the actual call token.transfer(account, amount) at L226 and token.transferFrom at L235 WILL REVERT if the token contract's function returns nothing and the function signature expects a bool — because Solidity's type system requires a bool return but receives no returndata. This breaks deposits and withdrawals for all non-standard tokens including USDT (which is the underlying of cUSDT).",
+      "files": ["src/contracts/internal/balances/TokenHandler.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SCW-005",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (H-79, H-80). TokenHandler.sol L226: token.transfer() returns bool per IERC20 interface, but USDT.transfer() returns nothing. Solidity 0.7.x treats this as a revert due to ABI decoding failure. Recommended fix: use SafeERC20.safeTransfer/safeTransferFrom which handle both reverting and false-returning tokens."
+    },
+    {
+      "id": "F-209.6",
+      "title": "Liquidity token value depends on spot price — manipulable via flash loans",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "AssetHandler.getCashClaims (L114-115) computes liquidity token cash/fCash claims as: assetCash = market.totalAssetCash * token.notional / market.totalLiquidity. Both totalAssetCash and totalfCash are current market reserves (spot price). An attacker can flash loan a large amount into the market, increasing totalAssetCash temporarily, which increases the cash claim value of all liquidity tokens. The attacker can then borrow against inflated LP tokens, or liquidate other users. Although the fCash claim is valued at the oracle rate (manipulation-resistant), the cash claim uses spot reserves, so LP token collateral value can be temporarily inflated.",
+      "files": [
+        "src/contracts/internal/valuation/AssetHandler.sol",
+        "src/contracts/internal/markets/Market.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SCW-006",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional, disputed on severity (H-85). AssetHandler.sol L114-115: getCashClaims uses current market reserves. Sponsor's mitigation: restrict liquidity provision to nToken account only (nToken doesn't borrow). Longer-term fix: TWAP for LP token collateral value. This finding is relevant for any future direct LP token collateral use."
+    },
+    {
+      "id": "F-209.7",
+      "title": "NoteERC20 initialize() and Router.initialize() front-run risk — UUPS implementation can be claimed",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NoteERC20.initialize() (L94-108) and Router.initialize() (L63-92) have no access control beyond the initializer modifier. An attacker monitoring the mempool can deploy identical bytecode, then front-run the legitimate deployer's initialize() call with their own parameters, gaining ownership of NoteERC20 or control of the Router. For NoteERC20 specifically, once the attacker initializes with their parameters, the legitimate deployer's transaction reverts (balances already set), and the attacker becomes owner, enabling upgradeToAndCall to any malicious contract containing selfdestruct.",
+      "files": [
+        "src/contracts/external/governance/NoteERC20.sol",
+        "src/contracts/external/Router.sol",
+        "src/contracts/proxy/utils/UUPSUpgradeable.sol"
+      ],
+      "cwe": "CWE-269",
+      "owasp": "SCW-007",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (H-7, H-98). NoteERC20.sol L94: initializer without access control. Router.sol L63: initializer without reinitializer guard. UUPSUpgradeable._authorizeUpgrade only checks onlyOwner — if attacker initializes first, they ARE the owner. Recommended fix: deploy implementation and proxy in the same transaction via a factory, or use constructor for initialization."
+    },
+    {
+      "id": "F-209.8",
+      "title": "getPriorVotes includes current unclaimed incentives — incentive farming for governance attacks",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "NoteERC20.getPriorVotes (L273-319) and getCurrentVotes (L257-265) both call getUnclaimedVotes(account) and add the result to historical checkpoint votes. This means a user who acquires NOTE tokens at time T_after a proposal is created can provide liquidity to nToken markets, accrue NOTE incentives during the voting period, and use those unclaimed incentives (which add to voting power) to vote on the proposal. While the attack requires substantial capital and the maximum additional votes are limited (~277,778 NOTE in a 5-day voting period at max emission rate), it dilutes the governance integrity of proposals.",
+      "files": ["src/contracts/external/governance/NoteERC20.sol"],
+      "cwe": "CWE-1188",
+      "owasp": "SCW-008",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Acknowledged by Notional, downgraded to Medium (M-76). Sponsor response: will remove getUnclaimedVotes() from voting power calculation. This is a design choice that introduces governance attack surface. Users who acquired NOTE after proposal creation can amplify voting power via incentive farming during the voting window."
+    },
+    {
+      "id": "F-209.9",
+      "title": "nTokenAction approval fallback logic bug — whitelist allowance consumed without fallback to specific allowance",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "nTokenAction.nTokenTransferFrom (L120-147) implements a two-tier allowance system: nTokenWhitelist[owner][spender] checked first, nTokenAllowance[owner][spender][currencyId] second. If whitelist allowance > 0 but < amount, the code subtracts the full whitelist allowance and reverts with 'Insufficient allowance' — it never falls back to check if the specific allowance has enough. An approved spender with a whitelist partial allowance cannot transfer even if their specific allowance is sufficient.",
+      "files": ["src/contracts/external/actions/nTokenAction.sol"],
+      "cwe": "CWE-639",
+      "owasp": "SCW-009",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (M-66). nTokenAction.sol L130-143: if (allowance > 0) branch requires (allowance >= amount) at L134, otherwise reverts. The else branch at L137 only runs if allowance == 0. Recommended fix: instead of reverting when whitelist allowance is insufficient, subtract what is available and fall through to check nTokenAllowance."
+    },
+    {
+      "id": "F-209.10",
+      "title": "_settleCashDebt lacks slippage protection — front-runnable implied rate calculation",
+      "severity": "Medium",
+      "category": "Block Manipulation",
+      "summary": "TradingAction._settleCashDebt (L334-398) calculates fCash settlement amount via _getfCashSettleAmount which uses calculateOracleRate. For idiosyncratic maturities, this interpolates between two traded market oracle rates. There is no slippage protection (no minAmountOut parameter) unlike _executeLiquidityTrade which checks lastImpliedRate against minImpliedRate and maxImpliedRate. A front-runner can manipulate the market (push implied rates via a large trade) before a legitimate user's settleCashDebt transaction, changing the settlement fCash amount.",
+      "files": ["src/contracts/external/actions/TradingAction.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SCW-010",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Notional downgraded to Low, judge marked as Low (H-30). TradingAction.sol L401-420: _getfCashSettleAmount uses oracleRate but _executeLiquidityTrade (L256-260) has slippage checks that are absent from the settle path. Notional's response: calldata space limitation prevents adding minAmountOut parameter; likelihood of manipulation is low due to rateOracleTimeWindow averaging. Finding retained at Medium per original C4 report classification."
+    },
+    {
+      "id": "F-209.11",
+      "title": "nTokenERC20Proxy transferFrom emits Approval with wrong parameter order",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "nTokenERC20Proxy.transferFrom (L90-103) emits Approval(msg.sender, from, newAllowance) at L100. Per the ERC20 standard and the event definition in nTokenERC20.sol event Approval(address indexed owner, address indexed spender, uint256 amount), the first parameter should be the token owner (from) and the second should be the spender (msg.sender). This inverted parameter order misleads off-chain indexers and dashboards that rely on Approval events to track allowances.",
+      "files": ["src/contracts/external/adapters/nTokenERC20Proxy.sol"],
+      "cwe": "CWE-755",
+      "owasp": "SCW-011",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Duplicate of H-36 and L-55. Judge downgraded to Low (H-36). nTokenERC20Proxy.sol L100: emit Approval(msg.sender, from, newAllowance) — should be emit Approval(from, msg.sender, newAllowance). Impact is limited to off-chain tooling; on-chain logic is unaffected. Recommended fix: swap first two parameters."
+    },
+    {
+      "id": "F-209.12",
+      "title": "Reservoir.drip target address zero-check missing — invalid target can cause permanent fund loss",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "Reservoir constructor (L40-52) requires dripRate_ > 0 but does NOT check that target_ != address(0). If target_ is set to address(0) during deployment, drip() (L57-72) will call TOKEN.transfer(address(0), amountToDrip) which permanently burns all dripped tokens (assuming standard ERC20 behavior). While the constructor may be called correctly in practice, the absence of this check creates a footgun in deployment scripts.",
+      "files": ["src/contracts/external/governance/Reservoir.sol"],
+      "cwe": "CWE-252",
+      "owasp": "SCW-012",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by Notional (L-29). Reservoir.sol L50: require(dripRate_ > 0, 'Drip rate cannot be zero') — no equivalent check for TARGET. L69: TOKEN.transfer(TARGET, amountToDrip) — if TARGET=0, tokens are irretrievably burned. Recommended fix: add require(target_ != address(0)) in constructor."
+    }
+  ],
+  "links": [
+    {"src": "S-209.1", "dst": "F-209.3", "kind": "in-project", "note": "ExchangeRate.sol L84 latestRoundData() is the exact code location where stale oracle prices affect fCash valuation via getRiskAdjustedPresentValue"},
+    {"src": "S-209.1", "dst": "F-209.6", "kind": "in-project", "note": "AssetHandler.sol L114-115 getCashClaims uses market.totalAssetCash and market.totalfCash (spot reserves) to compute LP token value; this is the core of the flash loan manipulation finding"},
+    {"src": "S-209.1", "dst": "F-209.10", "kind": "in-project", "note": "TradingAction.sol L407-420 _getfCashSettleAmount calls calculateOracleRate which can interpolate between markets — the lack of slippage protection on this path is the finding"},
+    {"src": "S-209.2", "dst": "F-209.1", "kind": "in-project", "note": "nTokenAction._transfer (L251-289) is called during nToken transfer operations; the self-transfer bug allows unlimited nToken balance inflation which directly relates to nToken as the LP token"},
+    {"src": "S-209.2", "dst": "F-209.7", "kind": "in-project", "note": "NoteERC20.initialize() front-running prevents nToken incentive distribution if the attacker claims initialize() first — nTokens require NOTE token for incentive distribution"},
+    {"src": "S-209.3", "dst": "F-209.6", "kind": "in-project", "note": "The LP token manipulation finding (F-209.6) directly affects free collateral calculations because nToken holdings are valued with a haircut against LP token cash claims (FreeCollateral.sol L76-81)"},
+    {"src": "S-209.4", "dst": "F-209.6", "kind": "in-project", "note": "Market.sol L31-49 addLiquidity and L54-70 removeLiquidity define how LP tokens are minted/burned; the spot-price dependency in LP token valuation (AssetHandler.sol L114-115) is a consequence of the AMM's reserve-based LP token design"},
+    {"src": "S-209.5", "dst": "F-209.2", "kind": "in-project", "note": "GovernorAlpha inherits TimelockController and calls executeProposal without queued-state check (GovernorAlpha.sol L318), enabling the privilege escalation described in F-209.2; NOTE holders are the voters who approve proposals that become attack vectors"}
+  ]
+}

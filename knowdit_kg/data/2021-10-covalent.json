@@ -1,0 +1,178 @@
+{
+  "_trace": {
+    "project": "2021-10-covalent",
+    "audit_date": "2021-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol", "lines": 476, "purpose": "Delegated staking contract: validator + delegator model with exchange-rate rewards. uint128 types throughout. CQT token staking with global and per-validator exchange rates. 28-day delegator cool-down, 6-month validator cool-down."}
+    ],
+    "key_architecture_observations": [
+      "DelegatedStaking is the CQT staking contract. Validators self-stake validatorMinStakedRequired CQT; delegators can delegate up to maxCapMultiplier * validatorSelfStake. Exchange rate accumulates allocatedTokensPerEpoch per epoch (block).",
+      "Critical: ALL values stored in uint128. allocatedTokensPerEpoch default 1e18. Global reward rate can overflow uint128 in unchecked blocks (line 127).",
+      "_stake() requires amount >= 1e18 (1 token minimum). endEpoch = block.number + rewardsLocked / allocatedTokensPerEpoch. Unchecked.",
+      "takeOutRewardTokens() requires amount % allocatedTokensPerEpoch == 0. Reduces endEpoch by amount/allocatedTokensPerEpoch in unchecked block. endEpoch could underflow if owner calls repeatedly with insufficient rewardsLocked.",
+      "_updateGlobalExchangeRate() runs on every stake/unstake. globalExchangeRate += (allocatedTokensPerEpoch * divider * (currentEpoch - lastUpdateEpoch)) / totalGlobalShares. The product can overflow uint128 in long-running pools.",
+      "validatorsN is uint128 but used as validator ID. If validatorsN overflows, new validators get wrapped IDs that may collide with existing ones.",
+      "Validator.commissionAvailableToRedeem accumulates without bound. A long-running validator can drain the contract.",
+      "CQT is hardcoded to 0xD417...6240 — the mainnet CQT token. Any other token sent to the contract is locked forever (no sweep function).",
+      "commissionRate can be set up to 100% (divider). If validator sets 100% commission, all delegator rewards go to validator."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-217.1",
+      "name": "CQT Delegated Staking",
+      "category": "Services",
+      "definition": "A delegated PoS-style staking contract where validators self-stake CQT and receive delegator stakes up to a max cap. Both validators and delegators earn CQT rewards proportional to their stake share and exchange rate. Exchange rate grows per epoch.",
+      "description": "DelegatedStaking.sol (476 lines). Validators have validatorId, self-stake, commissionRate. Delegators stake to a validator. globalExchangeRate accumulates allocatedTokensPerEpoch per epoch / totalGlobalShares. validator exchangeRate tracks validator-specific distribution. coolDown 28 days delegator, 180 days validator. recoverUnstake lets delegators recover from a disabled validator without waiting.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol"],
+      "purpose": "Provide delegated staking with epoch-based reward distribution",
+      "key_functions": ["stake()", "unstake()", "redeemUnstake()", "redeemReward()", "redeemCommissionReward()", "addValidator()", "disableValidator()", "recoverUnstake()", "takeOutRewardTokens()"],
+      "invariants": ["totalDelegated = sum of validator.delegated", "globalExchangeRate is monotonic"],
+      "external_calls": ["CQT.safeTransferFrom", "CQT.safeTransfer"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-217.1",
+      "title": "globalExchangeRate can overflow uint128 in _updateGlobalExchangeRate",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "globalExchangeRate += uint128(uint256(allocatedTokensPerEpoch) * divider * uint256(currentEpoch - lastUpdateEpoch) / uint256(totalGlobalShares)) in unchecked block (line 127). For long-running pools, accumulated rate overflows uint128 (max 3.4e38). Once overflowed, exchange rate wraps to small number, breaking all stake-to-token conversions.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 127)"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: use uint256 for exchangeRate or bound the multiplier."
+    },
+    {
+      "id": "F-217.2",
+      "title": "takeOutRewardTokens endEpoch underflow — owner can extend past block.number",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "takeOutRewardTokens (line 108) does unchecked { endEpoch = endEpoch - epochs; }. If owner calls with amount > endEpoch*allocatedTokensPerEpoch, endEpoch underflows to a very large uint128. Then endEpoch > block.number check passes, allowing new stakes after the program should have ended.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 108)"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require(endEpoch >= epochs)."
+    },
+    {
+      "id": "F-217.3",
+      "title": "validatorMaxCap = validatorStaked * maxCapMultiplier can overflow uint128",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "validatorMaxCap = validatorStaked * maxCapMultiplier (line 192). maxCapMultiplier default 10. If validatorStaked is large, the product overflows uint128. require(newDelegated <= validatorMaxCap) then passes for any newDelegated.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 192)"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: use uint256 for cap calculation."
+    },
+    {
+      "id": "F-217.4",
+      "title": "validatorsN uint128 overflow — validator ID collision",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "validatorsN is uint128. addValidator increments validatorsN (probably). After 2^128 validators added, IDs wrap around, causing new validators to overwrite existing ones.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 21)"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Won't fix (cosmetic)."
+    },
+    {
+      "id": "F-217.5",
+      "title": "commissionAvailableToRedeem unbounded — validator can drain contract",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Validator.commissionAvailableToRedeem accumulates via unchecked += in _updateValidator (line 152). Over many epochs with high commission, this can grow to a huge number. redeemCommissionReward transfers from contract balance. If contract doesn't have enough CQT, the call fails.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 152)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: cap commission per epoch."
+    },
+    {
+      "id": "F-217.6",
+      "title": "recoverUnstake doesn't burn shares — inflation attack",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "recoverUnstake moves delegator's unstaking from a disabled validator back to active stake. But the shares are not recalculated, leading to an inflation: delegator can recoverUnstake multiple times if there are multiple unstakings.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 280+)"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: track recovered unstake IDs."
+    },
+    {
+      "id": "F-217.7",
+      "title": "stake() can use tokens not yet in contract — share inflation",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "_stake() calls _transferToContract(msg.sender, amount) at the END. If withTransfer is false (recoverUnstake path), it skips transfer. But the shares are minted regardless. An attacker can call _stake with withTransfer=false directly to mint shares without sending tokens.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 167-200)"],
+      "cwe": "CWE-665",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: ensure withTransfer path is private/internal-only."
+    },
+    {
+      "id": "F-217.8",
+      "title": "hardcoded CQT token — other tokens locked",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "CQT is hardcoded to 0xD417144312DbF50465b1C641d016962017Ef6240. No sweep function for stuck tokens. If CQT is upgraded to a new address, the old tokens are locked forever.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol (line 23)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Won't fix by design."
+    },
+    {
+      "id": "F-217.9",
+      "title": "unstaking[].push can be DoS'd — out of gas for large arrays",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "unstaking is a mapping to Unstaking[] array. Each unstake pushes a new entry. A delegator who un-stakes many times builds a large array. redeemUnstake iterates the array, potentially running out of gas.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: replace with a mapping or use off-chain indexing."
+    },
+    {
+      "id": "F-217.10",
+      "title": "transferUnstake doesn't update validator global exchange rate",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "transferUnstake moves unstake from one validator to another without updating the source validator's exchange rate. The unstaked tokens retain the old exchange rate, allowing a delegator to claim rewards at an outdated rate.",
+      "files": ["c4_data/contracts/2021-10-covalent/src/contracts/DelegatedStaking.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: call _updateValidator before transfer."
+    }
+  ],
+  "links": [
+    {"src": "S-217.1", "dst": "F-217.1", "kind": "in-project", "note": "globalExchangeRate overflow in unchecked block."},
+    {"src": "S-217.1", "dst": "F-217.2", "kind": "in-project", "note": "takeOutRewardTokens endEpoch underflow allows infinite program."},
+    {"src": "S-217.1", "dst": "F-217.3", "kind": "in-project", "note": "validatorMaxCap overflow bypasses cap check."},
+    {"src": "S-217.1", "dst": "F-217.4", "kind": "in-project", "note": "validatorsN uint128 overflow causes ID collision."},
+    {"src": "S-217.1", "dst": "F-217.5", "kind": "in-project", "note": "commissionAvailableToRedeem unbounded."},
+    {"src": "S-217.1", "dst": "F-217.6", "kind": "in-project", "note": "recoverUnstake inflates shares."},
+    {"src": "S-217.1", "dst": "F-217.7", "kind": "in-project", "note": "withTransfer=false path can be exploited."},
+    {"src": "S-217.1", "dst": "F-217.8", "kind": "in-project", "note": "Hardcoded CQT locks other tokens."},
+    {"src": "S-217.1", "dst": "F-217.9", "kind": "in-project", "note": "unstaking[] array grows unbounded, DoS on redeem."},
+    {"src": "S-217.1", "dst": "F-217.10", "kind": "in-project", "note": "transferUnstake skips exchange rate update."}
+  ]
+}

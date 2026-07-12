@@ -1,0 +1,374 @@
+{
+  "semantics": [
+    {
+      "id": "S-93.1",
+      "name": "Yield-Weighted Debt Position with Credit Accumulation",
+      "category": "Yield Aggregator",
+      "definition": "A collateralized debt position where each user's debt is implicitly re-paid by accumulated yield, and surplus yield over the debt becomes withdrawable credit, tracked via a global yield-weight accumulator snapshotted per-CDP.",
+      "description": "Alchemist.sol maintains a per-user CDP via the CDP library at contracts/v3/alchemix/libraries/alchemist/CDP.sol. Each CDP.Data struct holds totalDeposited, totalDebt, totalCredit, lastAccumulatedYieldWeight. The global Context carries collateralizationLimit and accumulatedYieldWeight (incremented whenever harvest yield exceeds deposits). update(_ctx) computes getEarnedYield = (currentAccumulatedYieldWeight - lastAccumulatedYieldWeight) * totalDeposited, then if earned > totalDebt zeroes totalDebt and sets totalCredit = earned - oldDebt; else subtracts earned from totalDebt. checkHealth/isHealthy compares collateralizationLimit >= totalDeposited / getUpdatedTotalDebt. The overwriting happens because update only ever writes totalCredit = (earned - oldDebt) without first adding to any prior credit — see H-31. Access control on mint/withdraw/liquidate is gated by governance on the outer Alchemist, but state mutation in CDP is unguarded since it is a library.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol",
+        "src/contracts/v3/alchemix/libraries/alchemist/CDP.sol",
+        "src/contracts/v3/alchemix/libraries/FixedPointMath.sol"
+      ],
+      "purpose": "Track per-CDP synthetic-asset debt auto-repaid by vault yield, plus credit balance once debt is fully covered.",
+      "key_functions": [
+        "Alchemist.deposit()",
+        "Alchemist.withdraw()",
+        "Alchemist.liquidate()",
+        "Alchemist.mint()",
+        "CDP.update()",
+        "CDP.getEarnedYield()",
+        "CDP.getUpdatedTotalCredit()"
+      ],
+      "invariants": [
+        "Last accumulated yield weight is monotonic per CDP",
+        "If totalDebt > 0 then collateralizationLimit <= totalDeposited/getUpdatedTotalDebt is enforced (else checkHealth reverts)",
+        "Borrow fee is paid on mint via _mint — see H-120"
+      ],
+      "external_calls": [
+        "IVaultAdapter.deposit/withdraw",
+        "IMintableERC20.mint/burn",
+        "SafeERC20.safeTransfer",
+        "ITransmuter (claim during liquidation)"
+      ]
+    },
+    {
+      "id": "S-93.2",
+      "name": "Adapter-Based Yield Routing into External Vaults",
+      "category": "Yield Aggregator",
+      "definition": "An adapter interface that wraps any external yield-bearing vault into a uniform deposit/withdraw/totalValue/totalDeposited surface that the Alchemist core treats as a black box.",
+      "description": "AlchemistVault.sol is a library holding List<Data> where Data = (IVaultAdapter adapter, uint256 totalDeposited). deposit() forwards tokens to adapter.deposit and increments totalDeposited; directWithdraw() compares pre/post recipient balance to compute withdrawnAmount, and pre/post totalValue to compute decreasedValue; harvest() withdraws only the difference totalValue - totalDeposited. Concrete adapters like YaxisVaultAdapter.withdraw / YearnVaultAdapter.deposit implement IVaultAdapter (token, deposit, withdraw, totalValue, balance). The H-46 failure mode is that adapter.withdraw in YaxisVaultAdapter calls vault.withdraw(_tokensToShares(_amount)) where _tokensToShares rounds down, so vault returns fewer tokens than _amount, then safeTransfer(_recipient, _amount) reverts. H-71 notes adapter.deposit lacks onlyAdmin: anyone can deposit directly into an adapter, side-stepping Alchemist accounting.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol",
+        "src/contracts/v3/alchemix/libraries/alchemist/AlchemistVault.sol",
+        "src/contracts/v3/alchemix/adapters/YaxisVaultAdapter.sol",
+        "src/contracts/v3/alchemix/adapters/YearnVaultAdapter.sol"
+      ],
+      "purpose": "Pluggable strategy layer: route deposited principal into any external vault while preserving accounting invariant totalDeposited.",
+      "key_functions": [
+        "AlchemistVault.deposit",
+        "AlchemistVault.directWithdraw",
+        "AlchemistVault.harvest",
+        "IVaultAdapter.deposit/withdraw",
+        "YaxisVaultAdapter.withdraw"
+      ],
+      "invariants": [
+        "adapter.totalValue() decreased == AlchemistVault.totalDeposited decreased on withdrawal (H-46 violated when adapter rounds)",
+        "activeVault list must contain no duplicates (L-65 violated by migrate)"
+      ],
+      "external_calls": [
+        "External vault.deposit/withdraw (YaxisVault/YearnVault)",
+        "SafeERC20.safeTransfer"
+      ]
+    },
+    {
+      "id": "S-93.3",
+      "name": "Multi-Token Stablecoin Vault with Share Indexing",
+      "category": "Yield Aggregator",
+      "definition": "A MetaVault accepting a basket of stablecoins, minting a unified share token (MVLT), and distributing YAX rewards pro-rata to share balance via an accYaxPerShare accumulator updated every block.",
+      "description": "MetaVault.sol extends ERC20 with inputTokens = [DAI, USDC, USDT, 3CRV] and a treasury deposit flow. deposit() routes to controller.deposit() which feeds strategies; withdraw() burns shares and returns the underlying token via converter (3CRV ↔ DAI/USDC/USDT). UserInfo holds amount + yaxRewardDebt + accEarned. accYaxPerShare is increased per-block by yaxPerBlock * BLOCKS_PER_WEEK / totalSupply, gated by getMultiplier(epoch) which steps down via epochRewardMultiplers across 5 epochs (~6 months). The checkContract modifier rejects contract depositors unless acceptContractDepositor flips true. insurance is set by governance and is a separate reserve.",
+      "files": [
+        "src/contracts/legacy/MetaVault.sol",
+        "src/contracts/legacy/MetaVaultNonConverter.sol",
+        "src/contracts/legacy/IVaultManager.sol",
+        "src/contracts/legacy/IController.sol",
+        "src/contracts/legacy/IConverter.sol"
+      ],
+      "purpose": "Aggregate stablecoin deposits into a single share with epoch-decaying YAX reward emissions.",
+      "key_functions": [
+        "MetaVault.deposit",
+        "MetaVault.withdraw",
+        "MetaVault.earn",
+        "MetaVault.updatePool",
+        "MetaVault.getMultiplier"
+      ],
+      "invariants": [
+        "accYaxPerShare is monotonic non-decreasing",
+        "totalSupply * (1 - min/MAX) <= sum of strategy balances (slippage guard)"
+      ],
+      "external_calls": [
+        "controller.deposit()",
+        "vaultManager strategy set",
+        "converter.swap (3CRV ↔ DAI/USDC/USDT)"
+      ]
+    },
+    {
+      "id": "S-93.4",
+      "name": "Curve/Convex Strategy Implementation",
+      "category": "Yield Aggregator",
+      "definition": "A BaseStrategy subclass that deposits into a Curve 3pool LP, stakes the LP into a Curve gauge, and optionally routes the gauge deposit through Convex booster/rewards for boosted CRV emission.",
+      "description": "BaseStrategy.sol (8942 bytes) holds the abstract strategy lifecycle: `_deposit(uint256 _want)` stakes wantToken into a Curve gauge via `curveGauge.deposit(_want, address(this))`; `_withdrawSome(_amount)` calls `curveGauge.withdraw(_want, _amount)` and unwraps via 3pool.remove_liquidity; `_harvest()` claims CRV from `curveMinter.mint(gauge)`, sells via 1inch or Curve, repays flashloan if any. Concrete subclasses GeneralConvexStrategy, ETHConvexStrategy, MIMConvexStrategy add Convex booster deposit/withdraw/claimRewards and staking of Convex LPs into extra reward contracts (Pickle, etc). NativeStrategyCurve3Crv is the base 3pool-only variant. Migration to a new gauge calls `_withdrawAll` then re-deposit.",
+      "files": [
+        "src/contracts/v3/strategies/BaseStrategy.sol",
+        "src/contracts/v3/strategies/GeneralConvexStrategy.sol",
+        "src/contracts/v3/strategies/ConvexStrategy.sol",
+        "src/contracts/v3/strategies/ETHConvexStrategy.sol",
+        "src/contracts/v3/strategies/MIMConvexStrategy.sol",
+        "src/contracts/v3/strategies/NativeStrategyCurve3Crv.sol"
+      ],
+      "purpose": "Earn CRV (+ Convex boost) yield on stablecoin LPs deposited by MetaVault / Vault.",
+      "key_functions": [
+        "BaseStrategy._deposit",
+        "BaseStrategy._withdrawSome",
+        "BaseStrategy._harvest",
+        "GeneralConvexStrategy.deposit/convexDeposit",
+        "GeneralConvexStrategy.claimConvexRewards"
+      ],
+      "invariants": [
+        "Strategy balance + gauge balance + Convex LP balance == tracked `balanceOfWant`",
+        "Harvested CRV swapped to wantToken stays inside `profitLockedUntil` window"
+      ],
+      "external_calls": [
+        "Curve gauge.deposit/withdraw",
+        "Convex booster.deposit/withdraw/claimRewards",
+        "1inch swap router",
+        "Flashloan (AAVE dYdX)"
+      ]
+    },
+    {
+      "id": "S-93.5",
+      "name": "Two-Step Governance Handover with Emergency Sentinel",
+      "category": "Services",
+      "definition": "An ownership model where governance is transferred via a two-step acceptGovernance handshake, plus an independent sentinel role that can halt operations without owning storage, plus a system-wide emergencyExit boolean that disables new flows and enables recall.",
+      "description": "Alchemist.sol declares governance / pendingGovernance (two-step: setPendingGovernance -> acceptGovernance clears pendingGovernance and assigns governance). Sentinel is set by setSentinel(address); only sentinel or governance can flip emergencyExit via setEmergencyExit(bool). When emergencyExit is true, deposit is blocked; flush/recall become callable by sentinel to withdraw funds from activeVault. M-12 finds that mint() does not block during emergencyExit, allowing continued synthetic-asset mint while withdraw is paused. H-89 finds that one Transmuter.distribute() path ignores ERC20.transfer return value (uses raw call without checking success), losing tokens silently.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol",
+        "src/contracts/v3/Transmuter.sol",
+        "src/contracts/token/YaxisToken.sol"
+      ],
+      "purpose": "Safely upgrade ownership and provide a circuit-breaker for catastrophic vault failures.",
+      "key_functions": [
+        "Alchemist.setPendingGovernance",
+        "Alchemist.acceptGovernance",
+        "Alchemist.setSentinel",
+        "Alchemist.setEmergencyExit",
+        "Alchemist.recall"
+      ],
+      "invariants": [
+        "emergencyExit=true blocks deposit (M-12: does not block mint)",
+        "pendingGovernance is cleared after acceptGovernance"
+      ],
+      "external_calls": [
+        "SafeERC20.transfer (vs raw transfer — H-89)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-93.1",
+      "title": "CDP.update overwrites user's credit on every positive increment",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "CDP.sol line 39 sets _self.totalCredit = _earnedYield.sub(_currentTotalDebt) instead of _self.totalCredit.add(...). When a user already has positive credit and another yield cycle completes, the prior credit balance is wiped and replaced by the new cycle's surplus — see report H-31. Direct user fund loss.",
+      "files": [
+        "src/contracts/v3/alchemix/libraries/alchemist/CDP.sol"
+      ],
+      "cwe": "CWE-664",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Should accumulate: totalCredit = totalCredit + (earned - oldDebt) when transitioning from debt>0 to debt==0; only the surplus above prior credit is added."
+    },
+    {
+      "id": "F-93.2",
+      "title": "YaxisVaultAdapter.withdraw() will most certainly fail",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "YaxisVaultAdapter.withdraw calls vault.withdraw(_tokensToShares(_amount)) which rounds down. The actual ERC20 transferred to recipient is _withdrawn < _amount, so the subsequent IDetailedERC20(_token).safeTransfer(_recipient, _amount) reverts due to insufficient balance — report H-46. Fails 99.99% of the time when PPS != 1e18.",
+      "files": [
+        "src/contracts/v3/alchemix/adapters/YaxisVaultAdapter.sol",
+        "src/contracts/v3/Vault.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Should use _withdrawn amount for safeTransfer, not _amount; or use vault.withdraw(maxShares) and refund excess."
+    },
+    {
+      "id": "F-93.3",
+      "title": "AlchemistVault not compatible with deflationary tokens",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "When deposit token is fee-on-transfer, AlchemistVault.deposit records full _amount in totalDeposited but receives less — see report H-84. Withdraw uses recipient-balance diff to compute withdrawnAmount which IS correct, but totalDeposited accounting drifts above actual adapter balance.",
+      "files": [
+        "src/contracts/v3/alchemix/libraries/alchemist/AlchemistVault.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Should measure deposit by balanceOf(adapter) before/after instead of _amount parameter."
+    },
+    {
+      "id": "F-93.4",
+      "title": "Transmuter.distribute() ignores ERC20.transfer return value",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "In Transmuter.distribute, the protocol uses raw ERC20(_token).transfer(_user, _amount) without checking the boolean return — report H-89. Some non-standard ERC20 (USDT, BNB) return false instead of reverting on failure, so the user appears credited but receives nothing.",
+      "files": [
+        "src/contracts/v3/Transmuter.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Should use SafeERC20.safeTransfer or require(success && (data.length == 0 || abi.decode(data,(bool)))) to handle non-standard tokens."
+    },
+    {
+      "id": "F-93.5",
+      "title": "BorrowFee can be completely bypassed while minting",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "Alchemist._mint path skips applying the configured borrowFee — see report H-120. A minter mints AlToken synthetics equal to the full credit amount without paying the protocol-mandated fee, permanently losing fee revenue.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol"
+      ],
+      "cwe": "CWE-732",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Should deduct borrowFee from minted amount and route to rewards/treasury."
+    },
+    {
+      "id": "F-93.6",
+      "title": "Prevent minting during Emergency Exit",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Alchemist.mint does not check emergencyExit flag — see report M-12. While deposits are halted, minting synthetic AlToken continues to inflate AlToken supply without backing collateral, since users may exploit the pause window to mint then drain.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add `require(!emergencyExit, 'mint paused')` at the start of mint() and liquidate()."
+    },
+    {
+      "id": "F-93.7",
+      "title": "Alchemist does not use safeApprove (race condition)",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "Alchemist.setApproval / migration paths use ERC20.approve directly — see report M-33. Without the safeApprove(0) → approve(value) two-step, a front-runner can spend the residual allowance via receiveApproval-style callback before the second approval lands.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Use SafeERC20.safeIncreaseAllowance / safeApprove, or force approve to 0 before non-zero."
+    },
+    {
+      "id": "F-93.8",
+      "title": "Transmuter yield can be gamed by only staking when yield is distributed",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "Transmuter accumulates yield per staked token; a user can unstake before distribution then re-stake right after — see report M-67. Since the reward debt snapshot uses lastUpdateBlock, the user captures yield without bearing the time-weight cost.",
+      "files": [
+        "src/contracts/v3/Transmuter.sol"
+      ],
+      "cwe": "CWE-664",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Should use time-weighted snapshot per user rather than per-block global accumulator."
+    },
+    {
+      "id": "F-93.9",
+      "title": "YaxisVaultAdapter.deposit() should be restricted to onlyAdmin",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Adapter.deposit is exposed with no access control — see report M-71. Any external caller can push tokens directly into the underlying YaxisVault through the adapter, side-stepping Alchemist accounting. The Alchemist cannot tell those deposits apart from its own; totalDeposited stays the same but adapter.balance increases.",
+      "files": [
+        "src/contracts/v3/alchemix/adapters/YaxisVaultAdapter.sol",
+        "src/contracts/v3/alchemix/adapters/YearnVaultAdapter.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add onlyAdmin modifier on adapter.deposit/withdraw so only the Alchemist can move funds."
+    },
+    {
+      "id": "F-93.10",
+      "title": "Alchemist.migrate can push duplicate adapters to _vaults",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "migrate() appends a new AlchemistVault.Data without checking if adapter already exists — see report L-65. Two entries with the same adapter will double-count deposits and break flush/harvest accounting.",
+      "files": [
+        "src/contracts/v3/alchemix/Alchemist.sol",
+        "src/contracts/v3/alchemix/libraries/alchemist/AlchemistVault.sol"
+      ],
+      "cwe": "CWE-664",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Iterate activeVault.elements and revert if adapter already present before push."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-93.1",
+      "dst": "F-93.1",
+      "kind": "may_introduce",
+      "note": "CDP.update overwrite credit is directly inside the Yield-Weighted Debt Position semantic — the credit field of each CDP is the exact state mutation site."
+    },
+    {
+      "src": "S-93.2",
+      "dst": "F-93.2",
+      "kind": "may_introduce",
+      "note": "YaxisVaultAdapter rounding is an adapter-impl defect inside the Adapter-Based Yield Routing semantic — affects totalValue vs totalDeposited invariant."
+    },
+    {
+      "src": "S-93.2",
+      "dst": "F-93.3",
+      "kind": "may_introduce",
+      "note": "AlchemistVault (library) tracks totalDeposited additively on _amount rather than balance delta — only the Adapter-Based Yield Routing semantic has this defect."
+    },
+    {
+      "src": "S-93.4",
+      "dst": "F-93.4",
+      "kind": "may_introduce",
+      "note": "Transmuter.distribute happens after harvest — raw ERC20.transfer is a sub-flow of the Curve/Convex Strategy harvest payout path; strategy harvest may route through Transmuter in some flows."
+    },
+    {
+      "src": "S-93.1",
+      "dst": "F-93.5",
+      "kind": "may_introduce",
+      "note": "Borrow-fee bypass is in the mint entry of Alchemist which extends the Yield-Weighted Debt Position — credit becomes inflated when fee is bypassed because mint amount == credit drawn."
+    },
+    {
+      "src": "S-93.5",
+      "dst": "F-93.6",
+      "kind": "may_introduce",
+      "note": "Two-Step Governance with Emergency Sentinel semantic misses the mint branch in its pause gating — the sentinel flag check should but does not cover mint."
+    },
+    {
+      "src": "S-93.2",
+      "dst": "F-93.9",
+      "kind": "may_introduce",
+      "note": "Adapter-Based Yield Routing relies on Alchemist being sole caller — missing onlyAdmin on adapter.deposit breaks that exclusivity invariant."
+    },
+    {
+      "src": "S-93.1",
+      "dst": "F-93.10",
+      "kind": "may_introduce",
+      "note": "Alchemist.migrate mutates activeVault List which backs the Yield-Weighted Debt Position — duplicate adapters double-credit deposits in CDP.totalDeposited aggregation."
+    },
+    {
+      "src": "S-93.4",
+      "dst": "F-93.8",
+      "kind": "may_introduce",
+      "note": "Transmuter sits downstream of Curve/Convex Strategy harvest — strategy harvest pays into Transmuter which then has the per-block staking gaming window."
+    },
+    {
+      "src": "S-93.1",
+      "dst": "F-93.7",
+      "kind": "may_introduce",
+      "note": "Alchemist's approval-based migration paths interact with Yield-Weighted Debt Position — token migration between adapters uses approve without safeApprove(0) reset, race window during re-approval."
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-089",
+  "source_path": "089.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n// Archetype: LiquidityMigrator\n// Vulnerability: flashloan_price - spot price from Uniswap pair without TWAP\n\ninterface IPair { function getReserves() external view returns (uint112 r0, uint112 r1, uint32 ts); }\n\ncontract LiquidityMigrator_flashloan_price_089 {\n    address public pair;\n    constructor(address _p) { pair = _p; }\n    // [VULN]: spot price from getReserves() - manipulable via flashloan\n    function getPrice() external view returns (uint256) {\n        (uint112 r0, uint112 r1, ) = IPair(pair).getReserves();\n        return (uint256(r1) * 1e18) / uint256(r0);\n    }\n}",
+  "solidity_version": "^0.8.19",
+  "vulnerabilities": [
+    {
+      "vuln_type": "flashloan_price",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "Spot price from Uniswap pair without TWAP",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "LiquidityMigrator",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Spot price from Uniswap pair without TWAP."
+}

@@ -1,0 +1,293 @@
+{
+  "_trace": {
+    "project": "2021-07-connext",
+    "audit_date": "2021-07",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol", "lines": 653, "purpose": "Core cross-chain transaction manager with prepare/fulfill/cancel lifecycle, router liquidity tracking, and ECDSA signature verification"},
+      {"path": "c4_data/contracts/2021-07-connext/src/contracts/interfaces/ITransactionManager.sol", "lines": 137, "purpose": "Interface defining struct InvariantTransactionData, VariantTransactionData, TransactionData, SignedFulfillData, SignedCancelData and all external method signatures"},
+      {"path": "c4_data/contracts/2021-07-connext/src/contracts/interfaces/IFulfillHelper.sol", "lines": 20, "purpose": "Minimal interface for helper contracts: addFunds() and execute() callbacks invoked by fulfill()"},
+      {"path": "c4_data/contracts/2021-07-connext/src/contracts/lib/LibAsset.sol", "lines": 61, "purpose": "Asset transfer library handling ETH/ERC20 dispatch via address(0) convention, wraps LibERC20.transfer()"},
+      {"path": "c4_data/contracts/2021-07-connext/src/contracts/lib/LibERC20.sol", "lines": 74, "purpose": "ERC20 safe-call wrapper via wrapCall(), exposes approve/transferFrom/transfer using abi.encodeWithSignature, handles non-returning tokens"},
+      {"path": "c4_data/contracts/2021-07-connext/src/contracts/lib/LibUtils.sol", "lines": 21, "purpose": "Assembly revertIfCallFailed() helper used by LibERC20 and LibAsset"},
+      {"path": "c4_data/reports/2021-07-connext.md", "lines": 1120, "purpose": "Audit report with 77 findings: 17 High, 8 Medium, 19 Low, 9 Info, 24 Gas. Confirmed & patched issues with code line references."}
+    ],
+    "key_architecture_observations": [
+      "TransactionManager.sol uses invariant/variant hash pairing: invariantData hashed to keccak256(abi.encode(invariantData)) is the key; variant hash keccak256(abi.encode(VariantTransactionData({amount, expiry, preparedBlockNumber}))) is stored as value. This links same logical transaction across two chains (L191-L206).",
+      "The fulfill() signature payload (L598) only hashes {transactionId, relayerFee} via SignedFulfillData — NOT the full invariant digest — creating signature replay risk (H-54 raised to Medium by judge). recoverFulfillSignature() at L592-602 and recoverCancelSignature() at L610-619 share this pattern.",
+      "addLiquidity() at L88-105 transfers ERC20 tokens FROM the `router` parameter address (L97: LibERC20.transferFrom(assetId, router, address(this), amount)) not from msg.sender. Combined with lack of access control, anyone can drain approved router tokens into the pool. The sponsor acknowledged this as a typo on L97 (L-48, H-26).",
+      "In fulfill() receiver-side branch (L359-429), two separate catch blocks (L402-409 for addFunds failure AND L421-428 for execute failure) BOTH call LibAsset.transferAsset(txData.receivingAssetId, payable(txData.receivingAddress), toSend). If both addFunds and execute revert, funds are transferred twice (H-46, H-9, H-32, H-37, H-72 — all duplicates).",
+      "The approval issued at L388 to txData.callTo is never reset if IFulfillHelper calls revert. A malicious callTo contract can later drain the approved tokens (H-31, H-71 — duplicates).",
+      "routerBalances[router][assetId] is deducted on receiver-side prepare (L260) before fulfill: if fulfill never happens, cancel() adds it back (L544). But on sender-side, user funds are locked in contract with no per-transaction reservation tracking — only activeTransactionBlocks for DoS tracking (L66, L209).",
+      "cancel() sender-side branch (L493-529) uses receivingAssetId to pay the relayer fee (L514: LibAsset.transferAsset(txData.receivingAssetId, ...)) — if that asset doesn't exist on the sending chain, the cancel always reverts, permanently locking funds (H-47).",
+      "activeTransactionBlocks is a uint256[] array (L66) with no length limit. removeUserActiveBlocks() (L567-584) iterates the entire array with O(n) complexity. An attacker can DoS any user by preparing many zero-amount txs (L217 allows amount=0 on receiving chain), bloating the array (H-27).",
+      "MIN_TIMEOUT = 24 hours enforced at L188 but no MAX_TIMEOUT exists, allowing arbitrary long lockup (L-33, confirmed+patched).",
+      "The contract is completely permissionless: no pause/unpause, no asset/router whitelisting, no owner. This was flagged as guarded-launch risk (L-49, confirmed+patched via nxtp PR#40)."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-203.1",
+      "name": "Cross-Chain Liquidity-Bridged Transaction Manager",
+      "category": "Cross Chain",
+      "definition": "A smart-contract-based cross-chain bridge where routers provide liquidity on destination chains and earn fees, while users lock funds on source chains. The protocol orchestrates a four-phase lifecycle: (1) addLiquidity — routers lock collateral per asset on each chain; (2) prepare — user locks funds on source, router locks liquidity on destination; (3) fulfill — user reveals signature on destination, releasing router liquidity; router reveals signature on source, claiming user funds; (4) cancel — if timeout expires or either party defaults, locked funds are reclaimed.",
+      "description": "TransactionManager.sol is the single core contract deployed identically on each supported chain. The system uses two types of transaction data: InvariantTransactionData (chain-agnostic: user, router, assets, addresses, chain IDs, callDataHash, transactionId) hashed as the lookup key; and VariantTransactionData (chain-specific: amount, expiry, preparedBlockNumber) hashed and stored as the value. A TransactionData struct merges both. Router liquidity is tracked per-router per-asset in routerBalances. ECDSA signatures authorize fulfill and cancel operations. ReentrancyGuard (OpenZeppelin) protects all state-changing entry points. The protocol is fully permissionless with no pause mechanism at audit time.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol", "c4_data/contracts/2021-07-connext/src/contracts/interfaces/ITransactionManager.sol"],
+      "purpose": "Enable trustless cross-chain value transfer via a router network without requiring bridges or new chains",
+      "key_functions": [
+        "addLiquidity(amount, assetId, router) — anyone can add ERC20 liquidity on behalf of a router; ETH via msg.value; updates routerBalances[router][assetId]",
+        "removeLiquidity(amount, assetId, recipient) — msg.sender router withdraws; transfers from contract to recipient; requires sufficient balance",
+        "prepare(invariantData, amount, expiry, encryptedCallData, encodedBid, bidSignature) — creates cross-chain tx; on sending chain locks user funds; on receiving chain deducts router liquidity; stores invariant/variant hash pair",
+        "fulfill(txData, relayerFee, signature, callData) — on receiving chain sends user funds minus relayerFee; on sending chain credits router with user funds; verifies ECDSA signature and expiry",
+        "cancel(txData, relayerFee, signature) — after expiry anyone can cancel; before expiry only router (sender chain) or user (receiver chain) can cancel; returns locked funds",
+        "removeUserActiveBlocks(user, preparedBlock) — private O(n) helper that filters out one block number from activeTransactionBlocks[user]"
+      ],
+      "invariants": [
+        "routerBalances[router][assetId] >= 0 at all times",
+        "variantTransactionData[invariantHash] == bytes32(0) iff transaction not yet prepared",
+        "preparedBlockNumber > 0 iff transaction is in active (fulfillable) state; 0 iff completed or not existed",
+        "expiry >= block.timestamp + MIN_TIMEOUT (24h) at time of prepare",
+        "All state-changing functions protected by nonReentrant modifier"
+      ],
+      "external_calls": [
+        "LibERC20.transferFrom (ERC20 tokens from router/user to contract)",
+        "LibERC20.transfer (ERC20 tokens from contract to recipient)",
+        "LibERC20.approve (ERC20 approval to IFulfillHelper.callTo)",
+        "LibAsset.transferAsset (dispatches ETH or ERC20)",
+        "IFulfillHelper.addFunds and IFulfillHelper.execute (user-defined hooks on receiver chain)",
+        "ECDSA.recover (signature verification via OpenZeppelin)"
+      ]
+    },
+    {
+      "id": "S-203.2",
+      "name": "Router Liquidity Pool Per-Asset Accounting",
+      "category": "Cross Chain",
+      "definition": "A mapping routerBalances[address router][address assetId] -> uint256 tracking the liquidity each router has deposited for each asset. This balance is consumed when the router's liquidity is used to fulfill a cross-chain transfer on the receiving chain, and restored when the transfer is cancelled or when the router's fulfill on the sending chain is executed.",
+      "description": "The router liquidity pool is a simple accounting ledger. On receiver-side prepare (L247-260), routerBalances[router][receivingAssetId] is atomically decremented by the transfer amount before the transaction is recorded. On receiver-side fulfill (L359), no balance change occurs (funds already deducted). On receiver-side cancel (L544), the balance is restored. On sender-side fulfill (L358), the router's balance is credited with the user's locked amount. The accounting does NOT use a per-transaction reservation model — balances are deducted eagerly on prepare and restored on cancel.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "purpose": "Track router collateral commitments per asset to enable cross-chain fulfillment without on-chain atomicity",
+      "key_functions": ["addLiquidity()", "removeLiquidity()", "prepare() (receiver-side deduction at L260)", "fulfill() (sender-side credit at L358)", "cancel() (receiver-side restoration at L544)"],
+      "invariants": ["routerBalances[router][assetId] must never underflow; deducted amount on prepare == credited amount on cancel/fulfill"],
+      "external_calls": ["LibERC20.transferFrom (L97)", "LibAsset.transferAsset (L128)"]
+    },
+    {
+      "id": "S-203.3",
+      "name": "Invariant/Variant Hash-Pair Storage for Cross-Chain Transaction Linking",
+      "category": "Cross Chain",
+      "definition": "A storage mapping variantTransactionData[bytes32 invariantHash] = bytes32 variantHash that links the chain-invariant transaction identity to chain-specific state (amount, expiry, block number). The invariant hash is computed from InvariantTransactionData (user, router, assets, addresses, chainIds, transactionId) and serves as a stable cross-chain key. The variant hash encodes the chain-specific parameters that differ between sending and receiving chains.",
+      "description": "On prepare (L191-206), the contract computes digest = keccak256(abi.encode(invariantData)) and stores variantTransactionData[digest] = keccak256(abi.encode(VariantTransactionData({amount, expiry, preparedBlockNumber: block.number}))) . On fulfill/cancel, the same invariant digest is used to look up the stored variant hash and verify it matches the submitted variant data. The preparedBlockNumber is set to 0 when the transaction completes to mark it non-fulfillable, while preserving the mapping entry so that a zero value distinguishes 'never prepared' from 'already completed'.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol", "c4_data/contracts/2021-07-connext/src/contracts/interfaces/ITransactionManager.sol"],
+      "purpose": "Enable cross-chain transaction verification and prevent transaction malleability without on-chain messaging",
+      "key_functions": ["prepare() (stores hash pair at L202-206)", "fulfill() (verifies hash match at L315)", "cancel() (verifies hash match at L468)", "hashInvariantTransactionData() (L625-640)", "hashVariantTransactionData() (L645-651)"],
+      "invariants": ["Each invariantHash must only be used once (checked at L192: require(variantTransactionData[digest] == bytes32(0)))", "variantHash must match stored value for fulfill/cancel to proceed"],
+      "external_calls": ["keccak256 hashing (native EVM)"]
+    },
+    {
+      "id": "S-203.4",
+      "name": "ECDSA Signature Authorization for Fulfill and Cancel",
+      "category": "Cross Chain",
+      "definition": "Off-chain ECDSA signature scheme where users sign a payload containing {transactionId, relayerFee} (for fulfill) or {transactionId, 'cancel', relayerFee} (for cancel) using their private key. The TransactionManager recovers the signer via ECDSA.recover(keccak256(abi.encode(payload))) and verifies it matches txData.user.",
+      "description": "Two separate signing schemes are used. For fulfill (L592-602, SignedFulfillData): payload = {transactionId, relayerFee} — the signature authorizes the destination-chain completion and specifies the relayer fee. For cancel (L610-619, SignedCancelData): payload = {transactionId, 'cancel', relayerFee} — the signature authorizes cancellation and the relayer fee for submitting the cancel. Note: neither signing scheme covers the full invariantTransactionData digest; only the transactionId is included. This was flagged as a signature-replay risk in L-54 and L-69. The signatures are verified via OpenZeppelin's ECDSA library with toEthSignedMessageHash wrapper.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "purpose": "Authorize cross-chain actions without requiring the signing party to submit the transaction themselves (enables relayer pattern)",
+      "key_functions": ["recoverFulfillSignature(txData, relayerFee, signature) at L592-602", "recoverCancelSignature(txData, relayerFee, signature) at L610-619", "fulfill() signature check at L324", "cancel() signature check at L511, L536"],
+      "invariants": ["Recovered signer must equal txData.user for fulfill; must equal txData.user for receiver-side cancel; no signer check for sender-side cancel during expiry window (L500 uses msg.sender == txData.router)"],
+      "external_calls": ["ECDSA.recover from @openzeppelin/contracts (L10 import)"]
+    },
+    {
+      "id": "S-203.5",
+      "name": "IFulfillHelper Callback Hooks on Receiver Chain",
+      "category": "Cross Chain",
+      "definition": "An optional extension mechanism where the user specifies a callTo address and callDataHash in InvariantTransactionData. If callTo != address(0), the fulfill() function on the receiving chain will (1) approve callTo for up to toSend tokens, (2) try IFulfillHelper(callTo).addFunds(...), (3) try IFulfillHelper(callTo).execute(...). Each step has a fallback: on addFunds failure, transfer funds directly to receivingAddress; on execute failure, also transfer funds to receivingAddress.",
+      "description": "The helper mechanism allows users to integrate with external DeFi protocols as part of cross-chain transfers. For example, a user could specify a lending protocol as callTo to automatically deposit the received funds. The contract approves the helper (L388) and calls addFunds to let the helper track per-user balances, then execute to perform the actual action. Both calls are wrapped in try/catch blocks (L395-428) with identical fallback logic — which is the source of the double-transfer bug (H-46): if both revert, the catch block for execute ALSO transfers, on top of the transfer from addFunds' catch block.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol", "c4_data/contracts/2021-07-connext/src/contracts/interfaces/IFulfillHelper.sol"],
+      "purpose": "Allow composability: users can specify arbitrary logic to execute on received funds as part of the cross-chain transfer",
+      "key_functions": ["fulfill() receiver-side branch with callTo handling (L375-429)", "IFulfillHelper.addFunds()", "IFulfillHelper.execute()"],
+      "invariants": ["If callTo == address(0), funds go directly to receivingAddress (L377-380)", "Approval is issued before any external call and is not reset on failure"],
+      "external_calls": ["IFulfillHelper.addFunds() (low-level call)", "IFulfillHelper.execute() (low-level call)"]
+    },
+    {
+      "id": "S-203.6",
+      "name": "Active Transaction Block Tracking for DoS-Aware User Management",
+      "category": "Cross Chain",
+      "definition": "A per-user array activeTransactionBlocks[user] tracking block numbers at which the user initiated prepare() transactions. This is used to manage which blocks contain the user's active transfers, potentially for indexing or cleanup purposes. The array grows unbounded per user and is pruned only on fulfill or cancel via removeUserActiveBlocks().",
+      "description": "On prepare (L209), the block number is pushed: activeTransactionBlocks[invariantData.user].push(block.number). On fulfill and cancel (L346, L490), removeUserActiveBlocks() is called to filter out the matching block number. The removeUserActiveBlocks function (L567-584) performs O(n) iteration over the entire array to find and remove one entry — creating a gas griefing vector: an attacker can prepare many zero-amount transactions for a victim, bloating the array so that future removeUserActiveBlocks() calls approach or exceed the block gas limit, causing transactions to revert.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "purpose": "Track active transfer block numbers per user for potential indexing or state management",
+      "key_functions": ["prepare() (push at L209)", "removeUserActiveBlocks(user, preparedBlock) (private, O(n) filter at L567-584)", "getActiveTransactionBlocks(user) (view at L555-557)"],
+      "invariants": ["Array grows monotonically until fulfill/cancel prunes the entry"],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-203.1",
+      "title": "Double transfer in fulfill() catch blocks: addFunds and execute both transfer to receivingAddress on failure",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "In fulfill() receiver-side branch (TransactionManager.sol L395-428), if txData.callTo != address(0), the contract wraps IFulfillHelper.addFunds() in a try/catch where the catch block (L402-409) transfers toSend to receivingAddress, AND separately wraps IFulfillHelper.execute() in another try/catch where the catch block (L421-428) ALSO transfers toSend to receivingAddress. If both addFunds() and execute() revert (e.g., a malicious contract at callTo), funds are transferred twice, draining router liquidity by 2x.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-46, H-9, H-32, H-37, H-72. Confirmed & patched in nxtp PR#39. Recommended fix: remove the transferAsset() call from the execute() catch block — the addFunds catch block is the correct fallback. Alternatively, track whether funds were already transferred."
+    },
+    {
+      "id": "F-203.2",
+      "title": "cancel() uses wrong asset for relayer fee on sender chain — permanently locks user funds",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In cancel() sender-side branch (TransactionManager.sol L510-517), when paying the relayer fee after expiry, the contract calls LibAsset.transferAsset(txData.receivingAssetId, payable(msg.sender), relayerFee). However, receivingAssetId may not exist on the sending chain. If the user relies on a relayer to submit the cancel transaction, the entire cancel() call reverts on every attempt, permanently locking the user's funds on the sending chain.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-47. Confirmed & patched in nxtp PR#25. Recommended fix: change L514 to use txData.sendingAssetId instead of txData.receivingAssetId."
+    },
+    {
+      "id": "F-203.3",
+      "title": "addLiquidity() transfers ERC20 tokens from arbitrary router address — anyone can drain approved router tokens",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The addLiquidity() function (TransactionManager.sol L88-105) accepts a `router` parameter and calls LibERC20.transferFrom(assetId, router, address(this), amount) at L97 — transferring tokens FROM the router address, not from msg.sender. Combined with no access control on who can call addLiquidity, anyone who has given max approval to the TransactionManager can have their tokens arbitrarily transferred to the pool and credited to the specified router. For ETH, msg.sender is implicitly the router (via msg.value), creating an inconsistency with ERC20 behavior.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-26 (L-48 cross-reference). Acknowledged by sponsor (LayneHaber): typo on L97 where router should be msg.sender. Sponsor committed to fixing msg.sender while keeping addLiquidity callable by anyone. Judge (ghoul-sol) upgraded to High risk: funds can be sent to wrong address."
+    },
+    {
+      "id": "F-203.4",
+      "title": "Approval to IFulfillHelper.callTo not reset on helper call failure — malicious callTo can steal approved tokens",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "In fulfill() (TransactionManager.sol L386-389), the contract approves txData.callTo to spend up to toSend tokens. If the subsequent IFulfillHelper.addFunds() call reverts (caught at L402-409), the approval remains outstanding. A malicious callTo contract can then use transferFrom to drain the approved tokens at any time after the fulfill() transaction, even though the funds were already transferred to receivingAddress in the catch block.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-31, H-71. Confirmed & patched in nxtp PR#39. Recommended fix: move the approve() call inside the try block, or reset approval to 0 in the catch block. Alternatively, use safeTransfer instead of approve+transferFrom."
+    },
+    {
+      "id": "F-203.5",
+      "title": "activeTransactionBlocks array unbounded — gas DoS griefing attack on removeUserActiveBlocks",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "The activeTransactionBlocks[user] array (TransactionManager.sol L66) grows with each prepare() call. The removeUserActiveBlocks() function (L567-584) iterates the entire array with O(n) complexity to remove one entry. An attacker can prepare many zero-amount transactions (allowed on receiving chain at L217) targeting any victim address, bloating their activeTransactionBlocks array until future fulfill/cancel operations exceed the block gas limit and revert. This blocks the victim from completing ANY cross-chain transfer.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-400",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-27, H-8, M-70. Confirmed by sponsor in nxtp PR#24. Recommended fix: replace uint256[] array with EnumerableMap or mapping(blockNumber => bool) for O(1) lookup/deletion. Add upper bound on activeTransactionBlocks per user."
+    },
+    {
+      "id": "F-203.6",
+      "title": "Signature only covers transactionId+relayerFee, not full invariant digest — signature replay risk",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "recoverFulfillSignature() (TransactionManager.sol L592-602) and recoverCancelSignature() (L610-619) only sign {transactionId, relayerFee} and {transactionId, 'cancel', relayerFee} respectively. The full invariant digest (from hashInvariantTransactionData) is not included in the signed payload. If a user's transactionId is reused across different transfer parameters (amount, assets, addresses), older signatures with older relayer fees can be replayed on new transactions with the same transactionId, potentially draining funds or manipulating fees.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-347",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-54 (upgraded to Medium by judge ghoul-sol). Acknowledged by sponsor: same transactionId is intentionally used to allow splitting large transfers across multiple routers with a single user signature. Recommended fix: include hashInvariantTransactionData(txData) in the signed payload, or enforce unique transactionIds."
+    },
+    {
+      "id": "F-203.7",
+      "title": "No MAX_TIMEOUT — routers or users can lock funds for arbitrarily long periods",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "prepare() only enforces MIN_TIMEOUT (24 hours) at L188. There is no upper bound on expiry. A malicious router or user can set expiry to block.timestamp + 100 years (or any arbitrarily large value), locking the counterparty's funds for an impractical duration. The counterparty can only cancel after the expiry elapses, which could be never in practice.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-33. Confirmed & patched in nxtp PR#30. Recommended fix: add MAX_TIMEOUT constant (e.g., 30 days) and enforce expiry - block.timestamp <= MAX_TIMEOUT in prepare()."
+    },
+    {
+      "id": "F-203.8",
+      "title": "No pause/unpause or guarded launch controls — latent vulnerabilities have no emergency brake",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The TransactionManager is completely permissionless: no owner, no pause functionality, no asset/router/user whitelisting, no amount caps. While this enables trustless operation, if any of the high-severity vulnerabilities in this audit are exploited (double-transfer, approval drain, double-dip, etc.), there is no mechanism to halt the protocol. All funds across all supported chains are at risk simultaneously.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-49. Confirmed & patched in nxtp PR#40. Recommended fix: add OpenZeppelin Pausable contract with onlyOwner controls, implement asset/router whitelisting with owner-configurable thresholds, and add an escape-hatch function for emergency fund recovery."
+    },
+    {
+      "id": "F-203.9",
+      "title": "Fee-on-transfer and rebasing tokens miscounted in routerBalances — accounting mismatch",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "addLiquidity() (TransactionManager.sol L88-105) and removeLiquidity() (L113-132) use the transferred amount parameter directly as the delta for routerBalances. For fee-on-transfer tokens (e.g., STA, USDC on some chains) or rebasing tokens (e.g., stETH, aETH), the actual balance change of the contract differs from the amount parameter. The routerBalances[router][assetId] will not reflect the true holdings, causing insolvency when routers withdraw more than the contract actually holds.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol", "c4_data/contracts/2021-07-connext/src/contracts/lib/LibERC20.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-11, M-68, L-51. Confirmed by sponsor. Judge downgraded to Low risk citing incompatibility with exotic tokens as standard DeFi practice. Recommended fix: measure actual balance delta before and after transfer, use receivedAmount for routerBalances updates."
+    },
+    {
+      "id": "F-203.10",
+      "title": "LibERC20.approve does not reset to 0 first — breaks USDT and similar tokens",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "LibERC20.approve() (LibERC20.sol L24-38) calls wrapCall with abi.encodeWithSignature('approve(address,uint256)', spender, amount). Some ERC20 tokens like USDT require the current allowance to be 0 before approving a new non-zero value. Repeated fulfill() calls with the same callTo for USDT will fail after the first approval because USDT's approve() reverts when the current allowance is non-zero and the new value is also non-zero.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/lib/LibERC20.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-13. Confirmed & patched in nxtp PR#22. Recommended fix: follow OpenZeppelin's safeApprove pattern: first set to 0, then set to the desired amount, or use safeTransferFrom pattern instead of approve."
+    },
+    {
+      "id": "F-203.11",
+      "title": "fulfill() expiry check is strict (>) while cancel() is inclusive (>=) — inconsistent boundary at block.timestamp",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "In fulfill() at L318: require(txData.expiry > block.timestamp, 'fulfill: EXPIRED') treats expiry == block.timestamp as expired. In cancel() at L495 and L533: if (txData.expiry >= block.timestamp) uses inclusive comparison, treating expiry == block.timestamp as still within the fulfillable window. This inconsistency means a transaction is simultaneously 'expired' (cannot fulfill) and 'active' (can only be cancelled by the designated party), creating a gap where neither fulfill nor cancel can progress at the exact expiry block.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-435",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-28, L-53, L-67. Confirmed & patched in nxtp PR#28. Recommended fix: unify to a consistent comparison operator (preferably > for fulfill, >= for cancel's before-expiry check)."
+    },
+    {
+      "id": "F-203.12",
+      "title": "Missing zero-address checks in addLiquidity and removeLiquidity — accidental zero-router transfers",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "addLiquidity() (TransactionManager.sol L88) and removeLiquidity() (L113) do not validate that the router (addLiquidity) or recipient (removeLiquidity) address is non-zero. For ETH in addLiquidity, passing address(0) as router would credit the zero-address balance (L101) and emit an event (L104), effectively burning the deposited ETH. For ERC20, the tokens go to address(0) as well. Similarly, removeLiquidity with address(0) as recipient calls transferEth(addr.call(value)) which would burn ETH.",
+      "files": ["c4_data/contracts/2021-07-connext/src/contracts/TransactionManager.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-50, L-34. Confirmed & patched in nxtp PR#32. Recommended fix: add require(router != address(0)) in addLiquidity and require(recipient != address(0)) in removeLiquidity."
+    }
+  ],
+  "links": [
+    {"src": "S-203.1", "dst": "F-203.1", "kind": "in-project", "note": "The fulfill() receiver-side IFulfillHelper branch (L395-428) has duplicate transferAsset calls in both catch blocks, allowing double extraction of router liquidity"},
+    {"src": "S-203.1", "dst": "F-203.2", "kind": "in-project", "note": "cancel() sender-side branch (L514) uses receivingAssetId which may not exist on the sending chain, permanently locking user funds"},
+    {"src": "S-203.2", "dst": "F-203.3", "kind": "in-project", "note": "addLiquidity (L97) transfers tokens FROM the arbitrary router parameter address, allowing anyone to credit arbitrary routers with other users' approved tokens"},
+    {"src": "S-203.5", "dst": "F-203.4", "kind": "in-project", "note": "The IFulfillHelper approval issued at L388 is not reset if addFunds reverts, leaving approved tokens stealable by a malicious callTo"},
+    {"src": "S-203.6", "dst": "F-203.5", "kind": "in-project", "note": "activeTransactionBlocks[user] grows unbounded from prepare() pushes (L209) while removeUserActiveBlocks (L567-584) iterates the full array O(n), enabling gas DoS"},
+    {"src": "S-203.4", "dst": "F-203.6", "kind": "in-project", "note": "recoverFulfillSignature (L598) and recoverCancelSignature (L616) only sign transactionId+relayerFee, not the full invariant digest, enabling signature replay"},
+    {"src": "S-203.1", "dst": "F-203.7", "kind": "in-project", "note": "prepare() only checks expiry >= MIN_TIMEOUT (L188) with no upper bound, allowing arbitrarily long fund lockup"},
+    {"src": "S-203.1", "dst": "F-203.8", "kind": "in-project", "note": "TransactionManager has no owner, no pause, no whitelist — none of the high findings have an emergency stop mechanism"},
+    {"src": "S-203.2", "dst": "F-203.9", "kind": "in-project", "note": "routerBalances uses the transferred amount parameter directly without measuring actual balance delta, breaking fee-on-transfer and rebasing tokens"},
+    {"src": "S-203.5", "dst": "F-203.10", "kind": "in-project", "note": "The IFulfillHelper approval in fulfill() uses LibERC20.approve which does not reset to 0 first, breaking USDT and similar tokens"},
+    {"src": "S-203.1", "dst": "F-203.11", "kind": "in-project", "note": "fulfill() uses > comparison for expiry (L318) while cancel() uses >= (L495, L533), creating inconsistent boundary behavior at block.timestamp"},
+    {"src": "S-203.2", "dst": "F-203.12", "kind": "in-project", "note": "addLiquidity (L88) and removeLiquidity (L113) lack zero-address validation on router/recipient parameters"}
+  ]
+}

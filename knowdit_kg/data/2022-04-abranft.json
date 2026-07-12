@@ -1,0 +1,253 @@
+{
+  "semantics": [
+    {
+      "id": "S-140.1",
+      "name": "BentoBox Vault with Rebase Share Accounting",
+      "category": "Services",
+      "definition": "A multi-asset vault (BentoBox) where users deposit ERC20 (or ETH) and receive shares. The share/elastic ratio is tracked per-token via a Rebase struct (elastic, base). Strategies earn yield on the deposited assets.",
+      "description": "BentoBox is the core vault. deposit(token, from, to, amount, share) accepts an ERC20 or ETH, computes share based on current Rebase, and credits the user's balanceOf[token][to]. withdraw debits the share, computes amount, and transfers. Strategy skim/harvest/exit allows strategies (e.g., Yearn) to invest idle assets. flashLoan lends out the entire token balance with a fee, requiring the borrower to return the principal + fee.",
+      "files": [
+        "src/contracts/BentoBoxFlat.sol (the BentoBox master)",
+        "src/contracts/interfaces/IFlashBorrower.sol"
+      ],
+      "purpose": "Provide a multi-token vault with rebase share accounting, strategy integration, and flash loans",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "transfer()",
+        "flashLoan()",
+        "setStrategy()",
+        "harvest()"
+      ],
+      "invariants": [
+        "Sum of balanceOf[token][user] == totals[token].base",
+        "totals[token].elastic <= contract's actual token balance",
+        "MINIMUM_SHARE_BALANCE prevents ratio reset"
+      ],
+      "external_calls": ["Strategy", "ERC20 tokens", "FlashLoan borrower"]
+    },
+    {
+      "id": "S-140.2",
+      "name": "Abracadabra Cauldron (NFT Collateralized Lending)",
+      "category": "Lending",
+      "definition": "A lending market where users deposit NFTs as collateral to borrow Magic Internet Money (MIM, an interest-bearing stablecoin). Collateralization ratio and liquidation threshold are enforced.",
+      "description": "CauldronV2 (or similar) accepts whitelisted NFT collections as collateral. Users deposit NFT, borrow MIM against it. Interest accrues over time. If the borrower's debt exceeds the borrow limit (based on NFT floor price from oracle), the position is liquidatable. Liquidation transfers the NFT to the liquidator and burns the MIM debt.",
+      "files": [
+        "src/contracts/CauldronV2.sol (referenced, may be in dependencies)",
+        "src/contracts/NFTPair.sol (referenced)",
+        "src/contracts/NFTPairWithOracle.sol (referenced)"
+      ],
+      "purpose": "Provide NFT-collateralized lending with MIM stablecoin",
+      "key_functions": [
+        "addCollateral()",
+        "removeCollateral()",
+        "borrow()",
+        "repay()",
+        "liquidate()",
+        "setOracle()"
+      ],
+      "invariants": [
+        "Borrow amount <= NFT floor price * borrowLimit",
+        "NFT ownership belongs to borrower until liquidation"
+      ],
+      "external_calls": ["NFT collection (ERC721)", "MIM (ERC20)", "Floor price oracle", "BentoBox (for MIM custody)"]
+    },
+    {
+      "id": "S-140.3",
+      "name": "NFTPair (Soul-Bound NFT Lending Position)",
+      "category": "Lending",
+      "definition": "A pair NFT that represents a specific (NFT, MIM) borrow position. NFTPair mints a pair NFT to the borrower when they deposit an NFT and borrow. The pair NFT can be traded, transferring the underlying position.",
+      "description": "NFTPair and NFTPairWithOracle extend the soul-bound pattern. Each pair NFT represents one borrow position. Transferring the pair NFT transfers the (NFT collateral, MIM debt) bundle. The pair NFT is minted with a signature from the borrower (signed off-chain). An oracle is used for floor pricing.",
+      "files": [
+        "src/contracts/NFTPair.sol (referenced)",
+        "src/contracts/NFTPairWithOracle.sol (referenced)"
+      ],
+      "purpose": "Provide tradeable NFT-collateralized lending positions",
+      "key_functions": [
+        "mint()",
+        "burn()",
+        "swap()",
+        "redeem()"
+      ],
+      "invariants": [
+        "Each pair NFT corresponds to exactly one (NFT, MIM) position",
+        "Pair NFT holder can claim underlying via redeem"
+      ],
+      "external_calls": ["NFT collection", "MIM", "Cauldron", "Oracle"]
+    },
+    {
+      "id": "S-140.4",
+      "name": "Magic Internet Money (MIM) Stablecoin",
+      "category": "Stablecoin",
+      "definition": "An interest-bearing stablecoin minted via Abracadabra's Cauldron lending markets. MIM is pegged to USDC and accrues interest from borrowers.",
+      "description": "MIM.sol is a standard ERC20 with mint/burn controlled by Cauldron contracts. Each Cauldron can mint MIM against its accepted collateral. Total MIM supply tracks total borrowed amount across all Cauldrons.",
+      "files": [
+        "src/contracts/MIM.sol (referenced)",
+        "src/contracts/interfaces/IMIM.sol"
+      ],
+      "purpose": "Provide a stablecoin for Abracadabra lending markets",
+      "key_functions": ["mint()", "burn()"],
+      "invariants": ["Total MIM supply == sum of borrowed across Cauldrons"],
+      "external_calls": ["Cauldron (mint/burn)"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-140.1",
+      "title": "Empty address from ecrecover not checked — attacker can forge signatures for NFTPair mint",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NFTPair.mint (referenced via audit) accepts a signature and uses ecrecover to get the signer. If the signature is invalid (e.g., all zeros), ecrecover returns address(0). The contract does not check `recovered != address(0)`, so an attacker can submit a zero-signature, ecrecover returns 0, and the contract treats it as the legitimate borrower (or fails open). For NFTPair, this allows the attacker to mint pair NFTs against any (NFT, MIM) position. Recommend: always check recovered != address(0) and != borrower address.",
+      "files": [
+        "src/contracts/NFTPair.sol (referenced)",
+        "src/contracts/NFTPairWithOracle.sol (referenced)"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-24, H-25, H-26. Recommended fix: require(recovered != address(0) && recovered == expectedBorrower)."
+    },
+    {
+      "id": "F-140.2",
+      "title": "NFTPair.collateral NFT can be stolen via missing access control on transfer/withdraw",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NFTPair's transfer/withdraw logic for the underlying collateral NFT does not verify that msg.sender is the pair NFT holder. An attacker can call the function directly to transfer the underlying NFT out of the pair, leaving the pair NFT owner with no collateral. Recommend: require msg.sender == pairNFTOwner or use onlyPair modifier.",
+      "files": [
+        "src/contracts/NFTPair.sol (referenced)",
+        "src/contracts/NFTPairWithOracle.sol (referenced)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-22, H-23, H-27. Recommended fix: add onlyPairNFTOwner modifier."
+    },
+    {
+      "id": "F-140.3",
+      "title": "Oracle can be manipulated by lender to undervalue NFT — borrower liquidated unfairly",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NFTPairWithOracle uses an oracle (Chainlink or similar) to value the NFT collateral. If the oracle is manipulable (e.g., based on a low-liquidity Uniswap pool, or a TWAP that can be skewed via flash loan), a lender can manipulate the price down just before liquidation, triggering unfair liquidation of the borrower's NFT at a low price. Recommend: use a robust oracle (Chainlink, multi-sig), or require TWAP over a long window.",
+      "files": [
+        "src/contracts/NFTPairWithOracle.sol (referenced)"
+      ],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-37. Recommended fix: use Chainlink or TWAP with long window."
+    },
+    {
+      "id": "F-140.4",
+      "title": "BentoBox.flashLoan reentrancy allows draining strategy assets via re-borrow",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "BentoBox.flashLoan transfers tokens to the borrower, then calls borrower.onFlashLoan. The borrower can re-enter flashLoan (or other functions) before the fee check. For strategies that hold BentoBox deposits, the reentrancy can be used to drain the strategy's underlying. Recommend: use nonReentrant and update accounting before external call.",
+      "files": ["src/contracts/BentoBoxFlat.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: add nonReentrant and CEI ordering."
+    },
+    {
+      "id": "F-140.5",
+      "title": "Fee balance of all NFTPair clones can be drained by attacker via fee-on-transfer tokens",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NFTPair clones track a fee balance for protocol revenue. An attacker can use a fee-on-transfer token to deposit, where the actual received amount is less than the recorded amount. The mismatch allows the attacker to withdraw more than they deposited, draining the fee balance. Recommend: track only actual balance changes via balanceOf delta, or reject fee-on-transfer tokens.",
+      "files": [
+        "src/contracts/NFTPair.sol (referenced)",
+        "src/contracts/NFTPairWithOracle.sol (referenced)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-36, H-39, H-41. Recommended fix: use balance-delta accounting; reject fee-on-transfer tokens."
+    },
+    {
+      "id": "F-140.6",
+      "title": "It is possible to burn tokens from another user via unprotected burn function",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NFTPair.burn (referenced) is callable by any user, not just the pair NFT holder. An attacker can call burn() on a pair NFT they do not own, burning the (NFT, MIM) position. The NFT and MIM are lost (or sent to address(0)). Recommend: require msg.sender == pairNFTOwner, or use onlyPair modifier.",
+      "files": [
+        "src/contracts/NFTPair.sol (referenced)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-18. Recommended fix: require(msg.sender == pairNFTOwner)."
+    },
+    {
+      "id": "F-140.7",
+      "title": "It is possible to transfer asset funds of NFTPair to attacker via unprotected transfer",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NFTPair's underlying asset transfer function does not check that msg.sender is authorized. An attacker can call the function to transfer the pair's MIM or other tokens to themselves. The pair NFT owner loses their claim. Recommend: add access control to the underlying transfer function.",
+      "files": [
+        "src/contracts/NFTPair.sol (referenced)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-27, H-17. Recommended fix: restrict to pair NFT holder or owner."
+    },
+    {
+      "id": "F-140.8",
+      "title": "BentoBox deposit accepts deflationary tokens without balance check — accounting drift",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "BentoBox.deposit accepts any ERC20 token. For deflationary tokens (e.g., PAXG with transfer fee), the actual received amount is less than the transferFrom amount. The accounting records the full amount, but the contract holds less. Subsequent withdrawals fail when balance < recorded amount. Recommend: query balanceOf before and after transfer, use the delta.",
+      "files": ["src/contracts/BentoBoxFlat.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-41. Recommended fix: use balance-delta accounting."
+    },
+    {
+      "id": "F-140.9",
+      "title": "Strategy skim can be griefed — attacker deposits then immediately harvests to extract value",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "BentoBox.setStrategy allows anyone to set the strategy for a token (if no strategy is set). After setStrategy, the strategy's skim is called with the entire BentoBox balance. An attacker can sandwich this by depositing a small amount, calling setStrategy (which triggers skim), and harvesting the skim yield to themselves. Recommend: restrict setStrategy to governance, or harvest skim to BentoBox.",
+      "files": ["src/contracts/BentoBoxFlat.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: restrict setStrategy to governance, or queue skim with rewards to BentoBox."
+    },
+    {
+      "id": "F-140.10",
+      "title": "MINIMUM_SHARE_BALANCE check can be bypassed via batched withdraw — share ratio resets",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "BentoBox.withdraw requires total.base >= MINIMUM_SHARE_BALANCE || total.base == 0. A user with multiple positions can withdraw in a way that leaves exactly MINIMUM_SHARE_BALANCE - 1, which the next deposit then 'resets' the ratio because toBase with elastic=0 returns amount. Subsequent depositors get 0 shares. Recommend: enforce a stricter invariant or use virtual shares.",
+      "files": ["src/contracts/BentoBoxFlat.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use virtual shares offset, or require total.base > 0 after each operation."
+    }
+  ],
+  "links": [
+    {"src": "S-140.3", "dst": "F-140.1", "kind": "in-project", "note": "NFTPair.mint uses ecrecover without checking address(0), allowing signature forgery."},
+    {"src": "S-140.3", "dst": "F-140.2", "kind": "in-project", "note": "NFTPair's collateral NFT transfer lacks access control, allowing theft of the underlying NFT."},
+    {"src": "S-140.3", "dst": "F-140.3", "kind": "in-project", "note": "NFTPairWithOracle's price oracle can be manipulated by the lender to trigger unfair liquidations."},
+    {"src": "S-140.1", "dst": "F-140.4", "kind": "in-project", "note": "BentoBox.flashLoan is reentrant, allowing the borrower to re-borrow and drain strategy assets."},
+    {"src": "S-140.3", "dst": "F-140.5", "kind": "in-project", "note": "NFTPair clones' fee balance can be drained via fee-on-transfer tokens."},
+    {"src": "S-140.3", "dst": "F-140.6", "kind": "in-project", "note": "NFTPair.burn is unprotected, allowing anyone to burn a pair NFT and lose the position."},
+    {"src": "S-140.3", "dst": "F-140.7", "kind": "in-project", "note": "NFTPair's underlying asset transfer is unprotected, allowing theft of pair funds."},
+    {"src": "S-140.1", "dst": "F-140.8", "kind": "in-project", "note": "BentoBox.deposit accepts deflationary tokens without balance-delta, causing accounting drift."},
+    {"src": "S-140.1", "dst": "F-140.9", "kind": "in-project", "note": "BentoBox.setStrategy can be griefed to extract skim yield via sandwich attack."},
+    {"src": "S-140.1", "dst": "F-140.10", "kind": "in-project", "note": "BentoBox.MINIMUM_SHARE_BALANCE can be bypassed via batched withdraw, resetting the share ratio."}
+  ]
+}

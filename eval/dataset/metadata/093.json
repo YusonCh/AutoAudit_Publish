@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-093",
+  "source_path": "093.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n// Archetype: YieldAggregator\n// Vulnerability: slippage_zero - minAmountOut=0\n\ninterface IERC20 { function balanceOf(address) external view returns (uint256); function approve(address, uint256) external returns (bool); }\ninterface IRouter { function swapExactTokensForTokens(uint256, uint256, address[] calldata, address, uint256) external returns (uint256[] memory); }\n\ncontract YieldAggregator_slippage_zero_093 {\n    address public want;\n    constructor(address _w) { want = _w; }\n    // [VULN]: minAmountOut hardcoded to 0 - no slippage protection\n    function harvest(address router, address[] calldata path) external {\n        uint256 bal = IERC20(want).balanceOf(address(this));\n        IERC20(want).approve(router, bal);\n        IRouter(router).swapExactTokensForTokens(bal, 0, path, address(this), block.timestamp + 300);\n    }\n}",
+  "solidity_version": "^0.8.24",
+  "vulnerabilities": [
+    {
+      "vuln_type": "slippage_zero",
+      "severity": "medium",
+      "cwe_id": "CWE-841",
+      "description": "minAmountOut=0 allows unlimited slippage",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "YieldAggregator",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. minAmountOut=0 allows unlimited slippage."
+}

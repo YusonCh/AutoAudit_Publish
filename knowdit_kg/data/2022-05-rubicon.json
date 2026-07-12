@@ -1,0 +1,206 @@
+{
+  "semantics": [
+    {
+      "id": "S-145.1",
+      "name": "Rubicon Order Book Market (P2P DEX)",
+      "category": "Dexes",
+      "definition": "A peer-to-peer order book for ERC20 tokens. Users post offers (pay_amt of pay_gem for buy_amt of buy_gem) and takers buy from those offers. Matching is optionally enabled to sort and match against best price.",
+      "description": "RubiconMarket.sol stores offers in offers[id] mapping with OfferInfo struct (pay_amt, pay_gem, buy_amt, buy_gem, owner, timestamp). offer() pulls tokens into escrow. buy() executes a taker trade against an offer. cancel() refunds the maker. With matchingEnabled, offers are kept in a sorted linked list (best_offer, _rank) and a hidden list (_hide) for efficient matching.",
+      "files": [
+        "src/contracts/RubiconMarket.sol",
+        "src/contracts/BathHouse.sol",
+        "src/contracts/BathToken.sol"
+      ],
+      "purpose": "Provide a fully on-chain order book DEX for ERC20 pairs",
+      "key_functions": [
+        "offer()",
+        "buy()",
+        "cancel()",
+        "insert()",
+        "hide()",
+        "sort()" 
+      ],
+      "invariants": [
+        "Sum of offer amounts <= contract token balance",
+        "Sorted linked list maintains price priority",
+        "cancel returns the full pay_amt to the maker"
+      ],
+      "external_calls": ["ERC20 tokens", "BathHouse (strategy routing)", "Aqueduct (fee distribution)"]
+    },
+    {
+      "id": "S-145.2",
+      "name": "BathHouse Strategy Vault",
+      "category": "Yield",
+      "definition": "A vault that routes idle liquidity from RubiconMarket into yield strategies (e.g., Compound, Aave). Each token has a strategy contract that holds the deposited assets.",
+      "description": "BathHouse.sol manages per-token strategy contracts. deposit/withdraw routes funds between RubiconMarket escrow and the strategy. The strategy earns yield which accrues to the protocol (and indirectly to liquidity providers via fees).",
+      "files": ["src/contracts/BathHouse.sol"],
+      "purpose": "Route idle liquidity from RubiconMarket into yield strategies",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "setStrategy()",
+        "harvest()"
+      ],
+      "invariants": [
+        "Sum of (RubiconMarket balance + BathHouse balance) == total deposits"
+      ],
+      "external_calls": ["Strategy (Compound, Aave)", "RubiconMarket"]
+    },
+    {
+      "id": "S-145.3",
+      "name": "Aqueduct Fee Distribution",
+      "category": "Yield",
+      "definition": "A fee distribution module that takes a BPS cut from each taker trade and distributes it to makers and takers per a configurable weight.",
+      "description": "Aqueduct.sol holds collected fees and distributes them to makers (based on offer id) and takers (based on msg.sender) via distributeToMakerAndTaker. The ratio is set by governance.",
+      "files": ["src/contracts/Aqueduct.sol (referenced)"],
+      "purpose": "Distribute trading fees to makers and takers",
+      "key_functions": ["distributeToMakerAndTaker()", "setRatio()"],
+      "invariants": ["Sum of distributions per trade == feeBPS * tradeValue"],
+      "external_calls": ["RubiconMarket"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-145.1",
+      "title": "buy() rounds down spend — maker receives less pay_gem than expected",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "RubiconMarket.buy computes spend = mul(quantity, buy_amt) / pay_amt. Division truncates, so the maker receives slightly less pay_gem than the quantity warrants. Across many small trades, the rounding loss accumulates and takers extract more buy_gem than they paid for. Recommend: round up spend to favor maker, or use a more precise pricing model.",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: round up spend; or use a fixed-point representation."
+    },
+    {
+      "id": "F-145.2",
+      "title": "feeBPS is set without max cap — admin can drain via fees",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "RubiconMarket.feeBPS is set by admin without an upper bound. A malicious or compromised admin can set feeBPS to 100% (10000 BPS), capturing the entire trade value on every buy(). Takers cannot trade profitably, and the protocol extracts all value. Recommend: cap feeBPS at MAX_FEE_BPS (e.g., 1000 = 10%).",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require feeBPS <= MAX_FEE_BPS."
+    },
+    {
+      "id": "F-145.3",
+      "title": "cancel() refunds via transfer — reentrancy via token callback",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "RubiconMarket.cancel deletes the offer THEN calls pay_gem.transfer. The delete happens first, but the contract still holds the tokens. A malicious token (with transfer hook) can re-enter buy() or offer() before the cancel completes. Recommend: use nonReentrant and CEI ordering.",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: nonReentrant + check-effects-interactions."
+    },
+    {
+      "id": "F-145.4",
+      "title": "offer() accepts fee-on-transfer tokens — accounting drift",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "RubiconMarket.offer() pulls pay_amt via pay_gem.transferFrom. For fee-on-transfer tokens, the actual received amount is less than pay_amt. The maker's offer is recorded with pay_amt, but the contract holds less. Subsequent buy() transfers the full buy_amt but pays only the recorded (inflated) pay_amt — actually less. The market loses value. Recommend: use balance-delta or reject FoT tokens.",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: reject FoT tokens; or balance-delta accounting."
+    },
+    {
+      "id": "F-145.5",
+      "title": "_next_id() can collide with existing offer IDs — overwrite",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "RubiconMarket._next_id increments a counter. If the counter is reset (e.g., via proxy upgrade) or wraps around, the new id may match an existing offer's id. offers[id] = info overwrites the existing offer, stealing the maker's tokens. Recommend: use a monotonically-increasing nonce per offerer, or revert on collision.",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use offerer + nonce; revert on id collision."
+    },
+    {
+      "id": "F-145.6",
+      "title": "Matching engine best_offer can be set incorrectly — taker gets worse price",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "RubiconMarket's _sort/_unsort maintain a sorted linked list of offers by price. When inserting, the algorithm may skip a better offer or place the new offer in the wrong position, causing takers to fill a worse price. The maker can sandwich by inserting in a position that fattens their fill rate. Recommend: enforce invariant best_offer is the actual best price after every operation.",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: invariant check; use a sorted-by-price red-black tree."
+    },
+    {
+      "id": "F-145.7",
+      "title": "BathHouse.setStrategy can be set to a malicious strategy — drain",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "BathHouse.setStrategy(address strategy) (owner-only) replaces the strategy for a token. A malicious strategy can refuse to withdraw or steal funds. Recommend: timelock on setStrategy, or whitelist strategies.",
+      "files": ["src/contracts/BathHouse.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: timelock on setStrategy; whitelist."
+    },
+    {
+      "id": "F-145.8",
+      "title": "Aqueduct distribution can be reentered — double-claim",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "Aqueduct.distributeToMakerAndTaker is called from buy(). If the maker or taker is a contract with receive/fallback that re-enters distributeToMakerAndTaker (or buy()), the same fee is distributed twice. Recommend: use nonReentrant and update accounting before transfer.",
+      "files": ["src/contracts/Aqueduct.sol (referenced)"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: nonReentrant + CEI."
+    },
+    {
+      "id": "F-145.9",
+      "title": "BathToken share price manipulation via deposit/withdraw order — vault inflation",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "BathToken (the LP share token of BathHouse) uses a per-share price model similar to ERC4626. An attacker can deposit a small amount to inflate the share price (donation attack), then withdraw to capture the inflated value. Recommend: use virtual shares offset, or revert on first deposit.",
+      "files": ["src/contracts/BathToken.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: virtual shares (ERC4626-style)."
+    },
+    {
+      "id": "F-145.10",
+      "title": "synchronized modifier is not enforced when matchingEnabled is false — reentrancy",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "RubiconMarket's offer(), buy(), cancel() use the synchronized modifier (locked bool). However, the overrides in lines 612-693 explicitly re-check require(!locked) but don't set locked. The synchronized modifier is applied only to super.offer / super.buy / super.cancel. When matchingEnabled is false, the override does not lock, allowing concurrent reentrancy. Recommend: ensure locked is set in all paths.",
+      "files": ["src/contracts/RubiconMarket.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: ensure locked is set in all entry points."
+    }
+  ],
+  "links": [
+    {"src": "S-145.1", "dst": "F-145.1", "kind": "in-project", "note": "RubiconMarket.buy rounds down spend, causing maker to receive slightly less than warranted."},
+    {"src": "S-145.1", "dst": "F-145.2", "kind": "in-project", "note": "RubiconMarket.feeBPS is uncapped, allowing admin to drain via fees."},
+    {"src": "S-145.1", "dst": "F-145.3", "kind": "in-project", "note": "RubiconMarket.cancel() is reentrant via token callback before refund."},
+    {"src": "S-145.1", "dst": "F-145.4", "kind": "in-project", "note": "RubiconMarket.offer() accepts fee-on-transfer tokens, causing accounting drift."},
+    {"src": "S-145.1", "dst": "F-145.5", "kind": "in-project", "note": "RubiconMarket._next_id can collide with existing offer IDs, allowing offer overwrite."},
+    {"src": "S-145.1", "dst": "F-145.6", "kind": "in-project", "note": "Matching engine best_offer placement can be incorrect, allowing makers to sandwich takers."},
+    {"src": "S-145.2", "dst": "F-145.7", "kind": "in-project", "note": "BathHouse.setStrategy can replace strategy with a malicious one, draining funds."},
+    {"src": "S-145.3", "dst": "F-145.8", "kind": "in-project", "note": "Aqueduct.distributeToMakerAndTaker is reentrant, allowing double-claim of fees."},
+    {"src": "S-145.2", "dst": "F-145.9", "kind": "in-project", "note": "BathToken share price can be inflated via donation attack, draining subsequent LPs."},
+    {"src": "S-145.1", "dst": "F-145.10", "kind": "in-project", "note": "RubiconMarket's synchronized modifier is not enforced when matchingEnabled is false, allowing reentrancy."}
+  ]
+}

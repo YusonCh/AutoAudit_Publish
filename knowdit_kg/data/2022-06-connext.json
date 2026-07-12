@@ -1,0 +1,217 @@
+{
+  "semantics": [
+    {
+      "id": "S-148.1",
+      "name": "Connext Diamond Bridge Facets",
+      "category": "Cross Chain",
+      "definition": "A Diamond-pattern cross-chain bridge. The Diamond is composed of multiple facets (BridgeFacet, AssetFacet, etc.) each implementing a specific set of functions. xcall initiates a cross-chain transfer; execute settles it on the destination.",
+      "description": "Connext Diamond (contracts/core/connext/facets). BridgeFacet.sol handles xcall/execute/bumpTransfer. AssetFacet.sol manages adopted assets (e.g., wrapping/unwrapping). BaseConnextFacet.sol stores shared state (domain, router liquidity). xcall locks tokens on origin, emits a message; the relayer picks up the message, calls execute on the destination which mints/unlocks tokens.",
+      "files": [
+        "src/contracts/contracts/core/connext/facets/BridgeFacet.sol",
+        "src/contracts/contracts/core/connext/facets/AssetFacet.sol",
+        "src/contracts/contracts/core/connext/facets/BaseConnextFacet.sol",
+        "src/contracts/contracts/core/connext/libraries/SwapUtils.sol (referenced)"
+      ],
+      "purpose": "Provide a generalized cross-chain bridge with diamond pattern",
+      "key_functions": [
+        "xcall()",
+        "execute()",
+        "bumpTransfer()",
+        "forceUpdateSlippage()",
+        "setAsset()"
+      ],
+      "invariants": [
+        "transfers[transferId].status transitions New -> Executed/Reconciled",
+        "Sum of adopted asset balance >= sum of pending transfers"
+      ],
+      "external_calls": ["Relayer", "Destination bridge", "Adopted asset", "Swap (Uniswap/Curve)"]
+    },
+    {
+      "id": "S-148.2",
+      "name": "Connext Promise Router",
+      "category": "Cross Chain",
+      "definition": "A module that holds the user's funds in escrow and releases them when the cross-chain message is fulfilled (or refunds on timeout).",
+      "description": "PromiseRouter.sol holds the user's funds in escrow for the duration of the cross-chain transfer. The router tracks outstanding promises and exposes claim/refund functions for the relayer and the user. The router is shared across all bridges on the same domain.",
+      "files": ["src/contracts/contracts/core/promise/PromiseRouter.sol (referenced)"],
+      "purpose": "Escrow user funds during cross-chain transfer",
+      "key_functions": [
+        "newTransfer()",
+        "claim()",
+        "refund()",
+        "forceUpdateSlippage()"
+      ],
+      "invariants": [
+        "Sum of pending promises == contract balance"
+      ],
+      "external_calls": ["BridgeFacet", "AssetFacet"]
+    },
+    {
+      "id": "S-148.3",
+      "name": "Connext Relayer Fee Model",
+      "category": "Services",
+      "definition": "A module that computes the relayer fee (in native gas token) for a cross-chain transfer based on gas price, destination domain, and message size.",
+      "description": "relayer-fee/RelayerFee.sol reads gas oracle prices per destination domain. getRelayerFee(destination, gasLimit, messageBody) returns the fee in the origin's gas token. The fee is paid in msg.value to xcall.",
+      "files": ["src/contracts/contracts/core/relayer-fee/RelayerFee.sol (referenced)"],
+      "purpose": "Compute the relayer fee for a cross-chain transfer",
+      "key_functions": ["getRelayerFee()", "setGasPrice()"],
+      "invariants": ["fee >= 0; fee <= msg.value"],
+      "external_calls": ["Gas oracle"]
+    },
+    {
+      "id": "S-148.4",
+      "name": "Connext Sponsor Vault",
+      "category": "Services",
+      "definition": "A vault that allows a sponsor (e.g., a relayer) to pre-fund transfer fees. The sponsor receives a tokenized claim on the user's transfer in exchange for the fee.",
+      "description": "SponsorVault.sol accepts msg.value from a sponsor. The sponsor then calls sponsorTransfer to assign the fee to a specific transfer. The user can later claim the sponsored fee (or the sponsor can cancel and reclaim).",
+      "files": ["src/contracts/contracts/core/sponsor/SponsorVault.sol (referenced)"],
+      "purpose": "Pre-fund cross-chain transfer fees on behalf of users",
+      "key_functions": ["sponsorTransfer()", "claim()", "cancel()"],
+      "invariants": ["Sum of sponsored fees <= contract balance"],
+      "external_calls": ["BridgeFacet"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-148.1",
+      "title": "BridgeFacet is prone to lock user's ether by mistake — receive() without payout",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "BridgeFacet has a receive() function that accepts ETH, but the ETH is not credited to any user's balance. If a user sends ETH directly to the facet (instead of via xcall), the ETH is locked. Recommend: remove receive() or track per-user ETH deposits.",
+      "files": ["src/contracts/contracts/core/connext/facets/BridgeFacet.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-67, H-69. Recommended fix: remove receive() or track deposits."
+    },
+    {
+      "id": "F-148.2",
+      "title": "PromiseRouter is prone to lock user's ether by mistake — same as BridgeFacet",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "PromiseRouter.sol has a similar receive() bug, locking user ETH. Recommend: remove receive() or track deposits.",
+      "files": ["src/contracts/contracts/core/promise/PromiseRouter.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-67. Recommended fix: remove receive() or track deposits."
+    },
+    {
+      "id": "F-148.3",
+      "title": "Arbitrary localDomain change — bridge can be repointed to a different domain",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "BridgeFacet.setDomain (admin-only) updates s.domain (localDomain). An attacker who compromises admin can change localDomain to a wrong value, causing xcall to operate against the wrong domain. Recommend: timelock + multi-sig on setDomain.",
+      "files": ["src/contracts/contracts/core/connext/facets/BridgeFacet.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-72. Recommended fix: timelock + multi-sig."
+    },
+    {
+      "id": "F-148.4",
+      "title": "Integer overflow in router balances — wrong accounting",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "BridgeFacet's router liquidity tracking (add/remove liquidity) does not use checked arithmetic. For large amounts, the addition overflows, and the tracked balance is wrong. Subsequent withdrawals return more than available. Recommend: use checked_add/checked_sub (or Solidity 0.8.x which reverts).",
+      "files": ["src/contracts/contracts/core/connext/facets/BridgeFacet.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-70. Recommended fix: checked arithmetic."
+    },
+    {
+      "id": "F-148.5",
+      "title": "Contracts without GAP can lead to upgrade disaster — storage collision",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "BridgeFacet and other Connext facets are upgradeable but lack __gap storage. When a new facet is added or an existing facet is upgraded, the storage layout can collide, corrupting data. Recommend: add __gap[] to all upgradeable facets.",
+      "files": ["src/contracts/contracts/core/connext/facets/BridgeFacet.sol"],
+      "cwe": "CWE-1188",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-66. Recommended fix: add __gap[] to facets."
+    },
+    {
+      "id": "F-148.6",
+      "title": "Malicious relayer could exploit sponsor vaults — front-run sponsorTransfer",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "SponsorVault.sponsorTransfer(msg.sender, transferId) is callable by anyone. A malicious relayer can front-run the user's xcall with sponsorTransfer, claiming the sponsored fee and then not delivering the cross-chain message. The user pays the fee but the transfer does not execute. Recommend: restrict sponsorTransfer to the user or trusted relayer.",
+      "files": ["src/contracts/contracts/core/sponsor/SponsorVault.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-234. Recommended fix: restrict sponsorTransfer."
+    },
+    {
+      "id": "F-148.7",
+      "title": "Oracle price could not be fresh in ConnextPriceOracle — stale price in swap",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ConnextPriceOracle reads latestAnswer (deprecated). Stale prices pass the check, leading to incorrect swap outputs. Recommend: use latestRoundData with updatedAt check.",
+      "files": ["src/contracts/contracts/core/shared/ConnextPriceOracle.sol (referenced)"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-60. Recommended fix: latestRoundData + updatedAt."
+    },
+    {
+      "id": "F-148.8",
+      "title": "Denial of service with tokens with > 18 decimals — overflow",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "BridgeFacet assumes the adopted asset has 18 decimals. Tokens with > 18 decimals (e.g., YAM-V2 with 24 decimals) cause overflow in the accounting math. Recommend: normalize decimals on xcall or reject non-standard tokens.",
+      "files": ["src/contracts/contracts/core/connext/facets/BridgeFacet.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-61. Recommended fix: normalize decimals."
+    },
+    {
+      "id": "F-148.9",
+      "title": "Owner can burn any amount of BridgeToken from any address — fund loss",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "BridgeToken (the wrapped token) has an owner-only burnFrom function. A compromised owner can burn any user's balance, removing their claim. Recommend: restrict burnFrom to specific operations (e.g., bridge reconciliation only).",
+      "files": ["src/contracts/contracts/core/shared/BridgeToken.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-63. Recommended fix: restrict burnFrom."
+    },
+    {
+      "id": "F-148.10",
+      "title": "Owner can mint any amount of BridgeToken to an arbitrary address — inflation",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "BridgeToken has an owner-only mint function. A compromised owner can mint unlimited tokens to themselves, then bridge out, diluting the bridge's liquidity. Recommend: cap mint or remove owner-mint.",
+      "files": ["src/contracts/contracts/core/shared/BridgeToken.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-64. Recommended fix: cap mint or remove."
+    }
+  ],
+  "links": [
+    {"src": "S-148.1", "dst": "F-148.1", "kind": "in-project", "note": "BridgeFacet has a receive() that locks ETH without crediting any user."},
+    {"src": "S-148.2", "dst": "F-148.2", "kind": "in-project", "note": "PromiseRouter has the same receive() bug, locking user ETH."},
+    {"src": "S-148.1", "dst": "F-148.3", "kind": "in-project", "note": "Arbitrary localDomain change can repoint the bridge to a wrong domain."},
+    {"src": "S-148.1", "dst": "F-148.4", "kind": "in-project", "note": "Router liquidity tracking overflows on large amounts, causing accounting drift."},
+    {"src": "S-148.1", "dst": "F-148.5", "kind": "in-project", "note": "Facets lack __gap storage, allowing collisions on upgrade."},
+    {"src": "S-148.4", "dst": "F-148.6", "kind": "in-project", "note": "Malicious relayer can exploit SponsorVault.sponsorTransfer to claim fees without delivering messages."},
+    {"src": "S-148.3", "dst": "F-148.7", "kind": "in-project", "note": "ConnextPriceOracle uses deprecated latestAnswer, allowing stale prices in swaps."},
+    {"src": "S-148.1", "dst": "F-148.8", "kind": "in-project", "note": "BridgeFacet assumes 18-decimal assets, overflowing for tokens with more decimals."},
+    {"src": "S-148.1", "dst": "F-148.9", "kind": "in-project", "note": "BridgeToken owner can burn any user's balance, removing their claim."},
+    {"src": "S-148.1", "dst": "F-148.10", "kind": "in-project", "note": "BridgeToken owner can mint unlimited tokens, inflating supply."}
+  ]
+}

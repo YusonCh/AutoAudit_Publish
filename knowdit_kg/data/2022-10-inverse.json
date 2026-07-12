@@ -1,0 +1,327 @@
+{
+  "_trace": {
+    "project": "2022-10-inverse",
+    "audit_date": "2022-10",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-10-inverse/src/src/BorrowController.sol",
+        "lines": 50,
+        "purpose": "50-line BorrowController. allowlist + tx.origin==msg.sender EOA bypass."
+      },
+      {
+        "path": "c4_data/contracts/2022-10-inverse/src/src/DBR.sol",
+        "lines": 390,
+        "purpose": "DolaBorrowingRights ERC20. accrueDueTokens, permit (chainId in DOMAIN_SEPARATOR, no s check), setOperator (single-step), addMarket (no removeMarket), operator/minters/markets/debts state."
+      },
+      {
+        "path": "c4_data/contracts/2022-10-inverse/src/src/Fed.sol",
+        "lines": 144,
+        "purpose": "Fed. expansion/contraction/takeProfit/getProfit. require(amount <= supply) prevents burn profits. takeProfit requires market.recall of cash."
+      }
+    ],
+    "key_architecture_observations": [
+      "Three thin contracts: BorrowController (allowlist + EOA bypass), DolaBorrowingRights (ERC20 + debts + permit), Fed (DOLA supply mgr).",
+      "DBR's permit has chainId in DOMAIN_SEPARATOR (DOMAIN_SEPARATOR() returns INITIAL_DOMAIN_SEPARATOR or computeDomainSeparator() with current chainId). Good. But ecrecover used directly without checking s in lower half — signature malleability.",
+      "DBR has no removeMarket. The 'markets cannot be removed' comment locks in centralization risk: a malicious market cannot be removed, and adding a bad market cannot be undone.",
+      "DBR's setOperator is single-step. BorrowController also single-step.",
+      "Fed.takeProfit: marketValue = dola.balanceOf(market) + market.totalDebt(). If balanceOf(market)==0 (all DOLA lent out), marketValue = totalDebt which is accounts-receivable not cash. takeProfit then calls market.recall(profit) which tries to pull cash; if no cash, recall reverts. So takeProfit fails on a market with no DOLA liquidity.",
+      "Fed.contraction requires amount <= supplies[market] to prevent burning profits, but this same check is missing in takeProfit (takeProfit uses marketValue - supply which can be larger than the actual cash in market)."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-160.1",
+      "name": "Inverse BorrowController (Allowlist + EOA bypass)",
+      "category": "Lending",
+      "definition": "A market-side controller that gates which addresses can interact with a market. Used as a hook in markets' borrow function. Allows tx.origin == msg.sender (EOA) or contractAllowlist[msg.sender].",
+      "description": "BorrowController.sol (50 lines). borrowAllowed(msgSender, ..., amount) returns true if msgSender is an EOA (tx.origin == msg.sender) or is in contractAllowlist. setOperator is single-step onlyOperator. allow/deny modify contractAllowlist.",
+      "files": [
+        "src/src/BorrowController.sol"
+      ],
+      "purpose": "Provide borrow allowlist + EOA bypass for markets",
+      "key_functions": [
+        "borrowAllowed()",
+        "allow()",
+        "deny()",
+        "setOperator()"
+      ],
+      "invariants": [
+        "Only operator can modify contractAllowlist"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-160.2",
+      "name": "Inverse DolaBorrowingRights (DBR time-decay ERC20)",
+      "category": "Services",
+      "definition": "An ERC20 token (DBR) representing borrowing rights. DBR is exhausted at 1 DBR per 1 DOLA of debt per year. balanceOf returns the current balance minus accrued DBR debt. accrueDueTokens is called by markets to settle the user's debt accrual.",
+      "description": "DolaBorrowingRights (288 lines). Has: name, symbol, decimals(18), operator, pendingOperator (two-step), totalDueTokensAccrued, replenishmentPriceBps, balances, allowance, INITIAL_CHAIN_ID, INITIAL_DOMAIN_SEPARATOR, nonces, minters, markets (no remove!), debts (per user), dueTokensAccrued, lastUpdated. Functions: setPendingOperator/claimOperator (two-step for operator), setReplenishmentPriceBps, addMinter/removeMinter, addMarket (no removeMarket), totalSupply, balanceOf (computes current balance minus accrued), deficitOf, signedBalanceOf, approve/transfer/transferFrom (uses unchecked in to, balanceOf check before subtracting), permit (ecrecover with chainId in DOMAIN_SEPARATOR, no s check), invalidateNonce, DOMAIN_SEPARATOR (recomputes if chainId changed), computeDomainSeparator, accrueDueTokens (updates dueTokensAccrued and lastUpdated), accrueDueTokensFromBorrow (onBorrow), onForceReplenish, onRepay, onAddMarket, onRemoveMarket (commented 'cannot be removed in practice').",
+      "files": [
+        "src/src/DBR.sol"
+      ],
+      "purpose": "Provide time-decaying borrowing rights ERC20",
+      "key_functions": [
+        "accrueDueTokens()",
+        "accrueDueTokensFromBorrow()",
+        "onForceReplenish()",
+        "onRepay()",
+        "addMarket()",
+        "addMinter()",
+        "removeMinter()",
+        "permit()",
+        "setPendingOperator()",
+        "claimOperator()"
+      ],
+      "invariants": [
+        "balanceOf(user) + dueTokensAccrued[user] + (block.timestamp - lastUpdated[user]) * debts[user] / 365 days == balances[user]",
+        "Total DBR supply = _totalSupply - totalDueTokensAccrued (revert 0 if negative)"
+      ],
+      "external_calls": [
+        "Markets (via onBorrow/onRepay)"
+      ]
+    },
+    {
+      "id": "S-160.3",
+      "name": "Inverse Fed (DOLA Expansion/Contraction Manager)",
+      "category": "Services",
+      "definition": "The Fed manages DOLA supply per market. expansion (chair) mints DOLA to a market. contraction (chair) burns DOLA from a market but cannot burn 'profits' (amount <= supplies[market]). takeProfit (open) burns nothing, just transfers profit to gov.",
+      "description": "Fed.sol (143 lines). Tracks supplies[IMarket]. expansion: chair-only, requires market to be in dbr.markets, mints DOLA to market. contraction: chair-only, calls market.recall(amount), then dola.burn. takeProfit: open, computes profit = marketValue - supply, calls market.recall(profit), then dola.transfer(gov, profit). No reentrancy guard.",
+      "files": [
+        "src/src/Fed.sol"
+      ],
+      "purpose": "Manage DOLA supply expansion/contraction per market",
+      "key_functions": [
+        "expansion()",
+        "contraction()",
+        "takeProfit()",
+        "getProfit()",
+        "changeGov()",
+        "changeChair()",
+        "resign()"
+      ],
+      "invariants": [
+        "supplies[market] <= total DOLA ever expanded to that market",
+        "globalSupply <= supplyCeiling"
+      ],
+      "external_calls": [
+        "dola.mint/burn/transfer",
+        "market.recall"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-160.1",
+      "title": "Inflate xINV vault via per-share pricing — first depositor attack",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Staking via xINV (not in this audit's local source, but referenced in the report) uses a per-share pricing model. The first depositor can inflate the share price via a donation to sharesOf calculation, diluting subsequent depositors. Recommend: use virtual shares (ERC4626-style) — openzeppelin ERC4626 _initialConvertToShares with decimal offset.",
+      "files": [
+        "src/src/BorrowController.sol (referenced xINV in report)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-125. Recommended fix: virtual shares."
+    },
+    {
+      "id": "F-160.2",
+      "title": "DBR.permit uses ecrecover directly — signature malleability",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "DBR.permit (line 215) uses ecrecover directly. It checks recoveredAddress != address(0) but does NOT check s in lower half. An attacker can craft a second valid signature for the same permit, bypassing the nonce-based replay protection. The DOMAIN_SEPARATOR does include chainId (DOMAIN_SEPARATOR line 262), so cross-chain replay is prevented. But malleability within a chain allows double-spend of the same permit. Recommend: use OpenZeppelin ECDSA.recover or check s is in lower half.",
+      "files": [
+        "src/src/DBR.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: check s or use OZ ECDSA."
+    },
+    {
+      "id": "F-160.3",
+      "title": "Using deprecated Chainlink latestAnswer in Oracle — stale prices",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Referenced Oracle contract (not in local source) uses latestAnswer. Stale prices are not detected. Recommend: latestRoundData with updatedAt check.",
+      "files": [
+        "src/src/Oracle.sol (referenced, not in local source)"
+      ],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-97. Recommended fix: latestRoundData."
+    },
+    {
+      "id": "F-160.4",
+      "title": "Not compatible with fee-on-transfer tokens",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "BorrowController and Fed assume fixed transfer amount. FoT tokens cause accounting drift in DBR balance / DOLA supply. Recommend: balance-delta accounting.",
+      "files": [
+        "src/src/BorrowController.sol",
+        "src/src/Fed.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-98. Recommended fix: balance-delta."
+    },
+    {
+      "id": "F-160.5",
+      "title": "Oracle.getPrice returns incorrect price when feed and token decimals differ from 18",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Referenced Oracle.getPrice normalizes via multiply/divide. When both feed and token have non-18 decimals, the normalization order is wrong (multiply after divide), returning a price off by orders of magnitude. Recommend: handle each decimal case explicitly.",
+      "files": [
+        "src/src/Oracle.sol (referenced, not in local source)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-100, H-247. Recommended fix: fix decimal normalization."
+    },
+    {
+      "id": "F-160.6",
+      "title": "replenishmentIncentiveBPS is paid by market, not user",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Fed.takeProfit (line 131) calls dola.transfer(gov, profit). The replenishmentIncentiveBPS is taken from the market's reserves (not from the user). Over time, market reserves drain, hurting LPs. Recommend: pay incentive from the user.",
+      "files": [
+        "src/src/Fed.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-251. Recommended fix: pay from user."
+    },
+    {
+      "id": "F-160.7",
+      "title": "Fed.takeProfit fails if 'profit' is held as debt rather than assets",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "takeProfit computes profit = marketValue - supply, where marketValue = dola.balanceOf(market) + market.totalDebt(). If market has lent out all DOLA (balanceOf==0), marketValue == totalDebt (receivable). takeProfit then calls market.recall(profit) which tries to pull cash but the market has none. Recall reverts and takeProfit fails. Recommend: cap profit at balanceOf(market) or handle the receivable case.",
+      "files": [
+        "src/src/Fed.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-253. Recommended fix: cap profit or handle receivable."
+    },
+    {
+      "id": "F-160.8",
+      "title": "forceReplenish fails if market lends out all DOLA",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Markets call DBR.onForceReplenish which tries to settle the user's debt by pulling DOLA. If the market has no DOLA liquidity (all lent), the call reverts. Recommend: handle zero-balance case or use a different mechanism.",
+      "files": [
+        "src/src/DBR.sol (onForceReplenish)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-255. Recommended fix: handle zero-balance."
+    },
+    {
+      "id": "F-160.9",
+      "title": "Malicious/compromised operator cannot be removed from DBR — no removeMarket",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "DBR has addMarket (onlyOperator) but no removeMarket. The comment line 96-97 says 'markets can be added but cannot be removed. A removed market would result in unrepayable debt for some users.' This locks in centralization: a compromised or malicious market can never be removed, only the operator can be removed (via setPendingOperator two-step). Recommend: add removeMarket with timelock, with a migration path for users.",
+      "files": [
+        "src/src/DBR.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-292, M-416. Recommended fix: add removeMarket with timelock."
+    },
+    {
+      "id": "F-160.10",
+      "title": "BorrowController.setOperator is single-step — irreversible lockup on typo",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "BorrowController.setOperator is single-step (line 26). A wrong operator address locks the BorrowController. The DBR uses two-step (setPendingOperator + claimOperator), but BorrowController does not. Recommend: use two-step pattern matching DBR.",
+      "files": [
+        "src/src/BorrowController.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-307. Recommended fix: two-step pattern."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-160.1",
+      "dst": "F-160.1",
+      "kind": "in-project",
+      "note": "xINV vault (referenced) uses per-share pricing, allowing first-depositor inflation."
+    },
+    {
+      "src": "S-160.2",
+      "dst": "F-160.2",
+      "kind": "in-project",
+      "note": "DBR.permit's ecrecover without s check allows signature malleability within a chain."
+    },
+    {
+      "src": "S-160.1",
+      "dst": "F-160.3",
+      "kind": "in-project",
+      "note": "Oracle (referenced) uses deprecated latestAnswer, accepting stale prices."
+    },
+    {
+      "src": "S-160.1",
+      "dst": "F-160.4",
+      "kind": "in-project",
+      "note": "BorrowController and Fed do not handle FoT tokens."
+    },
+    {
+      "src": "S-160.1",
+      "dst": "F-160.5",
+      "kind": "in-project",
+      "note": "Oracle.getPrice mishandles non-18 decimals, returning wrong price."
+    },
+    {
+      "src": "S-160.3",
+      "dst": "F-160.6",
+      "kind": "in-project",
+      "note": "Fed.takeProfit takes incentive from market reserves, draining LP value."
+    },
+    {
+      "src": "S-160.3",
+      "dst": "F-160.7",
+      "kind": "in-project",
+      "note": "Fed.takeProfit calls market.recall on receivable (not cash), reverting when no liquidity."
+    },
+    {
+      "src": "S-160.2",
+      "dst": "F-160.8",
+      "kind": "in-project",
+      "note": "DBR.onForceReplenish reverts if the market has no DOLA liquidity."
+    },
+    {
+      "src": "S-160.2",
+      "dst": "F-160.9",
+      "kind": "in-project",
+      "note": "DBR has no removeMarket; a malicious market is locked in forever."
+    },
+    {
+      "src": "S-160.1",
+      "dst": "F-160.10",
+      "kind": "in-project",
+      "note": "BorrowController.setOperator is single-step, risking irreversible lockup."
+    }
+  ]
+}

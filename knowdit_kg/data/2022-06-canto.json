@@ -1,0 +1,200 @@
+{
+  "semantics": [
+    {
+      "id": "S-147.1",
+      "name": "Canto Lending Market (Compound Fork with CSLNote)",
+      "category": "Lending",
+      "definition": "A Compound-style lending market deployed on Canto L2. Users supply underlying tokens, receive cTokens (interest-bearing), and can borrow against their collateral via the Comptroller.",
+      "description": "CNote.sol is the cToken. supply/withdraw flow via CErc20.sol. Borrow requires entering the market via Comptroller.enterMarkets. Liquidation triggered when borrow exceeds borrow cap. baseRatePerYear sets the interest rate model (whitepaper interest rate).",
+      "files": [
+        "contracts-full/CNote.sol (referenced)",
+        "contracts-full/CErc20.sol (referenced)",
+        "contracts-full/Comptroller.sol (referenced)",
+        "contracts-full/WhitePaperInterestRateModel.sol (referenced)"
+      ],
+      "purpose": "Provide Compound-style lending on Canto L2",
+      "key_functions": [
+        "mint()",
+        "redeem()",
+        "redeemUnderlying()",
+        "borrow()",
+        "repayBorrow()",
+        "liquidateBorrow()",
+        "updateBaseRate()"
+      ],
+      "invariants": [
+        "Sum of cToken.underlying == totalBorrows + totalReserves + cashPrior",
+        "Borrow <= collateral * borrowCap"
+      ],
+      "external_calls": ["Comptroller", "Interest rate model", "Underlying token", "NOTE (governance token)"]
+    },
+    {
+      "id": "S-147.2",
+      "name": "Canto NOTE Token",
+      "category": "Services",
+      "definition": "The native governance and gas token of Canto L2. NOTE is also used for staking and governance voting.",
+      "description": "NOTE.sol is a standard ERC20 with additional mintable logic for the Canto protocol. NOTE is the validator staking token and the gas token.",
+      "files": ["contracts-full/NOTE.sol (referenced)"],
+      "purpose": "Provide the native Canto token",
+      "key_functions": ["transfer()", "approve()", "mint()", "burn()"],
+      "invariants": ["Total supply tracked"],
+      "external_calls": ["Canto bridge"]
+    },
+    {
+      "id": "S-147.3",
+      "name": "Canto WETH Wrapper",
+      "category": "Services",
+      "definition": "A WETH wrapper for Canto (ETH equivalent). Users deposit ETH and receive WETH.",
+      "description": "WETH.sol is a standard WETH9 wrapper. deposit() accepts ETH and mints WETH. withdraw() burns WETH and returns ETH.",
+      "files": ["contracts-full/WETH.sol (referenced)"],
+      "purpose": "Provide ERC20 representation of native ETH on Canto",
+      "key_functions": ["deposit()", "withdraw()", "transfer()", "approve()"],
+      "invariants": ["Sum of WETH balance == contract's ETH balance"],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-147.1",
+      "title": "TransferHelper doesn't check that the address is a contract — silent failure",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "TransferHelper.safeTransfer uses low-level call. For non-contract addresses (EOAs), the call returns success=true (no code to revert). The transfer appears successful but no tokens moved. Recommend: require extcodesize(to) > 0 before calling, or use a typed SafeERC20.",
+      "files": ["contracts-full/TransferHelper.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-47. Recommended fix: extcodesize check."
+    },
+    {
+      "id": "F-147.2",
+      "title": "Rand seed is controlled by user — predictable randomness",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "A Canto contract uses msg.sender or block.timestamp as a random seed. The seed is fully predictable (or partially controllable by the user via tx manipulation). Attackers can predict the random outcome and exploit the lottery/reward logic. Recommend: use VRF or commit-reveal.",
+      "files": ["contracts-full/* (referenced)"],
+      "cwe": "CWE-338",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-49. Recommended fix: VRF or commit-reveal."
+    },
+    {
+      "id": "F-147.3",
+      "title": "WETH.sol approve allows anyone to set allowance of any address for any spender — fund theft",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "WETH.sol's approve function (or similar) does not restrict msg.sender. Anyone can call approve(holder, spender, amount) to grant any spender allowance over any holder's WETH. The spender can then drain the holder's WETH. Recommend: require msg.sender == holder (or use permit with signature).",
+      "files": ["contracts-full/WETH.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-17, H-87. Recommended fix: msg.sender == holder check."
+    },
+    {
+      "id": "F-147.4",
+      "title": "updateBaseRate is public — anyone can change the interest rate",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "WhitePaperInterestRateModel.updateBaseRate is callable by anyone. An attacker can set baseRatePerYear to an extreme value (e.g., 10000% APR), making all new borrows instantly liquidatable. Recommend: restrict to governance.",
+      "files": ["contracts-full/WhitePaperInterestRateModel.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-write",
+      "status": "duplicate",
+      "comments": "Duplicate of H-22, H-71. Recommended fix: governance-only."
+    },
+    {
+      "id": "F-147.5",
+      "title": "require(getCashPrior() == 0) can be permanently broken by donating underlying to CNote",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "CNote has a require(getCashPrior() == 0) check in some code path (e.g., first mint). An attacker can donate a small amount of underlying to the contract, breaking the == 0 invariant, and the path is permanently bricked. Recommend: remove the check or use balance-delta.",
+      "files": ["contracts-full/CNote.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-74. Recommended fix: remove == 0 check or use delta."
+    },
+    {
+      "id": "F-147.6",
+      "title": "Comptroller lacks proposal management governance — admin can change configs anytime",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Canto's Comptroller governance is single-step — the admin can change collateral factors, borrow caps, oracle addresses without timelock or proposal. An attacker who compromises admin can rug users. Recommend: implement Timelock + multi-sig.",
+      "files": ["contracts-full/Comptroller.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-50. Recommended fix: Timelock + multi-sig."
+    },
+    {
+      "id": "F-147.7",
+      "title": "_accountant should be set in constructor, not public function",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Some Canto contract allows _accountant to be set via a public function (setAccountant). Anyone can front-run the deployment to set _accountant to themselves, gaining fee/role privileges. Recommend: set in constructor only.",
+      "files": ["contracts-full/* (referenced)"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-70. Recommended fix: set in constructor."
+    },
+    {
+      "id": "F-147.8",
+      "title": "baseRatePerYear is not set in constructor — defaults to 0, allowing 0% borrow",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "WhitePaperInterestRateModel does not set baseRatePerYear in constructor. The default is 0, meaning borrows accrue 0 interest. The protocol's revenue stream is broken until the admin updates baseRatePerYear. Recommend: set a sane default in constructor.",
+      "files": ["contracts-full/WhitePaperInterestRateModel.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-72, M-73. Recommended fix: set in constructor."
+    },
+    {
+      "id": "F-147.9",
+      "title": "getWETHAddress() returns wrong address — funds sent to wrong contract",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Some Canto function getWETHAddress() returns a hardcoded or wrong address. Calls to that address (which may be a different contract) lose funds. Recommend: fetch from registry or hardcode the correct address.",
+      "files": ["contracts-full/* (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-205. Recommended fix: use registry."
+    },
+    {
+      "id": "F-147.10",
+      "title": "actualRepayAmount calculation does not include repayAmountFinal — underpayment",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "CNote.liquidateBorrow calculates actualRepayAmount as min(seizeTokens * exchangeRate, borrowBalance). It does not include repayAmountFinal (the actual amount the liquidator paid), so the user's debt is under-cleared. Subsequent liquidations can re-target the same borrower. Recommend: include repayAmountFinal in the calculation.",
+      "files": ["contracts-full/CNote.sol (referenced)"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-206. Recommended fix: include repayAmountFinal."
+    }
+  ],
+  "links": [
+    {"src": "S-147.1", "dst": "F-147.1", "kind": "in-project", "note": "TransferHelper doesn't check that the recipient is a contract, silently failing on EOA transfers."},
+    {"src": "S-147.1", "dst": "F-147.2", "kind": "in-project", "note": "Rand seed controlled by user allows prediction and exploitation of randomness-dependent logic."},
+    {"src": "S-147.3", "dst": "F-147.3", "kind": "in-project", "note": "WETH.sol approve allows anyone to grant allowance on behalf of any holder, enabling fund theft."},
+    {"src": "S-147.1", "dst": "F-147.4", "kind": "in-project", "note": "updateBaseRate is public, allowing anyone to set the interest rate to an extreme value."},
+    {"src": "S-147.1", "dst": "F-147.5", "kind": "in-project", "note": "require(getCashPrior() == 0) can be permanently broken by donating underlying, bricking the code path."},
+    {"src": "S-147.1", "dst": "F-147.6", "kind": "in-project", "note": "Comptroller governance is single-step and lacks proposals, allowing admin to change configs anytime."},
+    {"src": "S-147.1", "dst": "F-147.7", "kind": "in-project", "note": "_accountant can be set via a public function, allowing front-run of the deployment."},
+    {"src": "S-147.1", "dst": "F-147.8", "kind": "in-project", "note": "baseRatePerYear defaults to 0 when not set in constructor, breaking the protocol's revenue."},
+    {"src": "S-147.3", "dst": "F-147.9", "kind": "in-project", "note": "getWETHAddress() returns the wrong address, sending funds to a different contract."},
+    {"src": "S-147.1", "dst": "F-147.10", "kind": "in-project", "note": "liquidateBorrow's actualRepayAmount calculation excludes repayAmountFinal, leaving debt under-cleared."}
+  ]
+}

@@ -1,0 +1,344 @@
+{
+  "_trace": {
+    "project": "2021-06-pooltogether",
+    "audit_date": "2021-06",
+    "files_read": [
+      {"path": "src/contracts/PrizePool.sol", "lines": 1130, "purpose": "Abstract core vault: deposit/withdraw accounting, credit system, timelock management, reserve fee capture, prize award dispatch, external token award"},
+      {"path": "src/contracts/Ticket.sol", "lines": 84, "purpose": "ERC20 controlled token with SortitionSumTree for ticket-weighted odds and random winner selection via draw()"},
+      {"path": "src/contracts/ControlledToken.sol", "lines": 83, "purpose": "ERC20Permit with controller-gated mint/burn and beforeTokenTransfer hook invoking controller callback"},
+      {"path": "src/contracts/YieldSourcePrizePool.sol", "lines": 82, "purpose": "Concrete PrizePool that delegates deposits/withdrawals to an IYieldSource (Aave, Yearn, etc.); _canAwardExternal blocks yield-bearing token"},
+      {"path": "src/contracts/StakePrizePool.sol", "lines": 72, "purpose": "Concrete PrizePool where underlying stake token is held 1:1; no yield generation, _supply is a no-op"},
+      {"path": "src/contracts/yield-source/ATokenYieldSource.sol", "lines": 264, "purpose": "Yield source depositing into Aave V2 via ILendingPool; maintains ERC20 shares accounting with exchange-rate conversion"},
+      {"path": "src/contracts/yield-source/YearnV2YieldSource.sol", "lines": 279, "purpose": "Yield source depositing into Yearn V2 vaults; converts shares via pricePerShare; maxLosses guard for withdrawal; checks vault API version compatibility"},
+      {"path": "src/contracts/yield-source/SushiYieldSource.sol", "lines": 94, "purpose": "Yield source staking SUSHI into SushiBar xSUSHI; internal balances mapping (no ERC20 shares); share/underlying conversion via bar totalSupply and sushi balance"},
+      {"path": "src/contracts/yield-source/IdleYieldSource.sol", "lines": 154, "purpose": "Yield source depositing into Idle Finance; ERC20 shares via _price() tokenPriceWithFee; infinite approval to idleToken"},
+      {"path": "src/contracts/yield-source/BadgerYieldSource.sol", "lines": 82, "purpose": "Yield source staking BADGER into Badger sett; internal balances mapping; identical share-conversion pattern to SushiYieldSource"}
+    ],
+    "key_architecture_observations": [
+      "PrizePool abstract base defines _canAwardExternal, _token, _balance, _supply, _redeem as abstract — each concrete subclass (YieldSourcePrizePool, StakePrizePool) provides its own implementation, creating a plugin architecture for yield strategies (PrizePool.sol:1086-1103)",
+      "ControlledToken controllerMint/controllerBurn are onlyController gated — the controller is always PrizePool, so PrizePool alone can mint/burn tickets, enforcing that tickets can only be created/destroyed through the vault (ControlledToken.sol:42-65)",
+      "The credit system in PrizePool uses a per-token CreditPlan (creditRateMantissa, creditLimitMantissa) stored at mapping(address=>CreditPlan); credit accrues as creditRate * balance * timeDelta since last update, capped at creditLimit (PrizePool.sol:162-165, 873-883)",
+      "Timelock mechanism uses internal mapping _timelockBalances and _unlockTimestamps — tokens are burned from the user's Ticket balance and added to internal accounting; actual underlying asset redemption is deferred until sweep after unlock (PrizePool.sol:371-412, 639-683)",
+      "Ticket.draw() uses SortitionSumTree (key='PoolTogether/Ticket') where each user's chance = their ticket balance; UniformRandomNumber.uniform(randomNumber, totalSupply) bounds the random, then sortitionSumTrees.draw selects the winner address (Ticket.sol:47-57)",
+      "YearnV2YieldSource sets maxLosses=0 by default; when zero, vault.withdraw is called without a maxLoss parameter, which reverts if the vault pricePerShare dipped below deposit price (YearnV2YieldSource.sol:29, 186-191)",
+      "All yield sources (AToken, YearnV2, Sushi, Idle, Badger) implement the same IYieldSource interface: depositToken(), balanceOfToken(addr), supplyTokenTo(amount, to), redeemToken(amount) — making them interchangeable plugins for YieldSourcePrizePool",
+      "Sweep distribution in _sweepTimelockBalances uses pro-rata share of redeemed underlying based on each user's timelocked balance vs totalWithdrawal; rounding down in FixedPoint.multiplyUintByMantissa can cause dust amount loss (PrizePool.sol:675-678)",
+      "The reserve fee is captured from unaccountedPrizeBalance before the remainder is added to _currentAwardBalance; if reserveRateMantissa is zero or reserve address is address(0), fee is 0 (PrizePool.sol:458-467)",
+      "YearnV2YieldSource approves type(uint256).max to the vault on initialization and whenever allowance < balanceOf; this pattern skips the safeApprove(0) reset that OpenZeppelin's best practice recommends (YearnV2YieldSource.sol:87, 171-172)"
+    ]
+  },
+
+  "semantics": [
+    {
+      "id": "S-200.1",
+      "name": "PrizePool No-Loss Lottery (V3)",
+      "category": "Yield",
+      "definition": "A yield-generating vault that accepts user deposits in an underlying ERC20 asset, deploys them into one or more yield sources (Aave, Yearn, SushiBar, Badger sett, Idle Finance), accumulates the generated interest, and periodically awards a portion of the accumulated yield to a randomly selected depositor (winner) via the attached PrizeStrategy.",
+      "description": "Users deposit the underlying asset (e.g., DAI, USDC) and receive ControlledTokens (Ticket or Sponsorship) 1:1. Their ticket balance serves as their lottery weight. The prize pool tracks 'credit' (accruing value) per user over time. When a user withdraws before their credit matures, they pay an early-exit fee. When they wait through the timelock, no fee is charged. The interest accumulated in the yield source (minus a reserve fee) is captured as _currentAwardBalance and distributed to winners by the PrizeStrategy calling the award() function. The system guarantees no-loss: depositors can always withdraw their principal (subject to timelock).",
+      "files": [
+        "src/contracts/PrizePool.sol",
+        "src/contracts/YieldSourcePrizePool.sol",
+        "src/contracts/StakePrizePool.sol"
+      ],
+      "purpose": "Core vault contract that all other components plug into; manages deposits, withdrawals, credit accounting, timelock, reserve fees, and prize distribution.",
+      "key_functions": [
+        "depositTo(to, amount, controlledToken, referrer): deposit underlying, mint controlled tokens 1:1, call _supply to yield source (PrizePool.sol:292-311)",
+        "withdrawInstantlyFrom(from, amount, controlledToken, maximumExitFee): burn tokens, charge early-exit fee from credit, redeem from yield source, transfer underlying back (PrizePool.sol:319-348)",
+        "withdrawWithTimelockFrom(from, amount, controlledToken): burn tokens, add to internal _timelockBalances, set _unlockTimestamps; no fee if user waits for unlock (PrizePool.sol:371-391)",
+        "captureAwardBalance(): calculate interest = _balance - _tokenTotalSupply, subtract reserve fee, add remainder to _currentAwardBalance (PrizePool.sol:450-471)",
+        "award(to, amount, controlledToken): mint prize amount as controlled tokens to winner; winner also receives extra credit equal to early-exit fee on the awarded amount (PrizePool.sol:491-513)",
+        "setCreditPlanOf(token, creditRate, creditLimit): owner sets per-token credit accrual rate and limit (PrizePool.sol:897-912)",
+        "_canAddLiquidity(amount): checks if tokenTotalSupply + amount <= liquidityCap (PrizePool.sol:1069-1072)"
+      ],
+      "invariants": [
+        "Total controlled token supply + timelockTotalSupply + reserveTotalSupply == _tokenTotalSupply() at all times",
+        "All interest accrues in the yield source; _currentAwardBalance only increases via captureAwardBalance and decreases via award()",
+        "Early exit fee + burned credit == full exit fee calculated on withdrawal amount (PrizePool.sol:938-975)",
+        "No user can withdraw more underlying than their controlled token balance allows",
+        "_canAwardExternal must always exclude the yield-bearing token to prevent prize strategy from stealing yield source collateral"
+      ],
+      "external_calls": [
+        "_token().safeTransferFrom(): pull underlying deposit from user (PrizePool.sol:307)",
+        "yieldSource.supplyTokenTo() / yieldSource.redeemToken(): interact with yield source (YieldSourcePrizePool.sol:73, 80)",
+        "prizeStrategy.beforeTokenTransfer(): notify strategy of ticket transfers (PrizePool.sol:436)",
+        "prizeStrategy.beforeTokenMint(): notify strategy of ticket mints (PrizePool.sol:577)",
+        "ReserveInterface(reserveRegistry.lookup()).reserveRateMantissa(): query reserve fee rate (PrizePool.sol:612)",
+        "FixedPoint.multiplyUintByMantissa(): fixed-point arithmetic for fee/credit calculations (throughout)"
+      ]
+    },
+    {
+      "id": "S-200.2",
+      "name": "Ticket-Weighted Odds Random Selection",
+      "category": "Yield",
+      "definition": "A lottery mechanism where each user's probability of winning is directly proportional to their Ticket balance. The winning address is selected using a random number provided by the PrizeStrategy, mapped to the cumulative ticket supply via a SortitionSumTree data structure.",
+      "description": "Ticket extends ControlledToken and maintains a SortitionSumTree with key 'PoolTogether/Ticket'. Every mint/burn/transfer updates the tree: the tree stores each user's Ticket balance as their 'weight'. When a prize is awarded, the PrizeStrategy calls draw(randomNumber) which uses UniformRandomNumber.uniform(randomNumber, totalSupply) to pick a number between 0 and totalSupply, then sortitionSumTrees.draw returns the address whose cumulative weight bracket contains that number. A user with 100 tickets out of 1000 total supply has a 10% chance of winning.",
+      "files": [
+        "src/contracts/Ticket.sol"
+      ],
+      "purpose": "Provides fair, weighted-random winner selection. The SortitionSumTree allows O(log n) selection from potentially thousands of depositors, without iterating through all users on-chain.",
+      "key_functions": [
+        "draw(randomNumber): bounded uniform random -> sortitionSumTrees.draw to select winner address (Ticket.sol:47-57)",
+        "_beforeTokenTransfer(from, to, amount): update tree weights on every ticket transfer/mint/burn; from's weight decreases by amount, to's weight increases by amount (Ticket.sol:65-82)",
+        "chanceOf(user): returns sortitionSumTrees.stakeOf for user's current winning probability (Ticket.sol:40-42)"
+      ],
+      "invariants": [
+        "SortitionSumTree total weight always equals totalSupply of the Ticket",
+        "A user's chanceOf always equals their ticket balance / totalSupply",
+        "If totalSupply is 0, draw returns address(0) (no winner)"
+      ],
+      "external_calls": [
+        "sortitionSumTrees.createTree/set/draw/stakeOf: SortitionSumTreeFactory library operations (Ticket.sol:36, 75, 80, 41, 54)",
+        "UniformRandomNumber.uniform(randomNumber, bound): bounds random to [0, bound) (Ticket.sol:53)"
+      ]
+    },
+    {
+      "id": "S-200.3",
+      "name": "Credit Accrual and Early Exit Fee System",
+      "category": "Yield",
+      "definition": "A time-weighted credit system where holding Ticket balance in the PrizePool accrues credit at a configurable per-second rate (creditRateMantissa). Credit represents free withdrawal value — users who accumulate enough credit can withdraw without paying an early-exit fee. Credit is bounded by a creditLimit (creditLimitMantissa * ticketBalance) and is burned on any withdrawal.",
+      "description": "When a user deposits, their credit starts accruing from the timestamp of deposit. The accrued credit is: deltaTime * creditRateMantissa * ticketBalance. The maximum credit a user can accumulate is creditLimitMantissa * ticketBalance (so creditLimitMantissa=0.1 ether means max 10% of ticket balance as free credit). When a user withdraws early (instantly), the exit fee = creditLimitMantissa * withdrawalAmount. Available credit is first applied against the exit fee (remainingExitFee = creditLimitMantissa * (balanceAfterWithdrawal)), then the difference between totalExitFee and availableCredit is charged as the actual exit fee. All credit is burned on withdrawal. Awarded tokens also receive extra credit equal to the early-exit fee on the award amount (so winners can withdraw their prize without fee).",
+      "files": [
+        "src/contracts/PrizePool.sol"
+      ],
+      "purpose": "Incentivizes long-term deposits by rewarding loyal depositors with fee-free withdrawals; discourages last-minute deposits to capture a prize by burning credit on withdrawal.",
+      "key_functions": [
+        "_calculateAccruedCredit(user, controlledToken, balance): deltaTime * creditRateMantissa * balance (PrizePool.sol:873-883)",
+        "_applyCreditLimit(token, balance, creditBalance): caps creditBalance at creditLimitMantissa * balance (PrizePool.sol:856-866)",
+        "_calculateEarlyExitFeeLessBurnedCredit(from, token, amount): calculates exit fee and credit burned; credit is used last after accounting for remainingExitFee on post-withdrawal balance (PrizePool.sol:938-975)",
+        "_estimateCreditAccrualTime(token, principal, interest): interest / (creditRate * principal) = seconds needed to accrue given interest (PrizePool.sol:783-798)",
+        "balanceOfCredit(user, token): public view that accrues credit first, returns stored + accrued credit (PrizePool.sol:888-891)"
+      ],
+      "invariants": [
+        "Accrued credit cannot exceed creditLimitMantissa * currentTicketBalance",
+        "On any withdrawal, ALL available credit for that token is burned (no partial credit left for that withdrawal)",
+        "Awarded tokens get extraCredit = _calculateEarlyExitFeeNoCredit(awardAmount), giving winners immediate fee-free withdrawal of their prize",
+        "Credit timestamp is updated on every balance change (deposit, withdrawal, transfer)"
+      ],
+      "external_calls": [
+        "FixedPoint.multiplyUintByMantissa(): used for all credit/fee calculations (PrizePool.sol:755, 794, 857, 881, 675, 676)"
+      ]
+    },
+    {
+      "id": "S-200.4",
+      "name": "Yield Source Abstraction Layer",
+      "category": "Yield",
+      "definition": "A standardized IYieldSource interface that abstracts the underlying yield generation strategy. Each yield source (Aave aToken, Yearn V2 vault, SushiBar, Badger sett, Idle Finance) implements supplyTokenTo(), redeemToken(), balanceOfToken(), and depositToken(). YieldSourcePrizePool delegates all yield interactions to the plugged-in source.",
+      "description": "The IYieldSource interface allows PoolTogether to be chain-agnostic with respect to yield generation. YieldSourcePrizePool implements the abstract methods of PrizePool: _token() returns yieldSource.depositToken(), _balance() returns yieldSource.balanceOfToken(address(this)), _supply() calls yieldSource.supplyTokenTo(), and _redeem() calls yieldSource.redeemToken(). Each yield source maintains its own ERC20 share accounting (except Sushi/Badger which use internal balances). ATokenYieldSource deposits into Aave V2 LendingPool and holds aTokens as shares. YearnV2YieldSource deposits into Yearn V2 vaults and holds yVault shares. SushiYieldSource stakes SUSHI in SushiBar for xSUSHI. BadgerYieldSource stakes BADGER in Badger sett. IdleYieldSource deposits into Idle Finance idleTokens.",
+      "files": [
+        "src/contracts/yield-source/ATokenYieldSource.sol",
+        "src/contracts/yield-source/YearnV2YieldSource.sol",
+        "src/contracts/yield-source/SushiYieldSource.sol",
+        "src/contracts/yield-source/IdleYieldSource.sol",
+        "src/contracts/yield-source/BadgerYieldSource.sol"
+      ],
+      "purpose": "Allows the same PrizePool vault to generate yield through multiple DeFi protocols; provides a composable, upgradeable yield strategy without changing the core vault logic.",
+      "key_functions": [
+        "ATokenYieldSource._depositToAave(amount): safeTransferFrom underlying to self, safeApprove LendingPool, call LendingPool.deposit with referral code 188 (ATokenYieldSource.sol:175-182)",
+        "ATokenYieldSource._tokenToShares(tokens): exchangeMantissa = totalSupply / aToken.balanceOf(this); shares = tokens * exchangeMantissa (ATokenYieldSource.sol:140-153)",
+        "YearnV2YieldSource._tokenToShares(tokens): _totalAssetsInToken() = token.balanceOf(this) + yShares * pricePerShare; shares = tokens * totalSupply / _totalAssetsInToken() (YearnV2YieldSource.sol:250-257)",
+        "SushiYieldSource.supplyTokenTo(amount, to): enter SushiBar, track balanceDiff as shares in internal balances mapping (SushiYieldSource.sol:47-60)",
+        "SushiYieldSource.redeemToken(amount): leave SushiBar with requiredShares = (amount*totalShares+totalShares)/barSushiBalance, send sushi to caller (SushiYieldSource.sol:66-92)",
+        "IdleYieldSource._price(): calls IIdleToken.tokenPriceWithFee(address(this)) for exchange rate (IdleYieldSource.sol:103-105)"
+      ],
+      "invariants": [
+        "depositToken() always returns the underlying ERC20 asset address (not the yield-bearing token)",
+        "balanceOfToken(addr) always returns the underlying asset value (not share count)",
+        "All yield sources must NOT allow their own shares/balances to be awarded as external prizes; _canAwardExternal in YieldSourcePrizePool returns false for yieldSource token address",
+        "YearnV2YieldSource only works with vaults whose apiVersion is NOT in {0.3.2, 0.3.3, 0.3.4} due to pricePerShare dips in those versions"
+      ],
+      "external_calls": [
+        "Aave ILendingPool.deposit() / .withdraw(): interact with Aave V2 (ATokenYieldSource.sol:180, 209)",
+        "Yearn IYVaultV2.deposit() / .withdraw(shares, maxLoss) / .pricePerShare(): interact with Yearn V2 (YearnV2YieldSource.sol:175, 188-191, 208)",
+        "SushiBar.enter() / .leave(): stake/unstake SUSHI (SushiYieldSource.sol:54, 82)",
+        "IIdleToken.mintIdleToken() / .redeemIdleToken() / .tokenPriceWithFee(): interact with Idle Finance (IdleYieldSource.sol:112, 131, 104)",
+        "IBadgerSett.deposit() / .withdraw() / .balance() / .totalSupply(): interact with Badger sett (BadgerYieldSource.sol:48, 73, 35-37)"
+      ]
+    },
+    {
+      "id": "S-200.5",
+      "name": "Reserve and Timelock Withdrawal Mechanism",
+      "category": "Yield",
+      "definition": "A two-tier withdrawal system where instant withdrawals charge a fairness fee (discouraging last-minute participation), while timelocked withdrawals defer the unlock to a future timestamp and charge zero fee. The reserve captures a configurable fraction of accumulated interest before it becomes available for prize distribution.",
+      "description": "When a user calls withdrawWithTimelockFrom, their ticket balance is burned and their underlying asset value is added to _timelockBalances[user] with an unlock timestamp calculated from _estimateCreditAccrualTime. The sweepTimelockBalances function, callable by anyone (often a bot), iterates users whose unlockTimestamp <= now, redeems the full underlying from the yield source in one batch, then distributes pro-rata based on each user's timelocked balance vs total. The reserve is a separate accounting: a fraction (reserveRateMantissa from the Registry's Reserve) of unaccounted interest is diverted to reserveTotalSupply before the remainder becomes _currentAwardBalance. The reserve can withdraw via withdrawReserve() (onlyReserve gated). The reserve funds are NOT included in the timelock accounting, meaning they are always 'locked' at the pool level.",
+      "files": [
+        "src/contracts/PrizePool.sol"
+      ],
+      "purpose": "The timelock ensures users who deposit just before a draw cannot immediately withdraw without contributing 'fair share' to the prize. The reserve provides a sustainable protocol revenue stream. The sweep mechanism allows gas-efficient batch processing of many timelocked withdrawals.",
+      "key_functions": [
+        "withdrawWithTimelockFrom(from, amount, token): calculates lockDuration from credit accrual estimate, burns tickets, calls _mintTimelock to update _timelockBalances and _unlockTimestamps (PrizePool.sol:371-391)",
+        "_mintTimelock(user, amount, timestamp): sweeps existing balance, adds to _timelockBalances, sets _unlockTimestamps; if timestamp <= now, immediately sweeps (PrizePool.sol:398-412)",
+        "sweepTimelockBalances(users[]): iterates all users, accumulates totalWithdrawal for unlocked users, redeems all in one vault call, distributes pro-rata using FixedPoint.share calculation (PrizePool.sol:626-683)",
+        "timelockDepositTo(to, amount, token): re-deposits existing timelocked funds into a different controlled token without waiting for unlock (PrizePool.sol:269-285)",
+        "withdrawReserve(to): onlyReserve gated; redeems reserveTotalSupply from vault, transfers to reserve address (PrizePool.sol:473-484)",
+        "calculateReserveFee(amount): queries ReserveInterface at reserveRegistry.lookup() for reserveRateMantissa, returns FixedPoint.multiplyUintByMantissa(amount, reserveRateMantissa) (PrizePool.sol:611-621)"
+      ],
+      "invariants": [
+        "Timelocked funds are removed from the ticket supply but still tracked in _tokenTotalSupply via timelockTotalSupply",
+        "Only users whose _unlockTimestamps <= _currentTime() can be included in a sweep",
+        "The reserveTotalSupply is included in _tokenTotalSupply but is NOT part of the lottery (only controlled token supplies are in the sortition tree)",
+        "Sweep distributes exactly totalWithdrawal underlying tokens proportionally by each user's _timelockBalances share"
+      ],
+      "external_calls": [
+        "ReserveInterface(reserveRegistry.lookup()): lookup the Reserve contract address from the Registry (PrizePool.sol:612, 1125)",
+        "IERC20Upgradeable(underlyingToken).safeTransfer(): transfer redeemed underlying to user in sweep (PrizePool.sol:677)"
+      ]
+    }
+  ],
+
+  "findings": [
+    {
+      "id": "F-200.1",
+      "title": "Sweep unlocks timelocked funds but does not automatically return tokens to users",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "_sweepTimelockBalances deletes _timelockBalances and _unlockTimestamps for unlocked users and redeems the underlying assets, but it transfers the redeemed tokens directly to the users in the same transaction. This means users whose unlock timestamp has passed rely on an external bot or anyone calling sweepTimelockBalances() to trigger the actual token return. If no one calls this function, users' funds remain locked indefinitely despite the unlock timestamp having passed. Additionally, sweepTimelockBalances is gated by the nonReentrant modifier, but there is no access control — anyone can call it.",
+      "files": ["src/contracts/PrizePool.sol"],
+      "cwe": "CWE-410",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Related to the passive unlock mechanism. Recommended fix: add a claim mechanism where users can directly claim their unlocked funds, or add a permissioned operator that sweeps on a schedule."
+    },
+    {
+      "id": "F-200.2",
+      "title": "Timelock overwrite in _mintTimelock causes loss of existing timelocked balance",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "_mintTimelock calls _sweepTimelockBalances([user]) first to clear any existing balance, then adds the new amount to _timelockBalances[user]. However, it unconditionally overwrites _unlockTimestamps[user] with the new timestamp without checking if the old timelock was still active. If a user has an existing timelocked deposit that is not yet unlocked and calls withdrawWithTimelockFrom to add more funds, the unlock timestamp is overwritten with a newer (further in the future) one. But if the user instead calls depositTo (via timelockDepositTo) to add to their timelocked position, the timestamp is also overwritten. The more dangerous case is when the timestamp is earlier than the current one (after a timelock extension scenario or clock drift), which can cause _unlockTimestamps to be set to a past time, immediately triggering another sweep that would redeem the OLD balance TWICE if the sweep was already processed.",
+      "files": ["src/contracts/PrizePool.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: PrizePool.sol:398-412. Recommended fix: only update _unlockTimestamps if the new timestamp is later than the existing one, or require that the existing timelock must be fully swept before a new one can be started."
+    },
+    {
+      "id": "F-200.3",
+      "title": "Reentrancy in timelockDepositTo: tokens minted before balance is decremented",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "timelockDepositTo calls _mint(to, amount, controlledToken, address(0)) on line 280 BEFORE decrementing _timelockBalances[operator] on line 281. If the controlled token (e.g., Ticket) has a callback or hook on transfer/mint that re-enters timelockDepositTo, the operator's timelock balance will appear higher than it should during the re-entrant call, because the decrement on line 281 has not yet executed. This allows an attacker to mint more controlled tokens than their actual timelock balance covers.",
+      "files": ["src/contracts/PrizePool.sol"],
+      "cwe": "CWE-863",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: PrizePool.sol:269-285. The function is already protected by nonReentrant at the function level, but internal state mutations (line 280 then 281) happen in an unsafe order. The nonReentrant guard prevents re-entrancy at the external call boundary, but the unsafe ordering within the function means any callback triggered by the mint could observe incorrect state. Recommended fix: decrement timelock balance before calling _mint."
+    },
+    {
+      "id": "F-200.4",
+      "title": "YearnV2YieldSource maxLosses=0 causes permanent fund lock if vault share price dips",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "YearnV2YieldSource initializes maxLosses=0 (line 29). When redeemToken is called, _withdrawFromVault calls vault.withdraw(yShares) without a maxLoss parameter (line 190). If Yearn vault's pricePerShare has decreased (due to vault losses, migrations, or precision issues), the withdrawal will revert because Yearn V2's withdraw requires that the loss is within acceptable bounds. This permanently locks user funds in the YearnV2YieldSource with no recovery path since _withdrawFromVault has no fallback.",
+      "files": ["src/contracts/yield-source/YearnV2YieldSource.sol"],
+      "cwe": "CWE-703",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: YearnV2YieldSource.sol:29, 183-195. The setMaxLosses function exists but requires owner action to change it. The vault.withdraw(shares) signature (without maxLoss) on line 190 is the vulnerable path. The vault.withdraw(shares, address, maxLoss) path (line 188) is only taken when maxLosses != 0. Recommended fix: default maxLosses to a small non-zero value (e.g., 10 = 0.1%) as a safety buffer."
+    },
+    {
+      "id": "F-200.5",
+      "title": "Unchecked timelockTotalSupply and reserveTotalSupply in _canAddLiquidity bypasses liquidity cap",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "_canAddLiquidity (PrizePool.sol:1069-1072) checks tokenTotalSupply.add(amount) <= liquidityCap, where tokenTotalSupply is computed as timelockTotalSupply + reserveTotalSupply + sum of all controlled token supplies. However, reserveTotalSupply and timelockTotalSupply are internal accounting values that could diverge from actual on-chain balances if accounting errors occur (e.g., sweep over-redeems due to rounding, or reserve fee miscalculation). An attacker could potentially deposit up to the apparent cap while actual total assets (including reserve/timelock) already exceed the cap.",
+      "files": ["src/contracts/PrizePool.sol"],
+      "cwe": "CWE-1284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: PrizePool.sol:1056-1072. Recommended fix: use _balance() (actual vault balance from yield source) as the upper bound instead of _tokenTotalSupply for liquidity cap checks."
+    },
+    {
+      "id": "F-200.6",
+      "title": "IdleYieldSource infinite approval to idleToken with no allowance reset",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "IdleYieldSource.initialize() calls IERC20Upgradeable(underlyingAsset).safeApprove(idleToken, type(uint256).max) (line 65). Unlike YearnV2YieldSource which re-approves when allowance is insufficient (lines 171-172), IdleYieldSource only approves once at initialization. If IdleToken changes its address or if the IdleYieldSource contract is re-initialized (which is prevented by initializer but worth noting), the infinite approval could be misused. More critically, there is no mechanism to revoke this approval.",
+      "files": ["src/contracts/yield-source/IdleYieldSource.sol"],
+      "cwe": "CWE-666",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: IdleYieldSource.sol:65. Recommended fix: use safeApprove with the minimum necessary amount or implement an allowance revocation mechanism after mintIdleToken completes."
+    },
+    {
+      "id": "F-200.7",
+      "title": "SushiYieldSource and BadgerYieldSource redeem calculation has rounding-off-by-one error",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In both SushiYieldSource.sol:78 and BadgerYieldSource.sol:66-67, the requiredShares calculation is ((amount * totalShares + totalShares) / barSushiBalance). This formula is equivalent to (amount+1) * totalShares / barSushiBalance, effectively rounding up. Then requiredSharesBalance = requiredShares.sub(1) (line 81/72), which should theoretically cancel out. However, the subtraction of 1 from requiredShares causes a systematic loss of 1 unit of share per redemption, which accrues as unaccounted value benefiting other depositors. Additionally, if requiredShares == 0 (due to integer division rounding down), the function returns 0 without any redemption, potentially trapping very small withdrawal amounts.",
+      "files": [
+        "src/contracts/yield-source/SushiYieldSource.sol",
+        "src/contracts/yield-source/BadgerYieldSource.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: SushiYieldSource.sol:78-82, BadgerYieldSource.sol:66-72. The formula ((amount*totalShares + totalShares)) / balance is the inverse of the balanceOfToken calculation (balances[addr] * balance / totalSupply), but the subtraction of 1 after the round-up creates an asymmetry. Recommended fix: use amount * totalShares / barSushiBalance directly without the +totalShares adjustment."
+    },
+    {
+      "id": "F-200.8",
+      "title": "ATokenYieldSource redemption uses aToken balance diff instead of redeemAmount parameter",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In ATokenYieldSource.redeemToken (line 204-216), the function accepts redeemAmount as a parameter but then calculates balanceDiff = beforeBalance.sub(afterBalance) of aTokens held by the contract. If the Aave lending pool returns slightly fewer underlying tokens than redeemAmount (due to rounding or aToken exchange rate changes between the withdraw call and the balance check), the contract returns balanceDiff rather than redeemAmount. This is actually correct behavior (you get what you get), but the function's return value is named redeemAmount in the interface, which could mislead callers expecting a specific amount. More importantly, the ATokenYieldSource.mint() call in supplyTokenTo does not track shares correctly if the actual deposited amount differs from the expected amount due to dust.",
+      "files": ["src/contracts/yield-source/ATokenYieldSource.sol"],
+      "cwe": "CWE-733",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: ATokenYieldSource.sol:204-216. Recommended fix: document the actual return semantics and ensure PrizePool._redeem handles variable redemption amounts correctly (which it does, since it uses the return value)."
+    },
+    {
+      "id": "F-200.9",
+      "title": "beforeTokenTransfer in PrizePool can underflow when calculating fromBeforeBalance",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In PrizePool.beforeTokenTransfer (line 418-438), when calculating fromBeforeBalance, the code reads IERC20Upgradeable(msg.sender).balanceOf(from) (line 420). For a burn operation (from != address(0)), the controllerBurnFrom in ControlledToken reduces the balance BEFORE calling beforeTokenTransfer (see _beforeTokenTransfer in ControlledToken.sol:79-81 which calls controller.beforeTokenTransfer first, then _burn). Wait — actually looking at ControlledToken._beforeTokenTransfer, it calls controller.beforeTokenTransfer BEFORE the _burn happens. So when from != address(0), the balance is still the pre-burn balance. Then the code calculates newCreditBalance and applies the credit limit. But for a burn (to == address(0)), the function still calculates remainingExitFee based on controlledTokenBalance.sub(amount) which is balanceOf(from) - amount. If the burn amount exceeds the balance, this would underflow. However, ControlledToken.controllerBurnFrom is only called by PrizePool.withdrawInstantlyFrom which already checks controlledTokenBalance >= amount (line 950). So the guard is present but relies on the caller.",
+      "files": ["src/contracts/PrizePool.sol", "src/contracts/ControlledToken.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: PrizePool.sol:418-438, ControlledToken.sol:79-81. The hook ordering means balance is pre-burn when the hook runs. Guards exist in calling functions but the dependency chain is fragile. Recommended fix: document the calling convention clearly or add explicit balance checks in beforeTokenTransfer."
+    },
+    {
+      "id": "F-200.10",
+      "title": "PrizePool._canAwardExternal is not checked for award() — only for awardExternalERC20",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "The award() function (PrizePool.sol:491-513) calls _mint to create controlled tokens for the winner, but does NOT check _canAwardExternal. While _mint for a controlled token (which is always a valid ticket/sponsorship) is acceptable, the award() function also calls _accrueCredit on the awarded amount (line 510). If the controlled token's underlying token can somehow be mismatched with the prize pool's actual yield source, awarding a token whose underlying is not the pool's asset could cause accounting errors. More critically, the _canAwardExternal check is absent from award(), though in practice the only token awardable via award() is the controlled token itself (which IS controlled by the prize pool). The vulnerability would manifest if a PrizePool subclass were created where the controlled token's underlying is not the pool's deposit asset.",
+      "files": ["src/contracts/PrizePool.sol"],
+      "cwe": "CWE-285",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Affected code: PrizePool.sol:491-513. Recommended fix: add _canAwardExternal check in award() to ensure the controlled token's underlying matches the prize pool's deposit token, or document that award() only accepts the pool's own controlled tokens."
+    }
+  ],
+
+  "links": [
+    {"src": "S-200.1", "dst": "F-200.1", "kind": "in-project", "note": "F-200.1 describes how the sweep mechanism's dependency on external callers can cause indefinite lockup of timelocked funds; S-200.5 is the semantics of the timelock mechanism itself."},
+    {"src": "S-200.1", "dst": "F-200.2", "kind": "in-project", "note": "F-200.2 is a bug in the timelock overwrite logic in _mintTimelock (PrizePool.sol:398-412); S-200.5 defines the timelock mechanism that F-200.2 exploits."},
+    {"src": "S-200.1", "dst": "F-200.3", "kind": "in-project", "note": "F-200.3 describes reentrancy in timelockDepositTo; S-200.1 covers the deposit flow where _mint is called before timelock balance decrement (PrizePool.sol:280-281)."},
+    {"src": "S-200.1", "dst": "F-200.5", "kind": "in-project", "note": "F-200.5 describes how timelockTotalSupply and reserveTotalSupply accounting could allow liquidity cap bypass; S-200.1 defines the _canAddLiquidity check that F-200.5 exploits."},
+    {"src": "S-200.1", "dst": "F-200.10", "kind": "in-project", "note": "F-200.10 describes missing _canAwardExternal check in award(); S-200.1 defines the award flow (PrizePool.sol:491-513) where this gap exists."},
+    {"src": "S-200.4", "dst": "F-200.4", "kind": "in-project", "note": "F-200.4 describes YearnV2YieldSource fund lock due to maxLosses=0; S-200.4 covers the Yearn V2 yield source abstraction whose _withdrawFromVault (YearnV2YieldSource.sol:183-195) is affected."},
+    {"src": "S-200.4", "dst": "F-200.6", "kind": "in-project", "note": "F-200.6 describes IdleYieldSource infinite approval; S-200.4 covers the yield source abstraction layer where IdleYieldSource's initialize() (IdleYieldSource.sol:65) sets type(uint256).max approval."},
+    {"src": "S-200.4", "dst": "F-200.7", "kind": "in-project", "note": "F-200.7 describes rounding errors in SushiYieldSource and BadgerYieldSource redeem formulas; S-200.4 covers these yield sources where redeemToken calculates requiredShares using the flawed formula (SushiYieldSource.sol:78, BadgerYieldSource.sol:66-67)."},
+    {"src": "S-200.2", "dst": "S-200.1", "kind": "in-project", "note": "Ticket (S-200.2) is the controlled token used by PrizePool (S-200.1); Ticket.draw() is called by PrizeStrategy to select winners from the pool of depositors."},
+    {"src": "S-200.3", "dst": "S-200.1", "kind": "in-project", "note": "The credit accrual system (S-200.3) is implemented entirely within PrizePool; credit limits the early exit fee charged in withdrawInstantlyFrom (PrizePool.sol:319-348)."},
+    {"src": "S-200.5", "dst": "S-200.1", "kind": "in-project", "note": "The timelock mechanism (S-200.5) is part of PrizePool's withdrawal flow; withdrawWithTimelockFrom (PrizePool.sol:371-391) and sweepTimelockBalances (PrizePool.sol:626-683) are PrizePool functions."},
+    {"src": "S-200.4", "dst": "S-200.1", "kind": "in-project", "note": "YieldSourcePrizePool (specialization of S-200.1) delegates _supply/_redeem/_balance to IYieldSource implementations (S-200.4); _canAwardExternal ensures yield-bearing tokens cannot leave the pool (YieldSourcePrizePool.sol:55-57)."},
+    {"src": "S-200.1", "dst": "F-200.8", "kind": "in-project", "note": "F-200.8 describes ATokenYieldSource redeem returning actual balance diff vs redeemAmount; this affects YieldSourcePrizePool._redeem which uses the return value (YieldSourcePrizePool.sol:79-81)."},
+    {"src": "S-200.1", "dst": "F-200.9", "kind": "in-project", "note": "F-200.9 describes beforeTokenTransfer hook ordering in ControlledToken/ PrizePool; S-200.1 covers the beforeTokenTransfer flow (PrizePool.sol:418-438) where credit accounting depends on pre-burn balance."},
+    {"src": "S-200.1", "dst": "S-200.3", "kind": "in-project", "note": "PrizePool's captureAwardBalance() (PrizePool.sol:450-471) computes interest = _balance - _tokenTotalSupply; the interest (minus reserve fee) becomes _currentAwardBalance for distribution by the PrizeStrategy."},
+    {"src": "S-200.5", "dst": "F-200.1", "kind": "in-project", "note": "F-200.1 directly impacts S-200.5's sweep mechanism: if sweepTimelockBalances is never called by anyone, the timelock accounting (_unlockTimestamps, _timelockBalances) becomes permanently out of sync with actual vault state."},
+    {"src": "S-200.4", "dst": "F-200.8", "kind": "in-project", "note": "F-200.8 describes ATokenYieldSource redemption semantics; S-200.4 covers the ATokenYieldSource whose redeemToken (ATokenYieldSource.sol:204-216) uses balance diff rather than redeemAmount parameter."},
+    {"src": "S-200.3", "dst": "F-200.3", "kind": "in-project", "note": "The credit burn in timelockDepositTo (PrizePool.sol:284) depends on _calculateTimelockDuration which internally calls _calculateEarlyExitFeeLessBurnedCredit; F-200.3 describes how this ordering creates a reentrancy window affecting credit accounting."}
+  ]
+}

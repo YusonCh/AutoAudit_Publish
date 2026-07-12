@@ -1,0 +1,299 @@
+{
+  "_trace": {
+    "project": "2022-11-non-fungible",
+    "audit_date": "2022-11",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-11-non-fungible/src/contracts/Exchange.sol",
+        "lines": 400,
+        "purpose": "Exchange (UUPS, OZ upgradeable). initialize sets executionDelegate/policyManager/oracle/blockRange/DOMAIN_SEPARATOR. execute/bulkExecute (whenOpen + setupExecution). updateDomainSeparator is external (no access control)."
+      },
+      {
+        "path": "c4_data/contracts/2022-11-non-fungible/src/contracts/ExecutionDelegate.sol",
+        "lines": 100,
+        "purpose": "ExecutionDelegate (Ownable). approveContract/denyContract (onlyOwner). revokedApproval mapping (user self-revoke). transferERC721Unsafe/transferERC721/transferERC1155 require approvedContract + !revokedApproval[from]."
+      }
+    ],
+    "key_architecture_observations": [
+      "Two main contracts: Exchange (UUPS upgradeable) and ExecutionDelegate (proxy for user approvals).",
+      "Exchange holds the order-matching logic. Orders are EIP-712 signed, with cancellation/fill tracking via cancelledOrFilled[orderHash].",
+      "execute / bulkExecute are gated by isOpen==1 (owner can close). _execute uses setupExecution modifier to track remainingETH.",
+      "updateDomainSeparator is external — anyone can call. It recomputes DOMAIN_SEPARATOR from block.chainid + address(this) + NAME + VERSION. Since these are immutable at the address level, the result is always the same — but the function emits no event and could be used to grief (force recomputation in a block, costing gas). Pattern note: minor.",
+      "bulkExecute uses inline assembly to call _execute via delegatecall-equivalent (actually, since Exchange._execute is internal, the assembly here is reading the calldata directly — pattern is unusual).",
+      "ExecutionDelegate has approveContract/denyContract (onlyOwner) — single point of approval for which contract can call transfer* functions. revokeApproval is user-self (msg.sender sets revokedApproval[msg.sender]).",
+      "transferERC721 uses safeTransferFrom (callback to receiver). transferERC721Unsafe uses transferFrom (no callback).",
+      "_authorizeUpgrade is onlyOwner. UUPS pattern means implementation is in the proxy; if implementation selfdestructs or is broken, all proxies stuck."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-181.1",
+      "name": "Non-Fungible Exchange (NFT Marketplace with Order Matching)",
+      "category": "NFT Marketplace",
+      "definition": "A Seaport-like NFT marketplace with buy/sell order matching. Orders are EIP-712 signed, tracked by hash in cancelledOrFilled. bulkExecute can batch multiple matches in one tx.",
+      "description": "Exchange.sol (~430+ lines). UUPS upgradeable. initialize sets executionDelegate, policyManager, oracle (price oracle for non-fungible assets), blockRange (order validity block range). execute(Input sell, Input buy) is whenOpen + setupExecution + payable + _execute. bulkExecute uses inline assembly to call _execute per execution. Order cancellation via cancelOrder. _authorizeUpgrade is onlyOwner. updateDomainSeparator is permissionless (no onlyOwner).",
+      "files": [
+        "src/contracts/Exchange.sol"
+      ],
+      "purpose": "Provide NFT marketplace with order matching",
+      "key_functions": [
+        "execute()",
+        "bulkExecute()",
+        "cancelOrder()",
+        "incrementNonce()",
+        "open()",
+        "close()",
+        "updateDomainSeparator()"
+      ],
+      "invariants": [
+        "cancelledOrFilled[hash] is monotonic per order",
+        "nonces[user] is monotonic per user"
+      ],
+      "external_calls": [
+        "executionDelegate.transferERC721/transferERC1155/transferERC20"
+      ]
+    },
+    {
+      "id": "S-181.2",
+      "name": "Non-Fungible ExecutionDelegate (Approval Proxy)",
+      "category": "Services",
+      "definition": "A contract that holds user ERC20/ERC721/ERC1155 approvals. Exchange calls ExecutionDelegate.transferERC721 to move NFTs on behalf of users. Approved contracts are whitelisted by owner. Users can self-revoke via revokeApproval.",
+      "description": "ExecutionDelegate.sol (~133 lines). Ownable. approveContract/denyContract whitelist contracts (onlyOwner). revokeApproval/grantApproval lets users opt out. transferERC721 uses safeTransferFrom (callback). transferERC721Unsafe uses transferFrom. transferERC1155 uses safeBatchTransferFrom or safeTransferFrom.",
+      "files": [
+        "src/contracts/ExecutionDelegate.sol"
+      ],
+      "purpose": "Provide a single point of token approval for the Exchange",
+      "key_functions": [
+        "approveContract()",
+        "denyContract()",
+        "revokeApproval()",
+        "grantApproval()",
+        "transferERC721()",
+        "transferERC721Unsafe()",
+        "transferERC1155()",
+        "transferERC20()"
+      ],
+      "invariants": [
+        "Only contracts[msg.sender]=true can call transfer functions",
+        "revokedApproval[from]=false is required"
+      ],
+      "external_calls": [
+        "IERC721/IERC1155/IERC20.transferFrom/safeTransferFrom"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-181.1",
+      "title": "updateDomainSeparator is permissionless — anyone can recompute",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "updateDomainSeparator (line 135) is external without any access control. It recomputes DOMAIN_SEPARATOR. Since the inputs are immutable at the address level, the value is always the same, so no security impact, but it's a footgun: gas griefing.",
+      "files": [
+        "src/contracts/Exchange.sol (updateDomainSeparator line 135)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: onlyOwner."
+    },
+    {
+      "id": "F-181.2",
+      "title": "DOMAIN_SEPARATOR chainId not cached — fork-reroll issue",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "DOMAIN_SEPARATOR is set in initialize. On a chainId fork (e.g., post-fork chain), DOMAIN_SEPARATOR stays the old value, allowing cross-chain replay. Recommend: cache INITIAL_DOMAIN_SEPARATOR and re-derive on each call (line 262-style).",
+      "files": [
+        "src/contracts/Exchange.sol (initialize line 121)"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: derive per call or invalidate on chainId change."
+    },
+    {
+      "id": "F-181.3",
+      "title": "isOpen is uint256 not bool — semantically wrong",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "isOpen is uint256 (line 33). The check is require(isOpen == 1, 'Closed'). If owner sets isOpen to a non-zero non-1 value (e.g., 2), the require passes but the contract is in an unexpected state. Recommend: bool.",
+      "files": [
+        "src/contracts/Exchange.sol (isOpen line 33)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: bool."
+    },
+    {
+      "id": "F-181.4",
+      "title": "close() / open() onlyOwner — owner can censor trades",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "owner can call close() to set isOpen=0, blocking all execute/bulkExecute. A malicious or compromised owner can censor all trades. Recommend: time-lock the close or accept the design.",
+      "files": [
+        "src/contracts/Exchange.sol (close line 60)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: timelock or 2-step."
+    },
+    {
+      "id": "F-181.5",
+      "title": "bulkExecute uses inline assembly — gas complexity risk",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "bulkExecute (line 168) uses inline assembly to walk the calldata and extract each Execution. The assembly is complex and error-prone (e.g., off-by-one in size calculation). A bug here could lead to wrong execution or OOG. Recommend: refactor to solidity with bounds checks.",
+      "files": [
+        "src/contracts/Exchange.sol (bulkExecute line 168)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: refactor."
+    },
+    {
+      "id": "F-181.6",
+      "title": "ExecutionDelegate owner can approve any contract — single point of trust",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "approveContract (line 38) is onlyOwner. The owner can approve a malicious contract, which can then drain any user's tokens (because the user already approved ExecutionDelegate). Recommend: timelock or rate-limit approvals.",
+      "files": [
+        "src/contracts/ExecutionDelegate.sol (approveContract line 38)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: timelock."
+    },
+    {
+      "id": "F-181.7",
+      "title": "transferERC721 callback can reenter if receiver is malicious",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "transferERC721 uses safeTransferFrom (callback to receiver). If the receiver reenters ExecutionDelegate.transferERC721 with the same from (different tokenId), the second transfer may fail because revokedApproval is checked only once. Recommend: nonReentrant on ExecutionDelegate.transfer functions.",
+      "files": [
+        "src/contracts/ExecutionDelegate.sol (transferERC721 line 90)"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: nonReentrant."
+    },
+    {
+      "id": "F-181.8",
+      "title": "UUPS upgrade — implementation contract can be selfdestructed if compromised",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Exchange is UUPSUpgradeable. _authorizeUpgrade is onlyOwner. If owner is compromised, the upgrade can point to a malicious implementation that selfdestructs (if selfdestruct is in the implementation). UUPS has no mechanism to prevent this. Recommend: accept risk or use a transparent proxy.",
+      "files": [
+        "src/contracts/Exchange.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. UUPS trade-off."
+    },
+    {
+      "id": "F-181.9",
+      "title": "revokedApproval is one-way — user can re-grant via grantApproval",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "revokedApproval is a bool toggled by revokeApproval/grantApproval (line 55-66). A user who revokes can re-grant. Pattern is fine.",
+      "files": [
+        "src/contracts/ExecutionDelegate.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "wontfix",
+      "comments": "Pattern note: by design."
+    },
+    {
+      "id": "F-181.10",
+      "title": "execute is payable but msg.value flow is via remainingETH — accounting risk",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "execute is payable. setupExecution sets remainingETH = msg.value. _execute transfers ETH and returns dust. If _execute sends all ETH and remainingETH becomes negative (no check), accounting breaks. Pattern note: depends on _execute internals.",
+      "files": [
+        "src/contracts/Exchange.sol (execute line 154)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: verify _execute correctness."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-181.1",
+      "dst": "F-181.1",
+      "kind": "in-project",
+      "note": "updateDomainSeparator is permissionless."
+    },
+    {
+      "src": "S-181.1",
+      "dst": "F-181.2",
+      "kind": "in-project",
+      "note": "DOMAIN_SEPARATOR cached at init; chainId fork replays signatures."
+    },
+    {
+      "src": "S-181.1",
+      "dst": "F-181.3",
+      "kind": "in-project",
+      "note": "isOpen is uint256 not bool."
+    },
+    {
+      "src": "S-181.1",
+      "dst": "F-181.4",
+      "kind": "in-project",
+      "note": "close() is onlyOwner — owner can censor trades."
+    },
+    {
+      "src": "S-181.1",
+      "dst": "F-181.5",
+      "kind": "in-project",
+      "note": "bulkExecute inline assembly is error-prone."
+    },
+    {
+      "src": "S-181.2",
+      "dst": "F-181.6",
+      "kind": "in-project",
+      "note": "approveContract onlyOwner can whitelist malicious contracts."
+    },
+    {
+      "src": "S-181.2",
+      "dst": "F-181.7",
+      "kind": "in-project",
+      "note": "transferERC721 callback can reenter."
+    },
+    {
+      "src": "S-181.1",
+      "dst": "F-181.8",
+      "kind": "in-project",
+      "note": "UUPS upgrade selfdestruct risk if owner compromised."
+    },
+    {
+      "src": "S-181.2",
+      "dst": "F-181.9",
+      "kind": "in-project",
+      "note": "revokedApproval can be re-granted."
+    },
+    {
+      "src": "S-181.1",
+      "dst": "F-181.10",
+      "kind": "in-project",
+      "note": "remainingETH accounting depends on _execute."
+    }
+  ]
+}

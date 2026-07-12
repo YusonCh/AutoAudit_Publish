@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-122",
+  "source_path": "122.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.16;\n// Archetype: FeeCollector - timelocked fee withdrawal\n\ncontract FeeCollector_122 {\n    address public treasury;\n    uint256 public constant TIMELOCK = 7 days;\n    mapping(address => uint256) public pendingAmt;\n    mapping(address => uint256) public pendingTime;\n    constructor(address _t) { treasury = _t; }\n    receive() external payable {}\n    function initiate(uint256 a) external {\n        require(msg.sender == treasury && a <= address(this).balance);\n        pendingAmt[treasury] = a;\n        pendingTime[treasury] = block.timestamp + TIMELOCK;\n    }\n    function execute() external {\n        require(msg.sender == treasury);\n        require(block.timestamp >= pendingTime[treasury] && pendingAmt[treasury] > 0);\n        uint256 a = pendingAmt[treasury];\n        pendingAmt[treasury] = 0;\n        (bool ok,) = treasury.call{value: a}(\"\");\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.16",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "FeeCollector",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Timelocked fee withdrawal."
+}

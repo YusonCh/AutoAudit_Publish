@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250305_1inch_fusion",
+  "slug": "1inchfusionv1se_arbitraryyulcal",
+  "vuln_type": "Arbitrary Yul Calldata",
+  "protocol_name": "1inch FusionV1 Settlement",
+  "attack_date": "2025-03-05",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Arbitrary Yul Calldata",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

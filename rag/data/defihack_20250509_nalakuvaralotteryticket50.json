@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250509_nalakuvaralo",
+  "slug": "nalakuvaralotte_oraclemanipulat",
+  "vuln_type": "Oracle-Manipulation",
+  "protocol_name": "Nalakuvara_LotteryTicket50",
+  "attack_date": "2025-05-09",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Price Manipulation",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

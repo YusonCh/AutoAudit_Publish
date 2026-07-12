@@ -1,0 +1,181 @@
+{
+  "semantics": [
+    {
+      "id": "S-90.1",
+      "name": "Yield Protocol V2 with Composite Multi Oracle",
+      "category": "Lending",
+      "definition": "Yield Protocol V2 is a fixed-rate lending protocol where users mint fyTokens (future yield tokens) by locking base tokens for a fixed term. The protocol uses a composite oracle that aggregates multiple sources.",
+      "description": "Yield V2 (this is the 2021-08 version, distinct from earlier Yield V1) implements fixed-rate lending via fyToken/PT/YT (principal + yield token) pattern. Users can lock base for fixed yield. The CompositeMultiOracle aggregates Chainlink, Uniswap, and Compound sources to compute a robust price. TimeLock contract manages governance actions.",
+      "files": ["src/contracts/oracles/chainlink/ChainlinkMultiOracle.sol", "src/contracts/oracles/compound/CompoundMultiOracle.sol", "src/contracts/oracles/uniswap/UniswapV3Oracle.sol"],
+      "purpose": "Provide fixed-rate lending via fyToken pattern with composite oracle",
+      "key_functions": ["mintFyToken()", "redeemFyToken()", "getPrice()", "peek()", "lock()"],
+      "invariants": [
+        "fyToken supply must be backed by base tokens",
+        "Oracle price must be within bounds of all sources",
+        "TimeLock queue must respect schedule"
+      ],
+      "external_calls": ["Chainlink", "UniswapV3", "Compound"]
+    },
+    {
+      "id": "S-90.2",
+      "name": "ERC20Rewards Distribution Contract",
+      "category": "Yield",
+      "definition": "An ERC20-based rewards distribution contract that distributes rewards to stakers based on their staked balance and time.",
+      "description": "ERC20Rewards.sol implements the Synthetix-style staking rewards. Users stake the underlying ERC20 and earn rewardToken proportional to (stakedAmount * elapsed time). The reward rate is configurable via setRewardRate().",
+      "files": ["src/contracts/ERC20Rewards.sol"],
+      "purpose": "Distribute reward tokens to stakers",
+      "key_functions": ["stake()", "withdraw()", "getReward()", "setRewardRate()"],
+      "invariants": [
+        "Reward per share monotonically increases",
+        "Total staked must equal sum of user balances"
+      ],
+      "external_calls": ["stakedToken", "rewardToken"]
+    },
+    {
+      "id": "S-90.3",
+      "name": "Join and Ladle Routing",
+      "category": "Lending",
+      "definition": "A routing module similar to Yield V1's Ladle, but for V2. Joins handle asset transfers; Ladle orchestrates vault lifecycle.",
+      "description": "Join.sol handles asset transfers for V2 (lock/move/unlock). Ladle.sol orchestrates the lifecycle: build/borrow/payback/destroy for each vault. Uses AccessControl for governance.",
+      "files": ["src/contracts/Join.sol", "src/contracts/JoinFactory.sol", "src/contracts/Ladle.sol"],
+      "purpose": "Route vault operations via Join/Ladle pattern",
+      "key_functions": ["join()", "exit()", "build()", "pour()", "payback()"],
+      "invariants": [
+        "Each vault has one Join per asset",
+        "vaultId is unique"
+      ],
+      "external_calls": ["ERC20", "FYToken"]
+    },
+    {
+      "id": "S-90.4",
+      "name": "TimeLock Governance with Queued Calls",
+      "category": "Lending",
+      "definition": "A TimeLock contract that allows scheduling and executing governance calls with a mandatory delay. Uses a queue pattern to schedule and execute.",
+      "description": "TimeLock.sol is a Compound-style time-locked execution queue. schedule() queues a call, execute() runs it after the delay. The same call cannot be scheduled twice in the same epoch.",
+      "files": ["src/contracts/TimeLock.sol"],
+      "purpose": "Govern protocol with delayed execution",
+      "key_functions": ["schedule()", "execute()", "cancel()"],
+      "invariants": [
+        "Each (target, value, signature, data, eta) is unique per schedule",
+        "Execution must respect delay"
+      ],
+      "external_calls": ["governance targets"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-90.1",
+      "title": "CompositeMultiOracle returns wrong decimals for prices",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "CompositeMultiOracle aggregates prices from multiple sources (Chainlink, Uniswap, Compound). The decimals normalization is wrong — one source returns 8-decimal prices while another returns 18-decimal, but the oracle returns them without proper scaling, causing all downstream calculations to be off by 10^10.",
+      "files": ["src/contracts/oracles/chainlink/ChainlinkMultiOracle.sol", "src/contracts/oracles/compound/CompoundMultiOracle.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-26. Recommended fix: explicit decimals normalization per source."
+    },
+    {
+      "id": "F-90.2",
+      "title": "ERC20Rewards returns wrong rewards if no tokens initially exist",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "ERC20Rewards' rewardPerToken calculation divides by totalSupply (staked). If no tokens are staked initially, the division by zero is silently handled but the reward accumulation may produce wrong values. After the first stake, the rewards balance may not match expected.",
+      "files": ["src/contracts/ERC20Rewards.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-28. Recommended fix: special-case totalSupply == 0."
+    },
+    {
+      "id": "F-90.3",
+      "title": "ERC20Rewards breaks when setting a different reward token",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Changing the reward token mid-flight causes the accumulated reward balance to be lost. The contract assumes a single reward token for its lifetime. Switching tokens breaks the accounting.",
+      "files": ["src/contracts/ERC20Rewards.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-29. Recommended fix: disable reward token changes after first stake, or handle migration explicitly."
+    },
+    {
+      "id": "F-90.4",
+      "title": "Rewards accumulated can stay constant and often not increment",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Due to a logic error in rewardPerToken update, the value may not increment between calls. Users who stake or claim intermittently see no reward accrual. The reward rate formula has a bug that zeroes out the increment.",
+      "files": ["src/contracts/ERC20Rewards.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-65. Recommended fix: rewrite rewardPerToken update logic."
+    },
+    {
+      "id": "F-90.5",
+      "title": "TimeLock cannot schedule the same calls multiple times",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The TimeLock contract's schedule() function requires that (target, value, signature, data, eta) is unique. Legitimate retries (e.g., a stuck tx that needs to be re-queued after a parameter update) cannot be scheduled, blocking governance.",
+      "files": ["src/contracts/TimeLock.sol"],
+      "cwe": "CWE-840",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-27. Recommended fix: allow re-scheduling after execute/cancel."
+    },
+    {
+      "id": "F-90.6",
+      "title": "No ERC20 safe* versions called — silent transfer failures",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Multiple functions in Yield V2 contracts use raw ERC20 transfer/transferFrom without using SafeERC20 or TransferHelper. For tokens like USDT that return false on failure, the contract assumes success and updates accounting, causing silent loss.",
+      "files": ["src/contracts/Join.sol", "src/contracts/Ladle.sol"],
+      "cwe": "CWE-252",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-31. Recommended fix: use SafeERC20 or TransferHelper.safeTransfer."
+    },
+    {
+      "id": "F-90.7",
+      "title": "ChainlinkMultiOracle accepts stale prices",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "The ChainlinkMultiOracle reads the latest round data without checking that the round is recent (heartbeat). Stale prices can be returned and used for liquidations or borrowing decisions, causing user harm.",
+      "files": ["src/contracts/oracles/chainlink/ChainlinkMultiOracle.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require answeredInRound == roundId and timestamp within heartbeat."
+    },
+    {
+      "id": "F-90.8",
+      "title": "UniswapV3Oracle TWAP window manipulation",
+      "severity": "Medium",
+      "category": "Block Manipulation",
+      "summary": "The UniswapV3 oracle computes TWAP over a fixed window. An attacker with significant capital can manipulate the TWAP within the window via flash loans, then use the manipulated price for favorable trades.",
+      "files": ["src/contracts/oracles/uniswap/UniswapV3Oracle.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use longer TWAP window or chainlink oracle."
+    }
+  ],
+  "links": [
+    {"src": "S-90.1", "dst": "F-90.1", "kind": "in-project", "note": "The Yield Protocol V2's CompositeMultiOracle returns wrong decimals for prices."},
+    {"src": "S-90.2", "dst": "F-90.2", "kind": "in-project", "note": "The ERC20Rewards returns wrong rewards if no tokens initially exist."},
+    {"src": "S-90.2", "dst": "F-90.3", "kind": "in-project", "note": "The ERC20Rewards breaks when changing reward token mid-flight."},
+    {"src": "S-90.2", "dst": "F-90.4", "kind": "in-project", "note": "The ERC20Rewards accumulated rewards can stay constant."},
+    {"src": "S-90.4", "dst": "F-90.5", "kind": "in-project", "note": "The TimeLock cannot schedule the same calls multiple times."},
+    {"src": "S-90.3", "dst": "F-90.6", "kind": "in-project", "note": "The Join and Ladle Routing doesn't use SafeERC20 for transfers."},
+    {"src": "S-90.1", "dst": "F-90.7", "kind": "in-project", "note": "The CompositeMultiOracle accepts stale Chainlink prices."},
+    {"src": "S-90.1", "dst": "F-90.8", "kind": "in-project", "note": "The CompositeMultiOracle's UniswapV3 TWAP can be manipulated within the window."}
+  ]
+}

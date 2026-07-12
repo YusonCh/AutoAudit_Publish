@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250830_evervaluecoi",
+  "slug": "evervaluecoin_arbitrage",
+  "vuln_type": "Arbitrage",
+  "protocol_name": "EverValueCoin",
+  "attack_date": "2025-08-30",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Arbitrage",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

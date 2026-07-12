@@ -1,0 +1,256 @@
+{
+  "semantics": [
+    {
+      "id": "S-134.1",
+      "name": "Lens Protocol Decentralized Social Graph",
+      "category": "Services",
+      "definition": "A decentralized social media protocol on EVM where users own profiles (as NFTs), publish posts/comments/mirrors, follow other profiles, and collect posts via pluggable modules. Each profile is an NFT with metadata (handle, followModule, followNFTURI).",
+      "description": "LensHub.sol is the core ERC721-like hub with profile creation, publication (post/comment/mirror/quote), follow via followNFT (per-profile ERC721), collect via collectNFT, and reference modules. It uses Diamond-style storage in LibStorage. Whitelisted modules (Follow, Reference, Collect, ProfileCreation) are managed via ModuleGlobals. Each profile has a treasury and follow NFT minted per follower. Init: Proxy-based, governed by a ProxyAdmin.",
+      "files": [
+        "src/contracts/core/LensHub.sol",
+        "src/contracts/core/PublishingLogic.sol",
+        "src/contracts/core/InteractionLogic.sol",
+        "src/contracts/core/TokenUriLogic.sol",
+        "src/contracts/core/ProfileTokenURILogic.sol",
+        "src/contracts/core/LensNFTBase.sol"
+      ],
+      "purpose": "Provide a composable, NFT-based decentralized social graph with extensible modules",
+      "key_functions": [
+        "createProfile()",
+        "setFollowModule()",
+        "follow()",
+        "post()",
+        "comment()",
+        "mirror()",
+        "collect()",
+        "setProfileImageURI()"
+      ],
+      "invariants": [
+        "One profile per EOA (creator address)",
+        "Follow NFT is unique per (follower, profile) pair",
+        "Publication IDs are monotonic",
+        "Treasury fees can only be changed via governance"
+      ],
+      "external_calls": ["Follow modules", "Collect modules", "Reference modules", "Currency (ERC20)", "ModuleGlobals"]
+    },
+    {
+      "id": "S-134.2",
+      "name": "Pluggable Follow / Collect / Reference Modules",
+      "category": "Services",
+      "definition": "A set of pluggable contracts that implement the Follow, Collect, and Reference module interfaces. Profile owners can attach a Follow module to gate who can follow them. Collect modules handle royalty splits. Reference modules gate mirror/comment eligibility.",
+      "description": "Follow modules (e.g., ApprovalFollowModule, RevertFollowModule, FeeFollowModule, ProfileFollowModule) implement IFollowModule.processFollow. Collect modules (e.g., FeeCollectModule, LimitedFeeCollectModule, TimedFeeCollectModule, MultirecipientFeeCollectModule, SimpleFeeCollectModule, WithRecipientModFeeCollectModule) implement ICollectModule.processCollect. Reference modules (e.g., FollowerOnlyReferenceModule) implement IReferenceModule.referenceComment / referenceMirror. Each module is registered in ModuleRegistry.",
+      "files": [
+        "src/contracts/modules/Follow/*",
+        "src/contracts/modules/Collect/*",
+        "src/contracts/modules/Reference/*",
+        "src/contracts/modules/ModuleRegistry.sol",
+        "src/contracts/modules/ModuleGlobals.sol"
+      ],
+      "purpose": "Provide extensible hooks for follow-gating, fee collection, and reference eligibility",
+      "key_functions": [
+        "initializeFollowModule()",
+        "processFollow()",
+        "initializeCollectModule()",
+        "processCollect()",
+        "referenceComment()",
+        "referenceMirror()"
+      ],
+      "invariants": [
+        "Module is whitelisted in ModuleRegistry before use",
+        "Treasury fee BPS never exceeds BPS_MAX",
+        "Module initialization is single-shot"
+      ],
+      "external_calls": ["LensHub (via onlyHub modifier)", "Currency (ERC20)"]
+    },
+    {
+      "id": "S-134.3",
+      "name": "Profile NFT and Follow NFT",
+      "category": "Services",
+      "definition": "Two NFT contracts: the Profile NFT (1 per EOA) and the Follow NFT (1 per (follower, profile) pair). Follow NFTs grant access to follower-only content and provide a transferable token of followership.",
+      "description": "Profile NFT is minted via LensHub.createProfile with a handle, followModule, followNFTURI. Follow NFT is minted via LensHub.follow (when allowFollow = true) as a unique NFT for the (follower, profileId) pair. Follow NFTs can be transferred, and ownership of the Follow NFT confers follower privileges. ApprovalFollowModule gates the follow action via an approval list.",
+      "files": [
+        "src/contracts/core/FollowNFT.sol",
+        "src/contracts/core/LensHub.sol",
+        "src/contracts/core/LensNFTBase.sol"
+      ],
+      "purpose": "Provide NFT-based identity and followership primitives",
+      "key_functions": [
+        "mint()",
+        "follow()",
+        "transferFollowNFT()",
+        "approve()",
+        "setFollowTokenURI()"
+      ],
+      "invariants": [
+        "Profile NFT has a unique tokenId per EOA",
+        "Follow NFT has a unique tokenId per (follower, profileId)",
+        "Follow NFT can only be minted by LensHub"
+      ],
+      "external_calls": ["LensHub", "ModuleRegistry"]
+    },
+    {
+      "id": "S-134.4",
+      "name": "Treasury Fee and Governance Timelock",
+      "category": "Services",
+      "definition": "A ModuleGlobals contract that owns treasury configuration and a governance timelock for sensitive parameter changes (treasury address, treasury fee BPS, whitelisting).",
+      "description": "ModuleGlobals holds treasury address, treasuryFeeBPS, BPS_MAX constant, and the whitelisting of currency addresses. The contract is governed by the protocol DAO with a timelock for sensitive changes. setTreasuryFee and setTreasuryAddress are timelock-gated. whitelistedCurrency and whitelistModule are admin-only.",
+      "files": ["src/contracts/modules/ModuleGlobals.sol"],
+      "purpose": "Provide global treasury and module whitelisting configuration",
+      "key_functions": [
+        "setTreasuryFee()",
+        "setTreasuryAddress()",
+        "whitelistCurrency()",
+        "whitelistModule()"
+      ],
+      "invariants": [
+        "treasuryFeeBPS <= BPS_MAX",
+        "Only governance can change treasury config"
+      ],
+      "external_calls": ["LensHub (read)", "Governance Timelock"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-134.1",
+      "title": "LensHub.initialize() can be called by an attacker first when used with TransparentUpgradeableProxy",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "LensHub's constructor sets initial state (e.g., _governance). When deployed behind a TransparentUpgradeableProxy, the constructor is called only on the implementation, not the proxy. The initialize() function must be called on the proxy. If the proxy admin does not call initialize() immediately, an attacker can front-run and call initialize() with their own governance address, gaining full control. The initializer modifier (re-initializer) helps only if the implementation slots are correctly set, but the initial deploy window is exposed. Recommend: deploy via a factory that calls initialize atomically.",
+      "files": ["src/contracts/core/LensHub.sol", "src/contracts/core/LensHubStorage.sol"],
+      "cwe": "CWE-665",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-5, H-13, H-81. Recommended fix: use Clones.cloneDeterministic + initialize in one tx, or burn initialize rights."
+    },
+    {
+      "id": "F-134.2",
+      "title": "_setGovernance is a single-step process — incorrect governance address locks the protocol",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "LensHub._setGovernance(address _governance) directly overwrites governance storage without a two-step transfer. If the new address is set to a wrong address (typo, dead address, contract with no ownership), the protocol loses governance forever. The previous governance also has no way to reclaim control. Recommend: implement a two-step governance transfer (pendingGovernance + acceptGovernance pattern).",
+      "files": ["src/contracts/core/LensHub.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-50, M-3. Recommended fix: use pendingGovernance + acceptGovernance two-step pattern."
+    },
+    {
+      "id": "F-134.3",
+      "title": "Profile creation can be front-run — handle squatting via CREATE2 miner",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LensHub.createProfile(handle, ...) does not commit to the handle before the tx is mined. A miner can observe the desired handle in the mempool, deploy a profile with that handle via the same tx (or front-run tx), and claim the handle. The user then reverts because the handle is taken. For high-value handles (brand names, celebrity names), this is a grief attack and a financial loss. Recommend: use a commit-reveal scheme, or restrict handle minting to whitelisted addresses.",
+      "files": ["src/contracts/core/LensHub.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-26, H-27. Recommended fix: use commit-reveal or batch handle auctions."
+    },
+    {
+      "id": "F-134.4",
+      "title": "LensHub uses _mint instead of _safeMint in createProfile — NFTs can be minted to contracts that cannot handle ERC721",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LensHub.createProfile calls _mint(to, tokenId) instead of _safeMint. If 'to' is a contract that does not implement ERC721Receiver, the profile NFT is stuck in that contract. Additionally, the follow NFTs minted later to the same address could be lost. Recommend: use _safeMint and revert if the receiver cannot handle ERC721.",
+      "files": ["src/contracts/core/LensHub.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-69. Recommended fix: replace _mint with _safeMint in createProfile."
+    },
+    {
+      "id": "F-134.5",
+      "title": "Follow can be triggered multiple times for the same (follower, profile) pair — multiple follow NFTs minted",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "LensHub.follow(profileId, followModuleData) does not check whether the caller already follows the profile. Each successful follow mints a new Follow NFT to the caller, with a new tokenId. An attacker can spam follow() to mint thousands of Follow NFTs, inflate storage, and potentially grief follower-only reference modules that iterate the follow NFT supply. Recommend: revert if _isFollowing(profileId, follower) is already true.",
+      "files": ["src/contracts/core/LensHub.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-6, H-23. Recommended fix: require(!_isFollowing(profileId, follower), 'already following')."
+    },
+    {
+      "id": "F-134.6",
+      "title": "PublicationLogic._initPubCollectModule fails when collectModule is address(0) — post() reverts",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "PublishingLogic._initPubCollectModule is called unconditionally during post/comment/mirror, even when collectModule == address(0). If the module initialization reverts for the zero address, the entire post/comment/mirror reverts, DoSing users who do not want a collect module. Recommend: skip _initPubCollectModule when collectModule == address(0).",
+      "files": ["src/contracts/core/PublishingLogic.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-8. Recommended fix: require(collectModule != address(0)) or skip initialization when zero."
+    },
+    {
+      "id": "F-134.7",
+      "title": "Treasury fee can be changed retroactively — future fees diverted to attacker's address",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ModuleGlobals.setTreasuryFee(uint256 newTreasuryFeeBPS) is callable by governance without timelock. The new fee applies to ALL subsequent collects, including those already initialized. An attacker who is governance (or compromises governance) can set treasuryFeeBPS to BPS_MAX, then collect all future publications. Recommend: enforce a timelock on setTreasuryFee and setTreasuryAddress.",
+      "files": ["src/contracts/modules/ModuleGlobals.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-25, M-52. Recommended fix: add a 48-hour timelock on setTreasuryFee."
+    },
+    {
+      "id": "F-134.8",
+      "title": "SecretCodeFollowModule stores passcode in cleartext in storage",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "SecretCodeFollowModule.initializeFollowModule stores the user's passcode in storage as _passcodeByProfile[profileId]. Although the storage is private, anyone can read it via the contract's storage slots. An observer can extract the passcode and follow any profile that uses this module. Recommend: store a hash of the passcode (e.g., keccak256) and compare hashes on processFollow.",
+      "files": ["src/contracts/modules/Follow/SecretCodeFollowModule.sol"],
+      "cwe": "CWE-312",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-11. Recommended fix: store keccak256(passcode) instead of cleartext."
+    },
+    {
+      "id": "F-134.9",
+      "title": "Comment reentrancy overwrites own comment — state variable not updated before external call",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "PublishingLogic.comment (or _createComment) updates comment count and emits event but may have ordering issue with the IPFS metadata storage. Per finding H-45, a reentrancy allows the commenter to overwrite own comments. Recommend: use checks-effects-interactions and nonReentrant on comment.",
+      "files": ["src/contracts/core/PublishingLogic.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-45. Recommended fix: add nonReentrant modifier on comment/mirror/post and follow CEI."
+    },
+    {
+      "id": "F-134.10",
+      "title": "Profile owner can bombard a publication with spam comments — no rate limit",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "PublishingLogic.comment does not enforce a rate limit on comments per publication. A malicious user can spam thousands of comments to a single publication, inflating storage and rendering the UI unusable. Recommend: require a fee for commenting, or rate-limit comments per (user, publication).",
+      "files": ["src/contracts/core/PublishingLogic.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-28, M-33. Recommended fix: require a fee per comment or rate-limit per user-publication pair."
+    }
+  ],
+  "links": [
+    {"src": "S-134.1", "dst": "F-134.1", "kind": "in-project", "note": "LensHub.initialize is callable by anyone during the proxy deployment window, allowing an attacker to claim governance."},
+    {"src": "S-134.1", "dst": "F-134.2", "kind": "in-project", "note": "LensHub._setGovernance is a single-step process, allowing irreversible governance loss via a wrong address."},
+    {"src": "S-134.1", "dst": "F-134.3", "kind": "in-project", "note": "Profile creation can be front-run by miners or other users, enabling handle squatting."},
+    {"src": "S-134.3", "dst": "F-134.4", "kind": "in-project", "note": "LensHub.createProfile uses _mint instead of _safeMint, losing profiles minted to non-ERC721-receiver contracts."},
+    {"src": "S-134.3", "dst": "F-134.5", "kind": "in-project", "note": "LensHub.follow does not check whether the caller already follows the profile, allowing multiple Follow NFTs to be minted for the same pair."},
+    {"src": "S-134.1", "dst": "F-134.6", "kind": "in-project", "note": "PublishingLogic._initPubCollectModule fails when collectModule == address(0), DoSing post/comment/mirror for users without a collect module."},
+    {"src": "S-134.4", "dst": "F-134.7", "kind": "in-project", "note": "ModuleGlobals.setTreasuryFee can be changed retroactively by governance without timelock, redirecting future fees."},
+    {"src": "S-134.2", "dst": "F-134.8", "kind": "in-project", "note": "SecretCodeFollowModule stores the passcode in cleartext, allowing anyone with storage read access to bypass the follow gate."},
+    {"src": "S-134.1", "dst": "F-134.9", "kind": "in-project", "note": "PublishingLogic.comment allows reentrancy that overwrites the commenter's own comment due to non-CEI ordering."},
+    {"src": "S-134.1", "dst": "F-134.10", "kind": "in-project", "note": "PublishingLogic.comment has no rate limit, allowing a malicious user to spam comments and bloat storage."}
+  ]
+}

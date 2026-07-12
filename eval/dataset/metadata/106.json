@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-106",
+  "source_path": "106.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.17;\n// Archetype: MerkleAirdrop\n// Vulnerability: unchecked_return - transfer() return value ignored\n\ninterface IERC20 { function transfer(address, uint256) external returns (bool); }\n\ncontract MerkleAirdrop_unchecked_return_106 {\n    bytes32 public root;\n    address public token;\n    mapping(bytes32 => bool) public claimed;\n    constructor(address _t, bytes32 _r) { token = _t; root = _r; }\n    function _verify(bytes32 r, bytes32 l, bytes32[] calldata p) internal pure returns (bool) {\n        bytes32 c = l;\n        for (uint i = 0; i < p.length; i++) {\n            c = c < p[i] ? keccak256(abi.encodePacked(c, p[i])) : keccak256(abi.encodePacked(p[i], c));\n        }\n        return c == r;\n    }\n    // [VULN]: transfer return value unchecked - silent failure\n    function claim(uint256 amount, bytes32[] calldata proof) external {\n        bytes32 leaf = keccak256(abi.encodePacked(msg.sender, amount));\n        require(!claimed[leaf]);\n        require(_verify(root, leaf, proof));\n        claimed[leaf] = true;\n        IERC20(token).transfer(msg.sender, amount);\n    }\n}",
+  "solidity_version": "^0.8.17",
+  "vulnerabilities": [
+    {
+      "vuln_type": "unchecked_return",
+      "severity": "medium",
+      "cwe_id": "CWE-841",
+      "description": "transfer() return value ignored",
+      "difficulty": "easy",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "MerkleAirdrop",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. transfer() return value ignored."
+}

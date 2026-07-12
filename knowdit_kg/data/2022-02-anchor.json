@@ -1,0 +1,273 @@
+{
+  "semantics": [
+    {
+      "id": "S-135.1",
+      "name": "Anchor Money Market (Terra / CosmWasm)",
+      "category": "Lending",
+      "definition": "A decentralized lending protocol on Terra where users deposit bAssets (e.g., bLuna, bETH) as collateral and borrow stablecoins (UST/aUST). Interest rates are governed by an Overseer that adjusts borrow rate based on utilization.",
+      "description": "The money-market-contracts include overseer (monitors collateral), market (per-collateral lending pool with LTV), liquidation (liquidates undercollateralized positions), stability fee (interest accrual), and aUST (interest-bearing stablecoin). Deposit collateral → mint aUST. Borrow → repay with interest. Liquidation when LTV exceeded. Overseer dynamically sets market LTV based on bAsset price feed.",
+      "files": [
+        "money-market-contracts/contracts/overseer/src/contract.rs",
+        "money-market-contracts/contracts/market/src/contract.rs",
+        "money-market-contracts/contracts/liquidation/src/contract.rs",
+        "money-market-contracts/contracts/stability_fee/src/contract.rs"
+      ],
+      "purpose": "Provide over-collateralized stablecoin lending against bAssets on Terra",
+      "key_functions": [
+        "deposit_collateral()",
+        "withdraw_collateral()",
+        "borrow()",
+        "repay()",
+        "liquidate()",
+        "claim_rewards()",
+        "feed_prices()"
+      ],
+      "invariants": [
+        "borrow_amount * price(borrow) <= deposit_amount * price(deposit) * LTV",
+        "Total aUST supply tracks accrued interest"
+      ],
+      "external_calls": ["Oracle (bAsset price feed)", "bAsset contracts", "aUST contract", "Anchor token (ANC)"]
+    },
+    {
+      "id": "S-135.2",
+      "name": "Anchor bAssets (bLuna, bETH) Liquid Staking",
+      "category": "Services",
+      "definition": "Liquid staking tokens on Terra backed by staked assets on the underlying chain (Luna delegated to validators, ETH staked via bridge). bAssets accrue staking rewards and can be redeemed 1:1 (minus fees) for the underlying.",
+      "description": "bLuna / bETH contracts maintain a delegation set, process bond/unbond/transfers, and reward distribution. The hub manages the validator set and processes undelegation requests with a delay (21 days for Cosmos chains). Rewards come from the bonded validators and are distributed pro-rata to bAsset holders.",
+      "files": [
+        "anchor-bAsset-contracts/contracts/anchor_basset_hub/src/contract.rs",
+        "anchor-bAsset-contracts/contracts/anchor_basset_token/src/contract.rs"
+      ],
+      "purpose": "Provide liquid staking derivatives for Terra users to use in DeFi",
+      "key_functions": [
+        "bond()",
+        "unbond()",
+        "execute_unbond()",
+        "transfer()",
+        "claim_rewards()"
+      ],
+      "invariants": [
+        "Sum of bonded delegations == total supply",
+        "Unbonding queue respects the 21-day delay"
+      ],
+      "external_calls": ["Validators (Luna / ETH staking)", "Reward contracts"]
+    },
+    {
+      "id": "S-135.3",
+      "name": "Anchor Governance and Staking",
+      "category": "Services",
+      "definition": "ANC governance token, polling/voting contract, and staking contract. ANC holders stake to vote on polls, receive voting power, and claim rewards from the distributor.",
+      "description": "The gov contract tracks staked ANC balances and assigns voting power. Polls are submitted with a title/description and a vote duration. stakers cast votes. After votingDuration elapses, polls are passed/rejected based on quorum + threshold. The distributor contract rewards ANC stakers from the community pool.",
+      "files": [
+        "anchor-token-contracts/contracts/gov/src/contract.rs",
+        "anchor-token-contracts/contracts/staking/src/contract.rs",
+        "anchor-token-contracts/contracts/distributor/src/contract.rs",
+        "anchor-token-contracts/contracts/community/src/contract.rs"
+      ],
+      "purpose": "Provide ANC staking, polling, and community-spend governance",
+      "key_functions": [
+        "stake()",
+        "unstake()",
+        "create_poll()",
+        "cast_vote()",
+        "end_poll()",
+        "execute_poll()",
+        "spend()",
+        "claim_rewards()"
+      ],
+      "invariants": [
+        "Sum of staked ANC == total_staked",
+        "Voting power == staked_balance"
+      ],
+      "external_calls": ["ANC token", "Poll contract", "Distributor contract", "Community pool"]
+    },
+    {
+      "id": "S-135.4",
+      "name": "Anchor bAsset Reward Distribution",
+      "category": "Yield",
+      "definition": "A reward distribution contract that distributes ANC and MIR (Mirror) rewards to bLuna holders based on their bonded amount and reward schedules.",
+      "description": "anchor_basset_reward manages per-bAsset reward schedules. Whitelisted depositors (the hub) deposit rewards via FabricateMIRClaim / FabricateANCClaim, which mint reward tokens to the contract. The pending rewards are claimed by bLuna holders pro-rata based on their bonded amount.",
+      "files": ["anchor-bAsset-contracts/contracts/anchor_basset_reward/src/contract.rs"],
+      "purpose": "Distribute ANC and MIR staking rewards to bLuna holders",
+      "key_functions": [
+        "FabricateMIRClaim()",
+        "FabricateANCClaim()",
+        "claim_rewards()"
+      ],
+      "invariants": [
+        "Sum of pending rewards across schedules <= contract balance"
+      ],
+      "external_calls": ["ANC/MIR tokens", "bLuna contract"]
+    },
+    {
+      "id": "S-135.5",
+      "name": "CrossAnchorBridge (Ethereum ↔ Terra)",
+      "category": "Cross Chain",
+      "definition": "A bridge between Ethereum (Solidity, deployed on Ethereum mainnet) and Terra (CosmWasm). Wraps bLuna/aUST tokens on Ethereum and burns them on Terra, or unwraps to release on Ethereum.",
+      "description": "CrossAnchorBridge.sol is the Solidity portion of the bridge. It maintains a whitelist of supported tokens and a custody contract per token. Users deposit tokens on Ethereum → bridge operator mints wrapped tokens on Terra. On Terra → bridge burns wrapped tokens and releases on Ethereum via the custody contract. The bridge does not support fee-on-transfer tokens; a buggy token can lock user funds.",
+      "files": [
+        "cross-chain-contracts/ethereum/CrossAnchorBridge.sol",
+        "cross-chain-contracts/ethereum/BytesLib.sol"
+      ],
+      "purpose": "Provide cross-chain bridge for bLuna and aUST between Ethereum and Terra",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "addToken()",
+        "removeToken()"
+      ],
+      "invariants": [
+        "Only whitelisted tokens can be bridged",
+        "Total bridged supply on Terra == total locked on Ethereum"
+      ],
+      "external_calls": ["Custody contracts on Ethereum", "Bridge relayer", "Terra contracts"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-135.1",
+      "title": "Owner spend_limit is never decremented — owner can bypass the limit via multiple txs",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Anchor Distributor (and Community) contracts allow the owner to spend up to config.spend_limit per call. However, spend_limit is never decremented after a spend. An owner can submit multiple consecutive spends of exactly spend_limit, each passing the check, and drain the entire pool. Recommend: decrement spend_limit by the spent amount on each spend, or use a per-window limit.",
+      "files": [
+        "anchor-token-contracts/contracts/distributor/src/contract.rs",
+        "anchor-token-contracts/contracts/community/src/contract.rs"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-11, H-34, M-21. Recommended fix: decrement config.spend_limit by the spent amount."
+    },
+    {
+      "id": "F-135.2",
+      "title": "Unbonding validator random selection can be predicted — validator can steal rewards",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "pick_validator uses XorShiftRng::seed_from_u64(block_height + iteration_index). block_height is easily predictable (known at tx time). A validator can precompute which iteration will select them and time their bond/unbond to maximize their reward share. Combined with the ability to choose validator when bonding, this enables reward theft. Recommend: use VRF (e.g., drand) or commit-reveal randomness.",
+      "files": ["anchor-bAsset-contracts/contracts/anchor_basset_hub/src/bond.rs"],
+      "cwe": "CWE-338",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-29. Recommended fix: use VRF or commit-reveal."
+    },
+    {
+      "id": "F-135.3",
+      "title": "Staking shares rounding down enables token theft",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Anchor staking contract converts withdraw amount to shares via amount * total_share / total_balance, with rounding down. The std::cmp::max(v, 1u128) only protects the zero-rounding case. An attacker can repeatedly deposit and withdraw small amounts, each time rounding down the share conversion, accumulating leftover tokens in the contract that they can later extract. Recommend: round up on withdraw (use ceil), or add a dust collector.",
+      "files": ["anchor-token-contracts/contracts/gov/src/staking.rs"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-37. Recommended fix: round up on withdraw (ceil division)."
+    },
+    {
+      "id": "F-135.4",
+      "title": "Overseer Market LTV is not capped — config error can allow over-borrowing",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "money-market overseer.market_ltv is updated via update_config. There is no cap check on the new LTV. A misconfigured LTV > 1.0 (e.g., 2.0) would allow borrowers to take out more debt than their collateral is worth, leaving the protocol insolvent. Recommend: require market_ltv <= LTV_MAX (e.g., 0.9) in update_config.",
+      "files": ["money-market-contracts/contracts/overseer/src/contract.rs"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-27. Recommended fix: cap market_ltv <= 0.9 or similar safe maximum."
+    },
+    {
+      "id": "F-135.5",
+      "title": "claim_rewards may revert due to integer overflow in reward distribution",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "market.claim_rewards computes reward distribution via multiplication that can overflow u128 when many periods have passed without claim. Solidity-style overflow check on CosmWasm panics, reverting the entire claim. Recommend: use checked_mul / u256 arithmetic for the reward computation.",
+      "files": ["money-market-contracts/contracts/market/src/contract.rs"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-46. Recommended fix: use checked arithmetic or u256 for reward computation."
+    },
+    {
+      "id": "F-135.6",
+      "title": "Money market DDOS via excessive borrower entries — block gas exhausted",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Per finding H-3, the money market can be DoS'd via excessive borrower entries that exhaust block gas when iterating. A malicious user can spam tiny borrows/repays to inflate borrower counts, eventually making any state-modifying operation revert due to OOG. Recommend: charge a fee per borrow, or use a paginated approach.",
+      "files": ["money-market-contracts/contracts/market/src/contract.rs"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-3. Recommended fix: paginate or charge a per-borrow fee."
+    },
+    {
+      "id": "F-135.7",
+      "title": "Missing access control on FabricateMIRClaim and FabricateANCClaim — anyone can fabricate reward claims",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "anchor_basset_reward.FabricateMIRClaim and FabricateANCClaim allow anyone to call them, but should be restricted to a whitelisted depositor (typically the hub). An attacker can fabricate fake reward claims and inflate the total reward pool, then claim the inflated rewards. Recommend: restrict to whitelisted depositors via an allowlist.",
+      "files": ["anchor-bAsset-contracts/contracts/anchor_basset_reward/src/contract.rs"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-58. Recommended fix: add whitelisted-depositor check on FabricateMIRClaim/FabricateANCClaim."
+    },
+    {
+      "id": "F-135.8",
+      "title": "CrossAnchorBridge does not support fee-on-transfer tokens — deposits may be lost",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "CrossAnchorBridge.sol processes a fixed deposit amount. For fee-on-transfer tokens (e.g., PAXG), the contract receives less than the user paid. The mismatch between the user's deposit and the contract's actual receipt breaks the 1:1 backing invariant, eventually locking user funds on Terra when the bridged supply exceeds the locked Ethereum supply. Recommend: reject fee-on-transfer tokens, or use balance-delta accounting.",
+      "files": ["cross-chain-contracts/ethereum/CrossAnchorBridge.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-6, M-61, M-65, M-68, M-69. Recommended fix: use balance-delta or disable fee-on-transfer tokens."
+    },
+    {
+      "id": "F-135.9",
+      "title": "Updating token_contract via update_config can break undelegation accounting",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "anchor_basset_hub.config.token_contract is updatable via update_config. If the operator accidentally (or maliciously) updates token_contract to a wrong address, the hub loses track of which bAsset it is supposed to be delegating. Undelegation requests go to the wrong contract and funds are stuck. Recommend: make token_contract immutable, or add a 2-step update with a timelock.",
+      "files": ["anchor-bAsset-contracts/contracts/anchor_basset_hub/src/config.rs"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-62, H-31. Recommended fix: make token_contract immutable or add timelock."
+    },
+    {
+      "id": "F-135.10",
+      "title": "execute_unbond condition blocks any undelegation — DoS on withdraw",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "execute_unbond has a condition that can fail under certain state (e.g., when pending delegations sum to zero or the requested amount is exactly at a boundary). When the condition fails, all unbond requests are blocked, freezing user funds for 21 days until manual intervention. Recommend: use a softer check (warning rather than revert), or split execute_unbond into multiple smaller operations.",
+      "files": ["anchor-bAsset-contracts/contracts/anchor_basset_hub/src/unbond.rs"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-63. Recommended fix: replace strict require with a soft check or paginated approach."
+    }
+  ],
+  "links": [
+    {"src": "S-135.3", "dst": "F-135.1", "kind": "in-project", "note": "Distributor and Community contracts allow owner to spend up to spend_limit but never decrement it, bypassing the limit via multiple txs."},
+    {"src": "S-135.2", "dst": "F-135.2", "kind": "in-project", "note": "bAsset hub's pick_validator uses predictable block_height-based randomness, allowing validators to steal rewards."},
+    {"src": "S-135.3", "dst": "F-135.3", "kind": "in-project", "note": "Staking contract rounds down on withdraw, enabling dust accumulation and token theft."},
+    {"src": "S-135.1", "dst": "F-135.4", "kind": "in-project", "note": "Overseer's market_ltv is uncapped, allowing config errors to enable over-borrowing."},
+    {"src": "S-135.1", "dst": "F-135.5", "kind": "in-project", "note": "Money market claim_rewards overflows u128, reverting on long unclaimed periods."},
+    {"src": "S-135.1", "dst": "F-135.6", "kind": "in-project", "note": "Money market can be DoS'd via excessive borrower entries that exhaust block gas."},
+    {"src": "S-135.4", "dst": "F-135.7", "kind": "in-project", "note": "anchor_basset_reward FabricateMIRClaim/FabricateANCClaim lack access control, allowing reward fabrication."},
+    {"src": "S-135.5", "dst": "F-135.8", "kind": "in-project", "note": "CrossAnchorBridge does not support fee-on-transfer tokens, breaking the 1:1 backing invariant."},
+    {"src": "S-135.2", "dst": "F-135.9", "kind": "in-project", "note": "anchor_basset_hub.update_config can change token_contract without timelock, breaking undelegation accounting."},
+    {"src": "S-135.2", "dst": "F-135.10", "kind": "in-project", "note": "execute_unbond's condition blocks any undelegation under certain state, DoSing all unbond requests."}
+  ]
+}

@@ -1,0 +1,195 @@
+{
+  "semantics": [
+    {
+      "id": "S-151.1",
+      "name": "Fractional Vault for NFT Fractionalization",
+      "category": "Services",
+      "definition": "A vault that holds an NFT and mints ERC20 (or ERC1155) fractions representing shared ownership. Fractions can be transferred, bought, and redeemed for the underlying NFT via buyout.",
+      "description": "BaseVault.sol (referenced) holds the NFT in custody and tracks per-user fractions. mint burns the user's NFT and issues fractions. redeem burns fractions and returns the underlying NFT when the user holds all fractions. transfer transfers fractions. VaultRegistry tracks the deployed vaults and their underlying NFTs.",
+      "files": [
+        "src/src/BaseVault.sol",
+        "src/src/VaultRegistry.sol (referenced)"
+      ],
+      "purpose": "Provide NFT fractionalization with shared ownership",
+      "key_functions": [
+        "mint()",
+        "redeem()",
+        "transfer()",
+        "burn()"
+      ],
+      "invariants": [
+        "Sum of fraction balances == totalSupply",
+        "Only the holder of all fractions can redeem the underlying"
+      ],
+      "external_calls": ["NFT contract", "Fraction token (ERC1155/ERC20)"]
+    },
+    {
+      "id": "S-151.2",
+      "name": "Fractional FERC1155 (Fraction Token)",
+      "category": "Services",
+      "definition": "An ERC1155 token representing fractions of a vault. Each vault has its own FERC1155 deployment. FERC1155 supports both fungible (per-token id) and non-fungible (id = 0) modes.",
+      "description": "FERC1155.sol (referenced) is a minimal ERC1155 implementation. Each vault deploys a new FERC1155 contract. The vault's owner can mint/burn FERC1155 tokens. FERC1155 supports operator approvals, batch transfers, and per-id balances.",
+      "files": ["src/src/FERC1155.sol (referenced)"],
+      "purpose": "Provide ERC1155 fractions for each vault",
+      "key_functions": ["mint()", "burn()", "safeTransferFrom()", "setApprovalForAll()"],
+      "invariants": ["Sum of balances == totalSupply per id"],
+      "external_calls": ["Vault"]
+    },
+    {
+      "id": "S-151.3",
+      "name": "Fractional Merkle Tree for Buyout Voting",
+      "category": "Services",
+      "definition": "A merkle-tree based buyout mechanism. Fraction holders can vote on buyout proposals using merkle proofs. If the proposal reaches the quorum, the buyer gets the NFT.",
+      "description": "generateMerkleTree builds a merkle tree from the buyout proposals. proposeBuyout(buyer, price, proof) submits a buyout proposal with a merkle proof. castVote(vote) votes with the user's fractions. If quorum is met, the buyer can claim the NFT and fractions.",
+      "files": ["src/src/MerkleTree.sol (referenced)"],
+      "purpose": "Provide buyout voting via merkle tree",
+      "key_functions": ["proposeBuyout()", "castVote()", "execute()"],
+      "invariants": ["Sum of votes' fractions <= totalSupply"],
+      "external_calls": ["BaseVault", "FERC1155"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-151.1",
+      "title": "DelegateCall to selfdestruct on implementation contract — proxy hijack",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Fractional contracts use proxy pattern (EIP-1167 or similar). If the implementation contract is delegatecalled from the proxy, the implementation's state is not used (delegatecall uses the proxy's storage). A malicious implementation can include a selfdestruct, which would be triggered on the proxy's storage. Recommend: ensure the implementation cannot be selfdestructed, or use UUPS with proper upgrade logic.",
+      "files": ["src/src/BaseVault.sol", "src/src/FERC1155.sol (referenced)"],
+      "cwe": "CWE-749",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-94. Recommended fix: prevent implementation selfdestruct."
+    },
+    {
+      "id": "F-151.2",
+      "title": "FERC1155 token makes theft easier — no operator approval restrictions",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "FERC1155.setApprovalForAll allows the user to approve an operator for ALL ids. The vault's owner can add a malicious operator that transfers all user fractions. Recommend: restrict approval to specific ids, or require a separate approval per vault.",
+      "files": ["src/src/FERC1155.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-29. Recommended fix: per-id approval."
+    },
+    {
+      "id": "F-151.3",
+      "title": "Arbitrary mint and burn over VaultRegistry.fNFT — vault hijack",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "VaultRegistry allows the registry admin to mint and burn any fNFT across any vault. A compromised admin can drain any vault's fractions. Recommend: restrict mint/burn to the vault itself or to governance with timelock.",
+      "files": ["src/src/VaultRegistry.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-42. Recommended fix: restrict mint/burn to vault or timelock."
+    },
+    {
+      "id": "F-151.4",
+      "title": "Wrong logic around generateMerkleTree can deal in DoS",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "MerkleTree.generateMerkleTree has a bug (e.g., off-by-one, wrong leaf ordering) that produces an invalid tree. The buyout flow reverts because the proof verification fails. The vault's buyout is permanently stuck. Recommend: audit and fix generateMerkleTree.",
+      "files": ["src/src/MerkleTree.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-51, M-62. Recommended fix: fix generateMerkleTree."
+    },
+    {
+      "id": "F-151.5",
+      "title": "ERC1155 data not sent — hooks not propagated",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FERC1155.safeTransferFrom does not forward the data parameter to the recipient's hook. Smart contract wallets that expect data on transfer do not receive it, breaking their accounting. Recommend: forward data to onERC1155Received.",
+      "files": ["src/src/FERC1155.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-52. Recommended fix: forward data."
+    },
+    {
+      "id": "F-151.6",
+      "title": "DoS in FERC1155 — unbounded loops",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "FERC1155 operations (e.g., mintBatch, burnBatch) iterate over a user-supplied array of ids. An attacker can submit a huge array, exhausting block gas and DoSing the operation. Recommend: cap array length or paginate.",
+      "files": ["src/src/FERC1155.sol (referenced)"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-58. Recommended fix: cap array length."
+    },
+    {
+      "id": "F-151.7",
+      "title": "Replay execute proofs — same buyout executed twice",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "MerkleTree.execute does not check that the proposal has not been executed. An attacker can replay the proof and execute the buyout twice, draining the vault. Recommend: mark executed proposals atomically.",
+      "files": ["src/src/MerkleTree.sol (referenced)"],
+      "cwe": "CWE-294",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-66. Recommended fix: mark executed proposals."
+    },
+    {
+      "id": "F-151.8",
+      "title": "Ether could be blocked in vault — no withdraw function",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "BaseVault has a receive() function that accepts ETH, but no withdraw function. ETH sent to the vault is locked forever. Recommend: remove receive() or add withdrawETH.",
+      "files": ["src/src/BaseVault.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-67. Recommended fix: remove receive() or add withdrawETH."
+    },
+    {
+      "id": "F-151.9",
+      "title": "Impersonation of the user due to the use of tx.origin",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Fractional contracts use tx.origin for authentication. An attacker can phish the user into calling a malicious contract that calls the vault with tx.origin == user, bypassing msg.sender checks. Recommend: use msg.sender instead of tx.origin.",
+      "files": ["src/src/BaseVault.sol", "src/src/MerkleTree.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-68. Recommended fix: use msg.sender."
+    },
+    {
+      "id": "F-151.10",
+      "title": "User may lose ether due to incorrect proposalId — funds sent to wrong proposal",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "MerkleTree.proposeBuyout or execute uses an incorrect proposalId computation (e.g., wrong leaf hashing, wrong indexing). A user sending ETH to a proposal sends to the wrong proposal; the buyout never executes and the ETH is locked. Recommend: audit the proposalId computation.",
+      "files": ["src/src/MerkleTree.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-70. Recommended fix: fix proposalId."
+    }
+  ],
+  "links": [
+    {"src": "S-151.1", "dst": "F-151.1", "kind": "in-project", "note": "Fractional proxy implementation can be selfdestructed via delegatecall from a malicious proxy."},
+    {"src": "S-151.2", "dst": "F-151.2", "kind": "in-project", "note": "FERC1155.setApprovalForAll allows operator to drain all user fractions across all ids."},
+    {"src": "S-151.1", "dst": "F-151.3", "kind": "in-project", "note": "VaultRegistry allows arbitrary mint/burn of fNFT across any vault, enabling drain."},
+    {"src": "S-151.3", "dst": "F-151.4", "kind": "in-project", "note": "generateMerkleTree has a logic bug that produces invalid trees, permanently breaking buyout."},
+    {"src": "S-151.2", "dst": "F-151.5", "kind": "in-project", "note": "FERC1155.safeTransferFrom does not forward data to onERC1155Received, breaking smart contract wallets."},
+    {"src": "S-151.2", "dst": "F-151.6", "kind": "in-project", "note": "FERC1155 batch operations have unbounded loops, allowing DoS."},
+    {"src": "S-151.3", "dst": "F-151.7", "kind": "in-project", "note": "MerkleTree.execute allows replay of executed proposals, draining the vault."},
+    {"src": "S-151.1", "dst": "F-151.8", "kind": "in-project", "note": "BaseVault's receive() locks ETH because no withdraw function exists."},
+    {"src": "S-151.1", "dst": "F-151.9", "kind": "in-project", "note": "tx.origin is used for authentication, allowing phishing attacks."},
+    {"src": "S-151.3", "dst": "F-151.10", "kind": "in-project", "note": "Incorrect proposalId computation sends funds to wrong proposal, locking ETH."}
+  ]
+}

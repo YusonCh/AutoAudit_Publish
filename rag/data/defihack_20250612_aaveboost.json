@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250612_aaveboost",
+  "slug": "aaveboost_logicflaw",
+  "vuln_type": "Logic Flaw",
+  "protocol_name": "AAVEBoost",
+  "attack_date": "2025-06-12",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Logic Flaw",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

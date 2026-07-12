@@ -1,0 +1,417 @@
+{
+  "_trace": {
+    "project": "2022-11-looksrare",
+    "audit_date": "2022-11",
+    "files_read": [
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/LooksRareAggregator.sol", "lines": 252, "purpose": "Core aggregator: delegatecall-based multi-marketplace execution, fee management, proxy whitelist, ERC20/ETH refund logic"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/ERC20EnabledLooksRareAggregator.sol", "lines": 53, "purpose": "ERC20 token pulling wrapper; pulls tokens from user then calls main aggregator"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/OwnableTwoSteps.sol", "lines": 128, "purpose": "Two-step ownership transfer with optional timelock for renouncement"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/ReentrancyGuard.sol", "lines": 28, "purpose": "nonReentrant modifier using _status flag (1=unlocked, 2=locked)"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/SignatureChecker.sol", "lines": 83, "purpose": "Signature splitting and EOA/ERC1271 verification; checks s value and v=27/28"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/TokenReceiver.sol", "lines": 33, "purpose": "ERC721/ERC1155 receiver callbacks returning selector; enables safe transfers to contract"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/TokenTransferrer.sol", "lines": 27, "purpose": "NFT transfer helper dispatching to ERC721.transferFrom or ERC1155.safeTransferFrom"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/TokenRescuer.sol", "lines": 39, "purpose": "Owner-only rescue of trapped ETH/ERC20; subtracts 1 wei to avoid zero-transfer reverts"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/LooksRareProxy.sol", "lines": 135, "purpose": "LooksRare marketplace proxy; reconstructs MakerOrder/TakerOrder from BasicOrder, executes via delegatecall from aggregator"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/SeaportProxy.sol", "lines": 270, "purpose": "OpenSea Seaport proxy; builds AdvancedOrders, handles atomic vs non-atomic execution, aggregates fees by currency"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/libraries/OrderStructs.sol", "lines": 27, "purpose": "BasicOrder, TokenTransfer, FeeData structs shared across aggregator and proxies"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/libraries/OrderEnums.sol", "lines": 4, "purpose": "CollectionType enum: ERC721=0, ERC1155=1"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/libraries/seaport/ConsiderationStructs.sol", "lines": 229, "purpose": "Full Seaport struct library: OrderParameters, OfferItem, ConsiderationItem, AdvancedOrder, CriteriaResolver, Fulfillment"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/libraries/seaport/ConsiderationEnums.sol", "lines": 142, "purpose": "Seaport enums: ItemType (NATIVE=0, ERC20=1, ERC721=2, ERC1155=3), OrderType, Side, BasicOrderType"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelETH.sol", "lines": 61, "purpose": "Pure assembly ETH transfers and refunds; _returnETHIfAny ignores call status"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC20Transfer.sol", "lines": 58, "purpose": "Low-level ERC20 transfer/transferFrom with return data validation"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC721Transfer.sol", "lines": 30, "purpose": "Low-level ERC721 transferFrom without contract-existence check"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC1155Transfer.sol", "lines": 58, "purpose": "Low-level ERC1155 safeTransferFrom and safeBatchTransferFrom without existence check"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC20Approve.sol", "lines": 32, "purpose": "Low-level ERC20 approve; susceptible to standard approve race condition"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/ILooksRareAggregator.sol", "lines": 73, "purpose": "Main aggregator interface: TradeData struct, execute sig, events, errors"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IProxy.sol", "lines": 30, "purpose": "Generic proxy interface implemented by LooksRareProxy and SeaportProxy"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/SeaportInterface.sol", "lines": 418, "purpose": "Full Seaport marketplace interface: fulfillBasicOrder, fulfillOrder, fulfillAdvancedOrder, fulfillAvailableOrders, matchOrders"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IERC20.sol", "lines": 24, "purpose": "Standard IERC20 interface"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IERC721.sol", "lines": 41, "purpose": "Standard IERC721 interface with safeTransferFrom variants"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IERC1155.sol", "lines": 45, "purpose": "Standard IERC1155 interface with balanceOfBatch"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IERC1271.sol", "lines": 6, "purpose": "ERC1271 isValidSignature interface for contract signature verification"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IOwnableTwoSteps.sol", "lines": 28, "purpose": "IOwnableTwoSteps enum and errors definition"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IERC20EnabledLooksRareAggregator.sol", "lines": 23, "purpose": "ERC20-enabled aggregator interface; wraps ERC20 token pulling"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/ISignatureChecker.sol", "lines": 0, "purpose": "Signature checker interface (referenced but file not separately tracked)"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IReentrancyGuard.sol", "lines": 0, "purpose": "Reentrancy guard interface (referenced but file not separately tracked)"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IWETH.sol", "lines": 0, "purpose": "WETH interface (referenced by LowLevelETH)"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IGemSwap.sol", "lines": 0, "purpose": "GemSwap interface (referenced, unused in final codebase)"},
+      {"path": "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IProxy.sol", "lines": 0, "purpose": "Proxy interface duplicate path reference"},
+      {"path": "c4_data/reports/2022-11-looksrare.md", "lines": 15732, "purpose": "Code4rena audit report: 48 High, 101 Medium, 98 QA, 52 Gas findings; many duplicates of LowLevelETH silent failure, public fund escape, delegatecall storage collision, missing contract-existence checks"}
+    ],
+    "key_architecture_observations": [
+      "LooksRareAggregator uses delegatecall to proxy contracts (LooksRareProxy, SeaportProxy) at lines 88 of LooksRareAggregator.sol — the proxy's code runs in the aggregator's storage context, creating potential for storage collision if proxy and aggregator have mismatched storage layouts",
+      "The two-contract design (LooksRareAggregator for ETH-only, ERC20EnabledLooksRareAggregator for ERC20) is a deliberate security boundary: the ETH-only contract has no ERC20 allowances, preventing a compromised proxy from stealing ERC20 tokens via transferFrom (documented at lines 36-42 of LooksRareAggregator.sol)",
+      "The proxy whitelist mechanism (mapping(address => mapping(bytes4 => bool)) _proxyFunctionSelectors) at line 45 of LooksRareAggregator.sol restricts which proxy+selector combinations can be called, but the owner can whitelist any address — including potentially malicious contracts",
+      "TokenRescuer subtracts 1 wei from balance (line 23 of TokenRescuer.sol: address(this).balance - 1) and ERC20 (line 35: IERC20(currency).balanceOf(address(this)) - 1) as a guard against zero-transfer reverts — this creates an asymmetry where exactly 1 wei can be permanently trapped",
+      "SeaportProxy uses a receive() fallback (line 86 of SeaportProxy.sol) to accept ETH refunds from Seaport when orders fail — this ETH then flows to _returnETHIfAny which silently ignores transfer failures",
+      "Non-atomic execution (isAtomic=false) in LooksRareAggregator.execute (lines 78-86) silently skips failed trades without revert, while atomic mode reverts all trades if any fails — this creates a griefing vector where one bad order can be used to block atomic batches",
+      "The originator parameter in LooksRareAggregator.execute (line 54) is user-supplied and used as the refund recipient for ERC20 and ETH returns (lines 108-109) — when called via ERC20EnabledLooksRareAggregator, msg.sender is forwarded as originator, but this could be manipulated if called directly with tokenTransfers",
+      "LooksRareProxy.execute reconstructs MakerOrder/TakerOrder structs from BasicOrder and OrderExtraData at lines 69-97 of LooksRareProxy.sol, then calls marketplace.matchAskWithTakerBidUsingETHAndWETH — this only handles ETH/WETH trades, not ERC20",
+      "SeaportProxy maps CollectionType enum (ERC721=0, ERC1155=1) to Seaport ItemType by adding 2 at line 246 of SeaportProxy.sol, relying on the enum ordering of NATIVE=0, ERC20=1, ERC721=2, ERC1155=3 — this is fragile if Seaport enums ever change",
+      "LowLevelERC20Transfer uses low-level .call() to transfer ERC20 tokens (lines 30-37 of LowLevelERC20Transfer.sol) and validates return data, but does not check contract existence first — an EOA address would silently return no data and cause the function to revert on abi.decode of empty data"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-179.1",
+      "name": "LooksRareAggregator",
+      "category": "NFT Marketplace",
+      "definition": "A smart contract that aggregates NFT purchases across multiple decentralized marketplaces (LooksRare, OpenSea Seaport, and potentially others) into a single transaction, supporting both ETH-native and ERC20-token-based purchases with optional atomic or partial execution modes.",
+      "description": "The aggregator is the central hub that accepts TradeData arrays describing orders on different marketplace proxies, validates proxy+selector whitelisting, applies aggregator fees, and executes each trade via delegatecall to marketplace-specific proxy contracts. It inherits from ReentrancyGuard, TokenRescuer, TokenReceiver, LowLevelERC20Approve, LowLevelERC721Transfer, and LowLevelERC1155Transfer to provide comprehensive token handling. The execute() function enforces the nonReentrant modifier, iterates over all TradeData entries, validates fee caps, performs delegatecalls to proxies, and returns unused ERC20/ETH to the originator. The design separates ETH-only trades (direct to LooksRareAggregator) from ERC20 trades (via ERC20EnabledLooksRareAggregator which pulls tokens first) as a security boundary.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/LooksRareAggregator.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/ILooksRareAggregator.sol"
+      ],
+      "purpose": "Enable NFT sweepers to batch-buy NFTs from multiple marketplaces in a single transaction, minimizing gas and providing atomic execution guarantees.",
+      "key_functions": [
+        "execute(TokenTransfer[], TradeData[], address originator, address recipient, bool isAtomic) — main entry point, iterates TradeData, executes via delegatecall, returns unused tokens",
+        "setERC20EnabledLooksRareAggregator(address) — one-time setup of the ERC20 wrapper contract, guarded by AlreadySet check",
+        "addFunction(address proxy, bytes4 selector) — whitelist a marketplace proxy function",
+        "removeFunction(address proxy, bytes4 selector) — blacklist a previously whitelisted function",
+        "setFee(address proxy, uint256 bp, address recipient) — set aggregator fee for a specific proxy",
+        "approve(address marketplace, address currency, uint256 amount) — approve marketplace to spend ERC20 tokens",
+        "rescueERC721(address collection, address to, uint256 tokenId) — rescue accidentally sent ERC721",
+        "rescueERC1155(address collection, address to, uint256[] tokenIds, uint256[] amounts) — rescue accidentally sent ERC1155",
+        "_encodeCalldataAndValidateFeeBp(TradeData, address, bool) — encodes calldata for delegatecall and checks maxFeeBp vs configured fee",
+        "_returnERC20TokensIfAny(TokenTransfer[], address) — returns all ERC20 balances to originator after execution"
+      ],
+      "invariants": [
+        "Only whitelisted proxy+selector combinations can be executed via delegatecall",
+        "The ERC20EnabledLooksRareAggregator can only be set once to prevent a compromised owner from replacing it",
+        "All execute() calls are protected by nonReentrant to prevent reentrancy through marketplace callbacks",
+        "Unused ETH and ERC20 tokens are always returned to the originator after execution",
+        "Aggregator fees cannot exceed 10000 bps (100%)"
+      ],
+      "external_calls": [
+        "delegatecall to marketplace proxy contracts (proxy parameter from TradeData)",
+        "IERC20.balanceOf() in _returnERC20TokensIfAny",
+        "ERC20.transfer() via low-level call in _returnERC20TokensIfAny",
+        "Seaport fulfillAvailableAdvancedOrders and fulfillAdvancedOrder (from SeaportProxy via delegatecall)",
+        "LooksRareExchange.matchAskWithTakerBidUsingETHAndWETH (from LooksRareProxy via delegatecall)"
+      ]
+    },
+    {
+      "id": "S-179.2",
+      "name": "ERC20EnabledLooksRareAggregator",
+      "category": "NFT Marketplace",
+      "definition": "A wrapper contract that pulls ERC20 tokens from users before forwarding execution to the main LooksRareAggregator. It is the sole entry point for any trade involving ERC20 tokens, serving as a security boundary that prevents the ETH-only aggregator from holding ERC20 allowances.",
+      "description": "The ERC20EnabledLooksRareAggregator is a thin wrapper with two key behaviors: (1) it pulls ERC20 tokens from msg.sender via transferFrom in a loop before calling the main aggregator, and (2) it forwards all ETH (via msg.value) and the token transfer array to the main aggregator's execute(). The aggregator address is immutable once set in the constructor. This design ensures the main LooksRareAggregator never holds ERC20 token allowances for user funds, limiting the blast radius if a proxy is compromised. The contract lacks nonReentrant protection on its execute() function, relying instead on the main aggregator's nonReentrant modifier.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/ERC20EnabledLooksRareAggregator.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IERC20EnabledLooksRareAggregator.sol"
+      ],
+      "purpose": "Provide a secure pathway for ERC20-based NFT purchases by pulling tokens upfront and delegating to the main aggregator.",
+      "key_functions": [
+        "execute(TokenTransfer[], TradeData[], address recipient, bool isAtomic) — pulls ERC20 tokens then calls aggregator.execute with msg.sender as originator",
+        "_pullERC20Tokens(TokenTransfer[], address source) — iterates tokenTransfers and calls _executeERC20TransferFrom for each"
+      ],
+      "invariants": [
+        "The aggregator reference is immutable after construction",
+        "execute() requires at least one token transfer (enforced by UseLooksRareAggregatorDirectly error)",
+        "All msg.value is forwarded to the main aggregator"
+      ],
+      "external_calls": [
+        "IERC20.transferFrom() via low-level call in _pullERC20Tokens",
+        "ILooksRareAggregator.execute() with full value delegation"
+      ]
+    },
+    {
+      "id": "S-179.3",
+      "name": "MarketplaceProxy (LooksRareProxy / SeaportProxy)",
+      "category": "NFT Marketplace",
+      "definition": "Marketplace-specific proxy contracts that translate the aggregator's generic BasicOrder struct into marketplace-specific order formats and call the underlying exchange protocols. They are executed via delegatecall from the aggregator within the aggregator's storage context.",
+      "description": "Two marketplace proxies are implemented: LooksRareProxy handles LooksRare exchange v1 orders by reconstructing MakerOrder and TakerOrder structs and calling matchAskWithTakerBidUsingETHAndWETH; SeaportProxy handles OpenSea Seaport orders by building AdvancedOrder structs and calling fulfillAvailableAdvancedOrders (atomic) or fulfillAdvancedOrder in a loop (non-atomic). Both proxies enforce that they can only be called via delegatecall from the authorized aggregator address (InvalidCaller check). SeaportProxy additionally handles aggregator fee collection by computing fees per order and transferring by currency, and it uses a receive() fallback to accept ETH refunds from failed Seaport orders. The delegatecall execution model means proxy code runs in the aggregator's storage context, allowing proxy storage writes to affect aggregator state variables.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/LooksRareProxy.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/SeaportProxy.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IProxy.sol"
+      ],
+      "purpose": "Provide a generic, marketplace-agnostic interface to the aggregator while translating to each marketplace's specific order format and protocol.",
+      "key_functions": [
+        "LooksRareProxy.execute(BasicOrder[], bytes[], bytes, address, bool, uint256, address) — decodes OrderExtraData, builds MakerOrder/TakerOrder, calls LooksRare exchange",
+        "SeaportProxy.execute(BasicOrder[], bytes[], bytes, address, bool, uint256, address) — dispatches to _executeAtomicOrders or _executeNonAtomicOrders",
+        "SeaportProxy._executeAtomicOrders — builds AdvancedOrder[], calls fulfillAvailableAdvancedOrders, reverts if any order unavailable",
+        "SeaportProxy._executeNonAtomicOrders — calls fulfillAdvancedOrder per order in a loop, silently catches failures",
+        "SeaportProxy._handleFees(BasicOrder[], uint256, address) — aggregates fees by currency and transfers to feeRecipient",
+        "LooksRareProxy._executeSingleOrder — calls marketplace.matchAskWithTakerBidUsingETHAndWETH and transfers NFT to recipient"
+      ],
+      "invariants": [
+        "Only the LooksRareAggregator can call proxy execute() functions (enforced by InvalidCaller)",
+        "Orders and ordersExtraData arrays must have equal length",
+        "NFTs received from marketplace are always transferred to the recipient address"
+      ],
+      "external_calls": [
+        "ILooksRareExchange.matchAskWithTakerBidUsingETHAndWETH (from LooksRareProxy)",
+        "SeaportInterface.fulfillAvailableAdvancedOrders and fulfillAdvancedOrder (from SeaportProxy)",
+        "IERC721.transferFrom / IERC1155.safeTransferFrom (from LooksRareProxy._transferTokenToRecipient)",
+        "IERC20.transfer() for fee payments"
+      ]
+    },
+    {
+      "id": "S-179.4",
+      "name": "OwnableTwoSteps",
+      "category": "NFT Marketplace",
+      "definition": "An abstract ownable contract implementing a two-step ownership transfer pattern with an optional timelock on renouncement. The owner must initiate a transfer, and the pending owner must confirm. Renouncement requires initiating and then waiting through a configurable delay before confirming.",
+      "description": "The OwnableTwoSteps contract manages three ownership statuses (NoOngoingTransfer, TransferInProgress, RenouncementInProgress) and provides functions to initiate and confirm ownership transfers or renouncements. Unlike standard Ownable, ownership cannot be directly transferred in one step — the potential owner must call confirmOwnershipTransfer(). For renouncement, the owner initiates with a configurable delay, waits until earliestOwnershipRenouncementTime passes, then confirms. The cancelOwnershipTransfer() function allows the owner to abort either a pending transfer or renouncement. The delay is set via _setupDelayForRenouncingOwnership which should be called in the child contract's constructor. The design mitigates risks of sending ownership to a wrong address, but confirmed renouncement sets owner to address(0) with no way to restore — a permanently ownerless contract cannot perform owner-gated actions.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/OwnableTwoSteps.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/interfaces/IOwnableTwoSteps.sol"
+      ],
+      "purpose": "Provide a safer ownership transfer mechanism than single-step Ownable, preventing accidental transfers to wrong addresses and adding a timelock to renouncements.",
+      "key_functions": [
+        "initiateOwnershipTransfer(address newPotentialOwner) — starts transfer, requires NoOngoingTransfer status",
+        "confirmOwnershipTransfer() — can only be called by potentialOwner, transfers ownership",
+        "initiateOwnershipRenouncement() — starts renouncement with timelock delay",
+        "confirmOwnershipRenouncement() — completes renouncement after delay",
+        "cancelOwnershipTransfer() — aborts any ongoing transfer or renouncement",
+        "_setupDelayForRenouncingOwnership(uint256 _delay) — sets the timelock delay, called by child constructor"
+      ],
+      "invariants": [
+        "Only the current owner can initiate transfers or renouncements",
+        "Only the potential owner can confirm a pending transfer",
+        "Renouncement can only be confirmed after the timelock delay has elapsed",
+        "Only one ownership action (transfer or renouncement) can be in progress at a time"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-179.5",
+      "name": "TokenRescuer",
+      "category": "NFT Marketplace",
+      "definition": "An owner-gated utility contract enabling recovery of accidentally sent ETH and ERC20 tokens from aggregator/proxy contracts. It subtracts 1 unit from balances to prevent zero-transfer reverts and uses low-level assembly for ETH transfers.",
+      "description": "TokenRescuer provides two rescue functions: rescueETH(address to) withdraws address(this).balance - 1 ETH to the specified address; rescueERC20(address currency, address to) withdraws IERC20(currency).balanceOf(address(this)) - 1 tokens. The -1 pattern prevents revert when the contract holds exactly 1 wei or 1 token unit, which could otherwise fail on some ERC20 implementations that revert on zero-value transfers. However, if the contract balance is exactly 1, rescueETH reverts due to arithmetic underflow, permanently trapping that 1 wei. The -1 also means any positive balance >1 can be rescued, which is the intended behavior. ETH transfers use pure assembly call() without status checking (inherited from LowLevelETH).",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/TokenRescuer.sol"
+      ],
+      "purpose": "Provide a safety mechanism for recovering accidentally sent tokens and ETH that might otherwise be permanently locked in the contract.",
+      "key_functions": [
+        "rescueETH(address to) — transfers address(this).balance - 1 ETH to 'to'",
+        "rescueERC20(address currency, address to) — transfers IERC20(currency).balanceOf(address(this)) - 1 tokens to 'to'"
+      ],
+      "invariants": [
+        "Only the contract owner can call rescue functions",
+        "Exactly 1 unit of each token type is always left in the contract",
+        "A contract balance of exactly 1 unit cannot be rescued"
+      ],
+      "external_calls": [
+        "IERC20.balanceOf() for balance checking",
+        "IERC20.transfer() via low-level call"
+      ]
+    },
+    {
+      "id": "S-179.6",
+      "name": "LowLevel Token Handlers",
+      "category": "NFT Marketplace",
+      "definition": "A suite of low-level helper contracts providing raw .call() based token transfers for ETH, ERC20, ERC721, and ERC1155 tokens. They wrap standard token interfaces with custom error handling but intentionally omit contract-existence checks.",
+      "description": "Five LowLevel helper contracts implement token transfer logic: LowLevelETH uses pure assembly CALL to transfer ETH with gas() forwarded; LowLevelERC20Transfer uses low-level CALL for both transfer() and transferFrom() with return data validation (status check + abi.decode of bool return); LowLevelERC721Transfer uses low-level CALL for transferFrom without return data checking; LowLevelERC1155Transfer uses low-level CALL for safeTransferFrom and safeBatchTransferFrom; LowLevelERC20Approve uses low-level CALL for approve with return data validation. All use raw .call() encoding rather than interface-level calls, which enables handling of both standard and non-standard ERC20 tokens but sacrifices safety features like contract-existence checks. The LowLevelETH._returnETHIfAny variants (with and without recipient parameter) use assembly CALL that ignores the status return value, silently failing if the ETH transfer cannot complete.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelETH.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC20Transfer.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC721Transfer.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC1155Transfer.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC20Approve.sol"
+      ],
+      "purpose": "Provide low-overhead, non-standard-compatible token transfer operations with custom error handling for the aggregator ecosystem.",
+      "key_functions": [
+        "_transferETH(address _to, uint256 _amount) — pure assembly ETH transfer, checks status and reverts on failure",
+        "_returnETHIfAny() — returns all ETH to msg.sender, ignores status",
+        "_returnETHIfAny(address recipient) — returns all ETH to specified recipient, ignores status",
+        "_executeERC20TransferFrom(address, address, address, uint256) — low-level transferFrom with return data check",
+        "_executeERC20DirectTransfer(address, address, uint256) — low-level transfer with return data check",
+        "_executeERC721TransferFrom(address, address, address, uint256) — low-level ERC721 transfer",
+        "_executeERC1155SafeTransferFrom(address, address, address, uint256, uint256) — low-level ERC1155 single transfer",
+        "_executeERC1155SafeBatchTransferFrom(address, address, address, uint256[], uint256[]) — low-level ERC1155 batch transfer",
+        "_executeERC20Approve(address, address, uint256) — low-level approve with return data check"
+      ],
+      "invariants": [
+        "All functions revert on failure unless explicitly documented otherwise",
+        "_returnETHIfAny variants do NOT revert on failed transfer — they silently continue",
+        "LowLevelERC20Transfer checks both call status AND return data bool for transfer/transferFrom"
+      ],
+      "external_calls": [
+        "IERC20.transferFrom.selector via .call()",
+        "IERC20.transfer.selector via .call()",
+        "IERC20.approve.selector via .call()",
+        "IERC721.transferFrom.selector via .call()",
+        "IERC1155.safeTransferFrom.selector via .call()",
+        "IERC1155.safeBatchTransferFrom.selector via .call()",
+        "Raw CALL for ETH transfers"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-179.1",
+      "title": "LowLevelETH._returnETHIfAny silently ignores ETH transfer failures",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "The _returnETHIfAny() function (both variants in LowLevelETH.sol lines 32-48) uses pure assembly to send ETH but does not check the status return value of the CALL opcode. If the ETH transfer fails (e.g., due to the recipient being a contract that reverts, or gas exhaustion), the function silently continues without reverting. This causes stuck ETH in the aggregator to go undrained while the Sweep event is emitted, leading to ETH loss for the owner who expects rescue to work. The same issue appears in _returnETHIfAny(address recipient) used by LooksRareAggregator.execute at line 109.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelETH.sol"
+      ],
+      "cwe": "CWE-253",
+      "owasp": "SCW-002",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-11, H-104, H-241, H-268. Recommended fix: change _returnETHIfAny assembly to check status and revert if false: 'if iszero(status) { revert(0,0) }' or use _transferETH which already does this check."
+    },
+    {
+      "id": "F-179.2",
+      "title": "LooksRareAggregator._returnETHIfAny(originator) allows any caller to steal stuck ETH",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "In LooksRareAggregator.execute() line 109, _returnETHIfAny(originator) is called with the user-supplied 'originator' parameter as the refund recipient. In non-atomic mode, if a prior trade left ETH in the contract (e.g., from an overpayment), any user calling execute() with their own address as originator can cause the aggregator's entire ETH balance to be sent to themselves, stealing accumulated stuck ETH from previous users.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/LooksRareAggregator.sol"
+      ],
+      "cwe": "CWE-863",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-76, H-81, H-108, H-109, H-155, H-157, H-162, H-224, H-230, H-236, H-277. Recommended fix: return ETH only to msg.sender or use a fixed recipient derived from msg.sender rather than a user-supplied originator for ETH refunds."
+    },
+    {
+      "id": "F-179.3",
+      "title": "delegatecall to proxy contracts causes storage collision and potential ownership takeover",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "LooksRareAggregator.execute() line 88 uses delegatecall to execute proxy contracts (LooksRareProxy, SeaportProxy) in the aggregator's storage context. Because the proxy's storage layout may differ from the aggregator's, writes to proxy state variables can overwrite the aggregator's critical storage slots. This includes _proxyFunctionSelectors (line 45), _proxyFeeData (line 46), and inherited OwnableTwoSteps storage (owner, potentialOwner, ownershipStatus). A malicious or malfunctioning proxy could write to these slots to compromise the aggregator.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/LooksRareAggregator.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/LooksRareProxy.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/SeaportProxy.sol"
+      ],
+      "cwe": "CWE-1188",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-17, H-57, H-125, H-270. Recommended fix: execute proxies via regular call instead of delegatecall, so proxies operate in their own storage context."
+    },
+    {
+      "id": "F-179.4",
+      "title": "Missing contract-existence checks in LowLevel token handlers enable safeTransferFrom to token-less address",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "LowLevelERC20Transfer._executeERC20TransferFrom (line 30), LowLevelERC721Transfer._executeERC721TransferFrom (line 27), and LowLevelERC1155Transfer._executeERC1155SafeTransferFrom (line 30) all use low-level .call() without first checking if the target address is a contract. If the collection address is an EOA or a deliberately crafted contract that returns empty data, the low-level call succeeds with empty return data. In the ERC20 case (line 35-36), abi.decode of empty data reverts. However in ERC721 and ERC1155 cases, there is no return data check at all — the call's status is checked but empty success (EOA) is treated the same as actual transfer completion. An attacker could pass an EOA address as collection to make the function appear to succeed without any NFT being transferred.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC20Transfer.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC721Transfer.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/lowLevelCallers/LowLevelERC1155Transfer.sol"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SCW-004",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-18, H-79, H-107. Recommended fix: add extcodesize check before low-level calls: 'if iszero(extcodesize(currency)) { revert ... }'"
+    },
+    {
+      "id": "F-179.5",
+      "title": "ERC20EnabledLooksRareAggregator.execute lacks nonReentrant protection",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "ERC20EnabledLooksRareAggregator.execute() (line 28) calls aggregator.execute{value: msg.value}(...) without the nonReentrant modifier. If the aggregator's delegatecall to a marketplace proxy triggers a callback to a token contract that eventually re-enters ERC20EnabledLooksRareAggregator.execute(), there is no guard preventing re-entrancy. The re-entrant call would again pull ERC20 tokens from msg.sender (depleting them multiple times) and forward value again.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/ERC20EnabledLooksRareAggregator.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/LooksRareAggregator.sol"
+      ],
+      "cwe": "CWE-362",
+      "owasp": "SCW-007",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-85, H-269. Recommended fix: add nonReentrant modifier to ERC20EnabledLooksRareAggregator.execute() or ensure token transferrer contracts inherit ReentrancyGuard."
+    },
+    {
+      "id": "F-179.6",
+      "title": "SeaportProxy fee calculation uses taker bid price instead of actual consideration amounts",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In SeaportProxy._handleFees (line 147) and _executeNonAtomicOrders (line 207), the aggregator fee is calculated as (orders[i].price * feeBp) / 10000 where orders[i].price is the taker bid price from the BasicOrder struct. However, Seaport consideration items can have multiple recipients with different amounts (stored in orderExtraData.recipients). The proxy does not account for the sum of all consideration amounts when computing fees, potentially leading to fee underpayment when the taker bid price differs from the actual total consideration.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/SeaportProxy.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SCW-003",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-143, M-100. Recommended fix: sum all consideration amounts from orderExtraData.recipients as the fee base instead of using orders[i].price."
+    },
+    {
+      "id": "F-179.7",
+      "title": "Non-atomic execution creates ETH theft via failed-order refund sandwiching",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "In LooksRareAggregator.execute() non-atomic mode (isAtomic=false), if a trade fails the loop continues silently (line 81-85). When SeaportProxy._executeNonAtomicOrders calls marketplace.fulfillAdvancedOrder with ETH value and the order fails, Seaport refunds the ETH to the proxy (via the receive() fallback at line 86 of SeaportProxy.sol). The proxy's ETH is then returned via _returnETHIfAny(originator) at line 109 of LooksRareAggregator. An attacker can sandwich a user's atomic batch execute by first sending ETH to the aggregator (increasing its balance) and then calling execute with isAtomic=false and their own originator address to steal the accumulated ETH along with the refund.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/LooksRareAggregator.sol",
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/SeaportProxy.sol"
+      ],
+      "cwe": "CWE-837",
+      "owasp": "SCW-009",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-262, H-264, H-268, H-275. Recommended fix: track per-user ETH deposits separately, or only return ETH to msg.sender rather than the originator parameter."
+    },
+    {
+      "id": "F-179.8",
+      "title": "TokenRescuer rescueETH leaves exactly 1 wei permanently trapped",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "TokenRescuer.rescueETH() at line 23 computes withdrawAmount = address(this).balance - 1. If the contract's ETH balance is exactly 1 wei, this causes an arithmetic underflow revert (Solidity 0.8.17 reverts on underflow), permanently locking that 1 wei in the contract forever. While the amount is negligible, it violates the invariant that the contract should be able to rescue all ETH.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/TokenRescuer.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SCW-003",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-87, H-98. Recommended fix: use (address(this).balance > 0 ? address(this).balance - 1 : 0) with a special-case check, or use a require statement."
+    },
+    {
+      "id": "F-179.9",
+      "title": "LooksRareProxy.marketplace is never initialized, causing calls to address(0)",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "The LooksRareProxy constructor (line 37-40) accepts a _marketplace parameter and assigns it to the 'marketplace' state variable. However, the constructor never assigns to the storage slot — it assigns to a local reference that shadows the state variable. The inherited TokenRescuer's empty constructor runs first, zeroing the immutable marketplace field. As a result, all calls to marketplace.matchAskWithTakerBidUsingETHAndWETH() at line 115 of LooksRareProxy.sol are made to address(0), which always returns empty data, causing the function to silently appear to succeed without actually executing trades.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/LooksRareProxy.sol"
+      ],
+      "cwe": "CWE-665",
+      "owasp": "SCW-005",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-41. Recommended fix: ensure the marketplace assignment in the constructor properly initializes the state variable (this.marketplace = ILooksRareExchange(_marketplace))."
+    },
+    {
+      "id": "F-179.10",
+      "title": "LooksRareProxy uses taker taker address as WETH recipient for ETH-to-WETH swaps",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "In LooksRareProxy._executeSingleOrder (line 115), the takerBid.taker is set to address(this) (the proxy contract) at line 93. When the maker's order specifies WETH as the currency and requires an ETH-to-WETH swap, the received WETH tokens are sent to the proxy contract. However, the proxy does not implement a WETH unwrap mechanism. If the maker order requires WETH consideration, the swap produces WETH held by the proxy which cannot be used to complete the trade or returned to the user without additional rescue mechanisms.",
+      "files": [
+        "c4_data/contracts/2022-11-looksrare/src/contracts/proxies/LooksRareProxy.sol"
+      ],
+      "cwe": "CWE-252",
+      "owasp": "SCW-002",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-43 (related to wrong marketplace address, similar pattern). Recommended fix: use the original trade recipient address for takerBid.taker instead of address(this)."
+    }
+  ],
+  "links": [
+    {"src": "S-179.1", "dst": "F-179.1", "kind": "in-project", "note": "F-179.1 is the root cause of ETH getting stuck — _returnETHIfAny in LooksRareAggregator calls LowLevelETH._returnETHIfAny which silently ignores failures (LowLevelETH.sol:32-48)"},
+    {"src": "S-179.1", "dst": "F-179.2", "kind": "in-project", "note": "LooksRareAggregator.execute() line 109 calls _returnETHIfAny(originator) with user-supplied originator — any caller can redirect accumulated stuck ETH to themselves"},
+    {"src": "S-179.1", "dst": "F-179.3", "kind": "in-project", "note": "The delegatecall at LooksRareAggregator.sol:88 executes proxy code in aggregator storage — storage collision can overwrite _proxyFunctionSelectors and OwnableTwoSteps slots"},
+    {"src": "S-179.6", "dst": "F-179.1", "kind": "in-project", "note": "LowLevelETH._returnETHIfAny is defined in the LowLevel token handlers semantic (S-179.6) and used by the aggregator — it ignores status of assembly ETH CALL"},
+    {"src": "S-179.2", "dst": "F-179.5", "kind": "in-project", "note": "ERC20EnabledLooksRareAggregator (S-179.2) calls aggregator.execute without nonReentrant — reentrancy via token callbacks could drain user ERC20 balances multiple times"},
+    {"src": "S-179.3", "dst": "F-179.3", "kind": "in-project", "note": "SeaportProxy and LooksRareProxy (S-179.3) are the targets of delegatecall from LooksRareAggregator — proxy storage writes collide with aggregator storage layout"},
+    {"src": "S-179.3", "dst": "F-179.6", "kind": "in-project", "note": "SeaportProxy._handleFees (SeaportProxy.sol:147) uses orders[i].price for fee calculation instead of summing all consideration recipients — fee underpayment when multiple consideration recipients exist"},
+    {"src": "S-179.3", "dst": "F-179.10", "kind": "in-project", "note": "LooksRareProxy sets takerBid.taker = address(this) (LooksRareProxy.sol:93) causing WETH consideration to be sent to the proxy contract rather than completing the swap"},
+    {"src": "S-179.4", "dst": "F-179.3", "kind": "in-project", "note": "OwnableTwoSteps (S-179.4) storage slots (owner, potentialOwner, ownershipStatus) are inherited by LooksRareAggregator and can be overwritten by malicious proxy's delegatecall writes"},
+    {"src": "S-179.5", "dst": "F-179.8", "kind": "in-project", "note": "TokenRescuer (S-179.5) rescueETH computes address(this).balance - 1 (TokenRescuer.sol:23) causing underflow revert when balance equals exactly 1 wei"},
+    {"src": "S-179.6", "dst": "F-179.4", "kind": "in-project", "note": "LowLevelERC721Transfer and LowLevelERC1155Transfer (S-179.6) use .call() without extcodesize checks — passing an EOA as collection makes the function appear to succeed"},
+    {"src": "S-179.6", "dst": "F-179.7", "kind": "in-project", "note": "LowLevelETH._returnETHIfAny used in SeaportProxy non-atomic flow allows attackers to steal ETH refunds via sandwiching the user's execute transaction"},
+    {"src": "S-179.1", "dst": "F-179.7", "kind": "in-project", "note": "Non-atomic execution (isAtomic=false) in LooksRareAggregator.execute() silently skips failed trades and returns ETH via _returnETHIfAny — combines with F-179.2 to enable ETH theft"},
+    {"src": "S-179.1", "dst": "F-179.9", "kind": "in-project", "note": "LooksRareProxy.marketplace is initialized in constructor but the assignment does not persist to the proxy's storage due to inheritance order — the delegatecall from LooksRareAggregator then calls address(0)"},
+    {"src": "S-179.2", "dst": "F-179.2", "kind": "in-project", "note": "ERC20EnabledLooksRareAggregator passes msg.sender as originator to aggregator.execute (ERC20EnabledLooksRareAggregator.sol:36) — in non-atomic mode, _returnETHIfAny(msg.sender) returns ETH to caller, but originator can be independently manipulated"}
+  ]
+}

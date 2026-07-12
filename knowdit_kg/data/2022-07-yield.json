@@ -1,0 +1,152 @@
+{
+  "semantics": [
+    {
+      "id": "S-73.1",
+      "name": "Time-Proportional Collateral Auction Engine",
+      "category": "Lending",
+      "definition": "A liquidation mechanism where a vault's collateral is sold via a Dutch auction whose price (collateral-to-debt ratio) increases linearly from initialOffer proportion to 100% over a configurable duration. Liquidators repay debt (in base or fyToken) to receive collateral at the then-current price.",
+      "description": "The Witch contract implements a time-proportional auction for Yield Protocol vaults. When a vault becomes undercollateralized (cauldron.level < 0), anyone can call auction() to seize it. The auction's collateral price starts at initialOffer (e.g. 10% of collateral offered for the debt) and reaches 100% (full collateral for debt repayment) at the end of duration. The formula: proportionNow = initialOffer + (1 - initialOffer) * elapsed/duration. _calcPayout uses this to compute inkOut = (artIn/art) * ink * proportionNow. Multiple partial bids are supported, each updating the remaining auction state.",
+      "files": ["src/contracts/Witch.sol"],
+      "purpose": "Gradually increasing price auction to fairly liquidate undercollateralized vaults while giving liquidators time to participate",
+      "key_functions": ["auction()", "_calcAuction()", "_calcPayout()", "payBase()", "payFYToken()", "calcPayout()", "cancel()", "_updateAccounting()"],
+      "invariants": [
+        "Vault must be undercollateralized before auction starts (cauldron.level < 0)",
+        "Liquidator must receive at least minInkOut collateral",
+        "auctioneer reward must be less than 100%",
+        "Remaining art after partial buy must exceed debt dust minimum"
+      ],
+      "external_calls": ["ICauldron.vaults()", "ICauldron.series()", "ICauldron.balances()", "ICauldron.debt()", "ICauldron.level()", "ICauldron.give()", "ICauldron.slurp()", "ILadle.joins()", "IJoin.join()", "IJoin.exit()"]
+    },
+    {
+      "id": "S-73.2",
+      "name": "Vault Collateral and Debt Accounting via Cauldron Integration",
+      "category": "Lending",
+      "definition": "The Witch operates on vaults managed by the external Cauldron contract, which tracks vault ownership, collateral (ink), debt (art), series (maturity/basetoken), and per-pair debt ceilings and minimums.",
+      "description": "The Witch does not store vault data directly — it queries the Cauldron for vault metadata, series parameters, balances, and debt. The lines mapping (duration, proportion, initialOffer) and limits mapping (max, sum) are Witch-specific parameters per (ilkId, baseId) pair. When an auction ends, the Witch calls cauldron.give(vaultId, owner) to return the vault to its original owner after debt is fully repaid, or slups partial repayment via cauldron.slurp().",
+      "files": ["src/contracts/Witch.sol"],
+      "purpose": "Separation of vault accounting (Cauldron) from liquidation logic (Witch) for modularity",
+      "key_functions": ["_auctionStarted()", "_auctionEnded()", "_updateAccounting()", "setLine()", "setLimit()"],
+      "invariants": [
+        "Vault state must be consistent between Witch and Cauldron",
+        "limits_.sum tracks total concurrent collateral under auction"
+      ],
+      "external_calls": ["ICauldron"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-73.1",
+      "title": "auction() does not restrict caller — anyone can start an auction for any vault",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The auction() function has no access control — any address can call it to seize an undercollateralized vault. While this is by design (permissionless liquidation), the `to` parameter (auctioneer reward recipient) is untrusted. An attacker can front-run legitimate liquidations with a different `to` address, redirecting the auctioneer reward. Combined with the fact that setAnotherWitch() allows governance to register other witch contracts, a malicious witch can grief specific vaults.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Risk acknowledged: permissionless auction enables griefing. Recommend using a two-step process where vault owner initiates, or adding a role for approved auction starters."
+    },
+    {
+      "id": "F-73.2",
+      "title": "auctioneer can be set to address(0) to prevent vault from ever being liquidated",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The auction() function accepts any address as the `to` parameter (auctioneer). If a malicious actor sets auctioneer to address(0), the auction is created but when the auction ends and _payInk() tries to exit collateral to auctioneer (address(0)), the transfer to address(0) may silently fail or burn collateral. The vault cannot be returned via _auctionEnded() because the auction is never fully settled, effectively permanently locking the vault.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-252",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend adding: require(to != address(0)) in auction()."
+    },
+    {
+      "id": "F-73.3",
+      "title": "payBase() allows liquidator to receive collateral without transferring underlying when vault became overcollateralized mid-auction",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In payBase(), the liquidator repays debt using base tokens via baseJoin.join(). However, if the vault became overcollateralized between auction start and the bid (e.g., due to oracle price update), the debt may have decreased. The liquidator still pays the original maxBaseIn but the vault only needs a smaller amount, causing the liquidator to overpay while still receiving the same collateral. Additionally, the function does not check that the vault remains undercollateralized at bid time.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend checking vault collateralization level at bid time and refunding excess base."
+    },
+    {
+      "id": "F-73.4",
+      "title": "_calcPayout uses division before multiplication causing precision loss on collateral calculations",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "The formula inkAtEnd = (artIn / auction.art) * auction.ink computes the proportional collateral share before multiplying by proportionNow. Since all operations use uint256 with WDiv/WMul (1e18 precision), the division artIn/artIn first loses precision for small artIn relative to auction.art. For example, if artIn=1 and auction.art=1000, the division loses significant precision, resulting in liquidators receiving less collateral than they should. This is a known rounding-down issue in fixed-point arithmetic.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend reordering to: inkAtEnd = artIn * auction.ink / auction.art to minimize precision loss."
+    },
+    {
+      "id": "F-73.5",
+      "title": "limits_.sum check uses stale sum — collateral can exceed limit before sum is updated",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In auction(), the limit check at line 200 uses limits_.sum (current sum) and then increments it at line 204. Between these two operations, another transaction could push limits_.sum above max. If two auctions are mined in the same block, both pass the check before either updates sum, exceeding the collateral limit.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend using a reentrancy-style lock or updating sum atomically before the external call."
+    },
+    {
+      "id": "F-73.6",
+      "title": "setAuctioneerReward allows 100% reward — liquidator receives zero collateral",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "The setAuctioneerReward() function only checks auctioneerReward_ > 1e18 (max 100%), but when auctioneerReward = 1e18 (100%), _payInk() calculates auctioneerCut = liquidatorCut.wmul(1e18) = liquidatorCut, and liquidatorCut -= auctioneerCut sets liquidatorCut to 0. The liquidator receives no collateral despite repaying the debt. Additionally, _payInk() will attempt to transfer the entire collateral to the auctioneer and zero to the liquidator.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend adding an upper bound on auctioneerReward, e.g. require(auctioneerReward <= 0.1e18) for 10% max."
+    },
+    {
+      "id": "F-73.7",
+      "title": "line.duration = 0 causes division by zero in _calcPayout — revert",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "When line.duration = 0, the expression elapsed.wdiv(duration) in _calcPayout() calls wdiv(0), which performs division by zero. This causes _calcPayout() to revert, making any liquidation bid impossible. Since setLine() only checks proportion constraints, not duration > 0, governance can accidentally set duration=0 and permanently block all liquidations for that (ilkId, baseId) pair.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend adding require(duration > 0) in setLine()."
+    },
+    {
+      "id": "F-73.8",
+      "title": "Fee-on-transfer tokens not supported — accounting mismatch",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "The Witch interacts with collateral and base tokens via IJoin.join() and IJoin.exit(), which use msg.value for accounting. For fee-on-transfer tokens, the actual received amount is less than the transferred amount. The Join contract would record the full amount but only receive the post-fee amount, causing the Witch's collateral accounting (ink, limits_.sum) to be inflated relative to actual tokens held.",
+      "files": ["src/contracts/Witch.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend documenting fee-on-transfer incompatibility and using balance-before/after delta for accounting."
+    }
+  ],
+  "links": [
+    {"src": "S-73.1", "dst": "F-73.1", "kind": "in-project", "note": "The Time-Proportional Collateral Auction's permissionless auction() function allows any caller to specify the auctioneer, creating a griefing vector."},
+    {"src": "S-73.1", "dst": "F-73.2", "kind": "in-project", "note": "The auction creation flow accepts address(0) as auctioneer, which causes _payInk to transfer collateral to address(0) and locks the vault."},
+    {"src": "S-73.1", "dst": "F-73.3", "kind": "in-project", "note": "The payBase/payFYToken bidding mechanism does not re-check vault collateralization at bid time, allowing overpayment when oracle prices improve."},
+    {"src": "S-73.1", "dst": "F-73.4", "kind": "in-project", "note": "The _calcPayout formula's division-before-multiplication in inkAtEnd calculation causes precision loss in collateral payout, directly tied to the time-proportional auction pricing logic."},
+    {"src": "S-73.2", "dst": "F-73.5", "kind": "in-project", "note": "The limits_.sum tracking mechanism in Cauldron integration has a race condition where stale sum is checked before update, breaking the concurrent collateral limit invariant."},
+    {"src": "S-73.1", "dst": "F-73.6", "kind": "in-project", "note": "The auctioneer reward mechanism in _payInk combined with unrestricted setAuctioneerReward allows 100% reward that zeroes out liquidator collateral."},
+    {"src": "S-73.1", "dst": "F-73.7", "kind": "in-project", "note": "The _calcPayout time calculation uses elapsed/duration which reverts when duration=0, blocking the core time-proportional auction pricing."},
+    {"src": "S-73.2", "dst": "F-73.8", "kind": "in-project", "note": "The Cauldron integration via IJoin for collateral accounting does not handle fee-on-transfer tokens, inflating ink accounting."}
+  ]
+}

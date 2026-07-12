@@ -1,0 +1,179 @@
+{
+  "semantics": [
+    {
+      "id": "S-91.1",
+      "name": "Basket Token with Multi-Collateral Composition",
+      "category": "Index",
+      "definition": "A basket token (DeFi Basket) representing a weighted portfolio of underlying ERC20 tokens. Users mint baskets by depositing the underlying in proportion to the basket weights.",
+      "description": "Basket.sol implements an index token. Each basket has a list of (token, weight) pairs. mint() takes proportional deposits and mints basket tokens. burn() redeems basket tokens for proportional underlying. handleFees() collects swap fees during mint/burn. The basket's value tracks the weighted average of underlying tokens.",
+      "files": ["src/contracts/Basket.sol"],
+      "purpose": "Provide an index token representing a weighted basket of assets",
+      "key_functions": ["mint()", "burn()", "handleFees()", "swapUnderlying()"],
+      "invariants": [
+        "Total basket supply matches recorded underlying",
+        "Sum of weights == 100%",
+        "Basket price reflects weighted average"
+      ],
+      "external_calls": ["ERC20 tokens"]
+    },
+    {
+      "id": "S-91.2",
+      "name": "BasketTokenFactory for Basket Deployment",
+      "category": "Index",
+      "definition": "A factory contract that deploys new Basket contracts with specified weights and underlying tokens.",
+      "description": "BasketTokenFactory creates Basket instances. deployBasket() takes (tokenAddresses, weights, name, symbol) and deploys a new Basket. The factory tracks deployed baskets for off-chain queries.",
+      "files": ["src/contracts/BasketTokenFactory.sol"],
+      "purpose": "Deploy new basket tokens with custom compositions",
+      "key_functions": ["deployBasket()"],
+      "invariants": [
+        "weights must sum to 100%"
+      ],
+      "external_calls": ["Basket"]
+    },
+    {
+      "id": "S-91.3",
+      "name": "approveUnderlying for Batch Approvals",
+      "category": "Index",
+      "definition": "A helper function that approves the Basket contract to spend multiple underlying tokens at once, useful for minting baskets.",
+      "description": "approveUnderlying() iterates the basket's token list and calls approve() on each ERC20 with a specified amount. Used to set up approvals for minting.",
+      "files": ["src/contracts/Basket.sol"],
+      "purpose": "Approve basket spending of all underlying tokens at once",
+      "key_functions": ["approveUnderlying()"],
+      "invariants": [
+        "Approval must be for valid underlying tokens"
+      ],
+      "external_calls": ["ERC20 tokens"]
+    },
+    {
+      "id": "S-91.4",
+      "name": "Governance with Multi-Sig and TimeLock",
+      "category": "Index",
+      "definition": "A governance system combining a multi-sig wallet with a TimeLock contract for protocol parameter changes.",
+      "description": "The governance contract combines multisig execution with a TimeLock for delayed execution. Critical parameter changes (new baskets, weight updates) must go through both multi-sig approval and timelock delay.",
+      "files": ["src/contracts/Governance.sol"],
+      "purpose": "Multi-sig + timelock governance for protocol parameters",
+      "key_functions": ["proposeChange()", "approveChange()", "executeChange()"],
+      "invariants": [
+        "Multi-sig threshold must be met",
+        "Timelock delay must elapse"
+      ],
+      "external_calls": ["Multi-sig", "TimeLock"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-91.1",
+      "title": "burn and mintTo in Basket.sol vulnerable to reentrancy",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "The Basket's mint() and burn() functions perform external token transfers before fully updating internal state. A malicious underlying token (e.g., ERC777 with hooks) can re-enter the Basket during the transfer, minting additional baskets without depositing all required underlying tokens.",
+      "files": ["src/contracts/Basket.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-248. Recommended fix: nonReentrant modifier or check-effects-interactions pattern."
+    },
+    {
+      "id": "F-91.2",
+      "title": "Incorrect data location specifier can be abused to cause DoS and fund loss",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Functions use 'storage' where 'memory' is intended (or vice versa), causing the function to operate on stale data or expensive storage writes. An attacker can trigger large gas consumption or cause state corruption by calling the affected function in specific patterns.",
+      "files": ["src/contracts/Basket.sol"],
+      "cwe": "CWE-840",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-168. Recommended fix: carefully review data location specifiers in function parameters."
+    },
+    {
+      "id": "F-91.3",
+      "title": "Basket can be initialized multiple times to completely take over the Basket contract",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The Basket's initialize() function can be called multiple times if not protected. An attacker can call initialize() to set their own parameters, then proceed to drain the basket's reserves or set fees to 100%.",
+      "files": ["src/contracts/Basket.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-182. Recommended fix: use Initializable modifier (OpenZeppelin)."
+    },
+    {
+      "id": "F-91.4",
+      "title": "approveUnderlying isn't safe — front-runnable approve race",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "approveUnderlying() is a regular approve() call subject to the well-known approve race condition. A user can change the allowance from non-zero to non-zero, allowing a spender to spend both the old and new allowance.",
+      "files": ["src/contracts/Basket.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-260. Recommended fix: use increaseAllowance/decreaseAllowance or force allowance to 0 before setting."
+    },
+    {
+      "id": "F-91.5",
+      "title": "Basket.handleFees() multiplication overflow potential",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "handleFees() computes fees by multiplying amounts and rates. For very large amounts or rates, the multiplication may overflow (in older Solidity without SafeMath). The overflow could be exploited to set fee totals to unexpected values.",
+      "files": ["src/contracts/Basket.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-255. Recommended fix: SafeMath multiplication or Solidity 0.8.x."
+    },
+    {
+      "id": "F-91.6",
+      "title": "Single-step process for critical Factory ownership transfers is risky",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "BasketTokenFactory uses single-step transferOwnership(). A malicious or compromised owner can immediately transfer ownership to themselves, gaining control of all deployed baskets.",
+      "files": ["src/contracts/BasketTokenFactory.sol"],
+      "cwe": "CWE-269",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-138. Recommended fix: two-step ownership transfer."
+    },
+    {
+      "id": "F-91.7",
+      "title": "Basket weight update lacks timelock — instant parameter change",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The Basket's weights can be updated by governance without timelock or multi-sig. A malicious actor with governance access can change weights to favor a single token, then mint baskets at unfavorable rates.",
+      "files": ["src/contracts/Basket.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: timelock + multi-sig for weight updates."
+    },
+    {
+      "id": "F-91.8",
+      "title": "BasketToken name/symbol can be hijacked via clone race",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "When a basket is deployed via clone or factory, the name and symbol are set during construction. If the same name/symbol is used in a follow-up deployment, users could be tricked into holding the wrong basket.",
+      "files": ["src/contracts/BasketTokenFactory.sol"],
+      "cwe": "CWE-440",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: enforce unique name/symbol per basket or include address in symbol."
+    }
+  ],
+  "links": [
+    {"src": "S-91.1", "dst": "F-91.1", "kind": "in-project", "note": "The Basket Token's mint/burn is vulnerable to reentrancy via callback tokens."},
+    {"src": "S-91.1", "dst": "F-91.2", "kind": "in-project", "note": "The Basket Token's data location specifiers are incorrect, causing DoS."},
+    {"src": "S-91.1", "dst": "F-91.3", "kind": "in-project", "note": "The Basket Token can be initialized multiple times to take over the contract."},
+    {"src": "S-91.3", "dst": "F-91.4", "kind": "in-project", "note": "The approveUnderlying function is subject to approve race condition."},
+    {"src": "S-91.1", "dst": "F-91.5", "kind": "in-project", "note": "The Basket Token's handleFees multiplication can overflow."},
+    {"src": "S-91.2", "dst": "F-91.6", "kind": "in-project", "note": "The Basket Factory uses single-step ownership transfer."},
+    {"src": "S-91.1", "dst": "F-91.7", "kind": "in-project", "note": "The Basket Token's weight update lacks timelock."},
+    {"src": "S-91.2", "dst": "F-91.8", "kind": "in-project", "note": "The Basket Factory's name/symbol can be hijacked via clone race."}
+  ]
+}

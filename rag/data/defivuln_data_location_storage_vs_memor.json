@@ -1,0 +1,22 @@
+{
+  "id": "defivuln_data_location_storage",
+  "slug": "datalocationsto_datalocationsto",
+  "vuln_type": "Data Location - Storage Vs Memory",
+  "protocol_name": "Data location - storage vs memory",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Misuse of storage and memory references of the user in the updaterewardDebt function. The function updaterewardDebt is updating the rewardDebt value of a UserInfo struct that is stored in memory. The issue is that this won't persist between function calls. As soon as the function finishes executing, the memory is cleared and the changes are lost. Mitigation: Ensure the correct usage of memory and storage in the function parameters. Make all the locations explicit. REF: https://mudit.blog/cover-p",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n\n/*\nName: Data Location Confusion Vulnerability\n\nDescription:\nMisuse of storage and memory references of the user in the updaterewardDebt function.\n\nThe function updaterewardDebt is updating the rewardDebt value of a UserInfo struct \nthat is stored in memory. The issue is that this won't persist between function calls. \nAs soon as the function finishes executing, the memory is cleared and the changes are lost.\n\nMitigation:\nEnsure the correct usage of memory and storage in the function parameters. Make all the locations explicit.\n\nREF:\nhttps://mudit.blog/cover-protocol-hack-analysis-tokens-minted-exploit/\nhttps://www.educative.io/answers/storage-vs-memory-in-solidity\n\n*/\n\ncontract ContractTest is Test {\n    Array ArrayContract;\n\n    function testDataLocation() public {\n        address alice = vm.addr(1);\n        address bob = vm.addr(2);\n        vm.deal(address(alice), 1 ether);\n        vm.deal(address(bob), 1 ether);\n        //vm.startPrank(alice);\n        ArrayContract = new Array();\n        ArrayContract.updaterewardDebt(100); // update rewardDebt to 100\n        (uint amount, uint rewardDebt) = ArrayContract.userInfo(address(this));\n        console.log(\"Non-updated rewardDebt\", rewardDebt);\n\n        console.log(\"Update rewardDebt with storage\");\n        ArrayContract.fixedupdaterewardDebt(100);\n        (uint newamount, uint newrewardDebt) = ArrayContract.userInfo(\n            address(this)\n        );\n        console.log(\"Updated rewardDebt\", newrewardDebt);\n    }\n\n    receive() external payable {}\n}\n\ncontract Array is Test {\n    mapping(address => UserInfo) public userInfo; // storage\n\n    struct UserInfo {\n        uint256 amount; // How many tokens got staked by user.\n        uint256 rewardDebt; // Reward debt. See Explanation below.\n    }\n\n    function updaterewardDebt(uint amount) public {\n        UserInfo memory user = userInfo[msg.sender]; // memory, vulnerable point\n        user.rewardDebt = amount;\n    }\n\n    function fixedupdaterewardDebt(uint amount) public {\n        UserInfo storage user = userInfo[msg.sender]; // storage\n        user.rewardDebt = amount;\n    }\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/DataLocation.sol",
+    "mitigation": "Ensure the correct usage of memory and storage in the function parameters. Make all the locations explicit. REF: https://mudit.blog/cover-protocol-hack-analysis-tokens-minted-exploit/ https://www.educative.io/answers/storage-vs-memory-in-solidity"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-098",
+  "source_path": "098.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.7;\n// Archetype: TokenMigrator\n// Vulnerability: selfdestruct - selfdestruct without timelock\n\ncontract TokenMigrator_selfdestruct_098 {\n    address public admin;\n    constructor() { admin = msg.sender; }\n    modifier onlyAdmin() { require(msg.sender == admin); _; }\n    // [VULN]: selfdestruct without timelock - admin can destroy instantly\n    function emergencyShutdown(address payable recipient) external onlyAdmin {\n        selfdestruct(recipient);\n    }\n}",
+  "solidity_version": "^0.8.7",
+  "vulnerabilities": [
+    {
+      "vuln_type": "selfdestruct",
+      "severity": "critical",
+      "cwe_id": "CWE-841",
+      "description": "selfdestruct without timelock",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "TokenMigrator",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. selfdestruct without timelock."
+}

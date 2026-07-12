@@ -1,0 +1,213 @@
+{
+  "semantics": [
+    {
+      "id": "S-149.1",
+      "name": "Axelar Gateway with Cross-Chain Message and Token Transfer",
+      "category": "Cross Chain",
+      "definition": "An Axelar gateway that handles cross-chain token transfers and arbitrary message passing. Validators sign commands; the gateway on each chain verifies and executes.",
+      "description": "AxelarGateway.sol (referenced from src/contracts/AxelarGateway.sol) is the main entry. sendToken locks/burns tokens on the source; the destination gateway mints/releases. _execute processes signed commands. Cross-chain contract calls (validateContractCall) verify that the destination executed the call and emit events for relayers.",
+      "files": [
+        "src/contracts/AxelarGateway.sol",
+        "src/contracts/AxelarGatewayMultisig.sol (referenced)",
+        "src/contracts/AxelarAuthWeighted.sol",
+        "src/contracts/XC20Wrapper.sol"
+      ],
+      "purpose": "Provide cross-chain token and message passing with multisig validators",
+      "key_functions": [
+        "sendToken()",
+        "execute()",
+        "validateContractCall()",
+        "validateContractCallAndMint()",
+        "_validateSignature()"
+      ],
+      "invariants": [
+        "Each commandId is processed at most once",
+        "Total supply on source == total supply on destination",
+        "Signatures meet the validator threshold"
+      ],
+      "external_calls": ["Validators", "XC20Wrapper", "Token contracts"]
+    },
+    {
+      "id": "S-149.2",
+      "name": "AxelarAuthWeighted with Weighted Signers",
+      "category": "Services",
+      "definition": "A weighted multi-signature scheme where each signer has a weight and the total signed weight must exceed a threshold. New signers and weights can be rotated.",
+      "description": "AxelarAuthWeighted.sol assigns a weight to each signer. _validateSignature recovers signers from signatures and sums their weights. The threshold (e.g., 2/3) must be exceeded for a valid signature. rotateSigners changes the signer set.",
+      "files": ["src/contracts/AxelarAuthWeighted.sol"],
+      "purpose": "Provide weighted multi-signature validation",
+      "key_functions": [
+        "_validateSignature()",
+        "rotateSigners()",
+        "getSignerWeights()"
+      ],
+      "invariants": [
+        "Sum of weights >= threshold",
+        "Signers are sorted ascending and unique"
+      ],
+      "external_calls": ["ECDSA library"]
+    },
+    {
+      "id": "S-149.3",
+      "name": "XC20Wrapper for ERC20 ↔ Cross-Chain",
+      "category": "Cross Chain",
+      "definition": "A wrapper that allows ERC20 tokens to be bridged to other chains. The wrapper holds ERC20 tokens and issues XC20 (cross-chain) tokens that can be redeemed on the destination chain.",
+      "description": "XC20Wrapper.sol wraps an ERC20 token for cross-chain use. wrap(amount) deposits ERC20 and mints XC20 (or issues cross-chain message). unwrap burns XC20 and releases ERC20. removeWrapping unwraps and burns.",
+      "files": ["src/contracts/XC20Wrapper.sol"],
+      "purpose": "Wrap ERC20 for cross-chain transfers",
+      "key_functions": [
+        "wrap()",
+        "unwrap()",
+        "removeWrapping()",
+        "setup()"
+      ],
+      "invariants": [
+        "Sum of XC20 supply == ERC20 balance in wrapper"
+      ],
+      "external_calls": ["ERC20 token", "AxelarGateway"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-149.1",
+      "title": "XC20Wrapper can be hijacked via Upgradable.setup — anyone can claim ownership",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "XC20Wrapper inherits from Upgradable.sol. The setup function is intended to be called once by the deployer. However, if setup is called on the implementation (not the proxy), an attacker can claim the contract's ownership and drain funds. Recommend: ensure setup is called only on the proxy, or remove public setup.",
+      "files": ["src/contracts/XC20Wrapper.sol", "src/contracts/Upgradable.sol (referenced)"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-87. Recommended fix: ensure setup is called only on proxy."
+    },
+    {
+      "id": "F-149.2",
+      "title": "Approve not compatible with Tether (USDT) — reverts on subsequent approve",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "XC20Wrapper's approve function does not reset allowance to 0 before setting a new amount. USDT (and similar tokens) revert on subsequent approve(amount > 0) without a prior approve(0). Recommend: use forceApprove or check current allowance.",
+      "files": ["src/contracts/XC20Wrapper.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-114, M-65. Recommended fix: forceApprove."
+    },
+    {
+      "id": "F-149.3",
+      "title": "Anyone can steal ether or ReceiverImplementation tokens",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "AxelarGateway's receive path for native ETH or ReceiverImplementation tokens does not restrict access. An attacker can call a function that transfers the gateway's ether balance to themselves, or can mint ReceiverImplementation tokens bypassing the cross-chain flow. Recommend: restrict receiver functions to authorized callers.",
+      "files": ["src/contracts/AxelarGateway.sol", "src/contracts/ReceiverImplementation.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-119. Recommended fix: restrict receiver functions."
+    },
+    {
+      "id": "F-149.4",
+      "title": "AxelarAuthWeighted._validateSignature fails for valid transaction if early signer submits different sig",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "_validateSignature sums weights of signers in the order they sign. If an early signer submits a signature with a different (wrong) hash, the early signer's weight is counted but the later signers' weights are not added correctly. The transaction fails even though the threshold would have been met with the correct signatures. Recommend: aggregate signatures by signer address, not by order.",
+      "files": ["src/contracts/AxelarAuthWeighted.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-58. Recommended fix: aggregate by signer address."
+    },
+    {
+      "id": "F-149.5",
+      "title": "Arbitrary low-level call — call to user-supplied address with arbitrary data",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AxelarGateway or ReceiverImplementation allows a user to specify the target address and calldata for a low-level call. An attacker can call selfdestruct, delegatecall to a malicious contract, or invoke sensitive functions. Recommend: restrict target addresses or use a whitelist.",
+      "files": ["src/contracts/AxelarGateway.sol"],
+      "cwe": "CWE-749",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-26. Recommended fix: restrict target addresses."
+    },
+    {
+      "id": "F-149.6",
+      "title": "XC20Wrapper.removeWrapping will block redemption of wrapped tokens",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "XC20Wrapper.removeWrapping burns the wrapped token balance and unlocks the underlying, but does not properly clear the user's record. Subsequent redemption attempts for the same user fail because the record shows zero balance. Recommend: fix removeWrapping to properly update state.",
+      "files": ["src/contracts/XC20Wrapper.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-25. Recommended fix: fix state update in removeWrapping."
+    },
+    {
+      "id": "F-149.7",
+      "title": "call() should be used instead of transfer() when sending ETH — gas limit",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AxelarGateway uses address.transfer(value) for ETH refunds. Solidity's transfer has a 2300 gas stipend, which is insufficient for smart contract wallets that need more gas to receive ETH (e.g., Gnosis Safe with fallback). Recommend: use call{value: x}() with reentrancy guard.",
+      "files": ["src/contracts/AxelarGateway.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-63, M-143, M-189, M-151, M-106. Recommended fix: use call{value: x}()."
+    },
+    {
+      "id": "F-149.8",
+      "title": "Griefing in execute — attacker can block cross-chain messages",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "execute processes commands. An attacker can submit a command that reverts (e.g., calls a contract that always reverts), blocking all subsequent commands in the same batch. Recommend: process commands independently, or use try/catch.",
+      "files": ["src/contracts/AxelarGateway.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-140. Recommended fix: process commands independently."
+    },
+    {
+      "id": "F-149.9",
+      "title": "Mistakenly input refundAddress can lead to permanent fund loss",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "When a cross-chain call fails, AxelarGateway refunds the user to a configurable refundAddress. If the user mistypes the refundAddress (e.g., address(0) or a wrong EOA), the refund is lost. Recommend: default refundAddress to msg.sender, or require explicit confirmation.",
+      "files": ["src/contracts/AxelarGateway.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-141, M-142. Recommended fix: default to msg.sender."
+    },
+    {
+      "id": "F-149.10",
+      "title": "No storage gap for upgradeable contract might lead to storage slot collision",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "XC20Wrapper and other upgradeable Axelar contracts do not include __gap storage. When a parent contract is added in an upgrade, the storage layout can collide. Recommend: add __gap[] to all upgradeable contracts.",
+      "files": ["src/contracts/XC20Wrapper.sol"],
+      "cwe": "CWE-1188",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-145. Recommended fix: add __gap[]."
+    }
+  ],
+  "links": [
+    {"src": "S-149.3", "dst": "F-149.1", "kind": "in-project", "note": "XC20Wrapper inherits Upgradable with a public setup that can be called on the implementation, allowing ownership hijack."},
+    {"src": "S-149.3", "dst": "F-149.2", "kind": "in-project", "note": "XC20Wrapper's approve pattern breaks USDT-style tokens."},
+    {"src": "S-149.1", "dst": "F-149.3", "kind": "in-project", "note": "ReceiverImplementation allows anyone to steal ether or tokens via unprotected mint."},
+    {"src": "S-149.2", "dst": "F-149.4", "kind": "in-project", "note": "_validateSignature counts weights by signer order, failing when an early signer submits a wrong signature."},
+    {"src": "S-149.1", "dst": "F-149.5", "kind": "in-project", "note": "Arbitrary low-level call to user-supplied target allows selfdestruct or malicious delegatecall."},
+    {"src": "S-149.3", "dst": "F-149.6", "kind": "in-project", "note": "XC20Wrapper.removeWrapping does not properly clear user state, blocking subsequent redemptions."},
+    {"src": "S-149.1", "dst": "F-149.7", "kind": "in-project", "note": "AxelarGateway uses address.transfer for refunds, failing on smart contract wallets that need more than 2300 gas."},
+    {"src": "S-149.1", "dst": "F-149.8", "kind": "in-project", "note": "execute processes commands in a batch, so a reverting command blocks all subsequent ones."},
+    {"src": "S-149.1", "dst": "F-149.9", "kind": "in-project", "note": "Mistyped refundAddress causes permanent fund loss on cross-chain failure."},
+    {"src": "S-149.3", "dst": "F-149.10", "kind": "in-project", "note": "XC20Wrapper lacks __gap storage, allowing collisions on upgrade."}
+  ]
+}

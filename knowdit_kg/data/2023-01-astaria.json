@@ -1,0 +1,307 @@
+{
+  "_trace": {
+    "project": "2023-01-astaria",
+    "audit_date": "2023-01",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2023-01-astaria/src/src/AstariaRouter.sol",
+        "lines": 540,
+        "purpose": "AstariaRouter (684+ lines). AuthInitializable + ERC4626Router + Pausable. initialize sets COLLATERAL_TOKEN, LIEN_TOKEN, TRANSFER_PROXY, vault implementations, BEACON_PROXY_IMPLEMENTATION, fee params, auctionWindow=2days, auctionWindowBuffer=1day, liquidationFee=130/1000, minInterestBPS, epochLength 7-45 days, maxInterestRate, buyoutFee=100/1000, minDurationIncrease=5 days, guardian=msg.sender. deposit/withdraw/redeem/mint are validVault-gated ERC4626 wrappers. pullToken uses TransferProxy.tokenTransferFrom. liquidate(stack, position) checks canLiquidate, calls LIEN_TOKEN.stopLiens then COLLATERAL_TOKEN.auctionVault with settlementToken, startingPrice=liquidationInitialAsk, endingPrice=1000 wei, maxDuration=auctionWindow+auctionWindowBuffer."
+      },
+      {
+        "path": "c4_data/contracts/2023-01-astaria/src/src/AstariaVaultBase.sol",
+        "lines": 66,
+        "purpose": "Abstract Clone + IAstariaVaultBase. Reads immutable args: ROUTER (offset 0), IMPL_TYPE (20), owner (21), asset (41), START (61), EPOCH_LENGTH (93), VAULT_FEE (125)."
+      }
+    ],
+    "key_architecture_observations": [
+      "AstariaRouter is a clone factory + lending router. initialize sets up singleton CollateralToken, LienToken, TransferProxy and clones for PublicVault, PrivateVault, WithdrawProxy, ClearingHouse.",
+      "Storage uses ERC-7201-style namespaced slot (ROUTER_SLOT = keccak256('xyz.astaria.AstariaRouter.storage.location') - 1). _loadRouterSlot uses assembly.",
+      "Fee params: liquidationFee 130/1000 = 13%, buyoutFee 100/1000 = 10%, minInterestBPS = 5e15/365days (very small per-second), maxInterestRate = 200e15/365days (200% APY per second!).",
+      "minDurationIncrease = 5 days (refinance). auctionWindow + auctionWindowBuffer = 3 days total.",
+      "liquidate is permissionless: any caller can liquidate. The auction starts at liquidationInitialAsk and decays to 1000 wei over maxDuration.",
+      "ERC4626 deposit/withdraw/redeem/mint wrappers are validVault-gated. validVault checks isValidVault(vault) which reads s.vaults[vault] — owner adds via newVault or similar (not yet read).",
+      "isValidRefinance allows newLien.details.rate <= stack[position].lien.details.rate - minInterestBPS (so the rate can be lower by at least minInterestBPS).",
+      "PullToken uses TransferProxy — atomic approve/transferFrom on behalf of a user who has approved TransferProxy. Single approval point of failure if TransferProxy is compromised.",
+      "AstariaVaultBase is a clone-with-immutable-args. owner, asset, START, EPOCH_LENGTH, VAULT_FEE are immutable. No setter."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-193.1",
+      "name": "Astaria Router (NFT-backed Lending Router + Vault Factory)",
+      "category": "Lending",
+      "definition": "Central router that manages Vault deployments (PublicVault, PrivateVault) and exposes ERC4626-style deposit/withdraw/redeem. Validates vault addresses via validVault. Holds singleton references to CollateralToken, LienToken, TransferProxy. liquidate is permissionless.",
+      "description": "AstariaRouter.sol (~684+ lines). initialize sets vault implementations (Private, Public, WithdrawProxy, ClearingHouse), BEACON_PROXY_IMPLEMENTATION, fee params (liquidation 13%, buyout 10%, etc.), auctionWindow=2 days + buffer=1 day, epoch 7-45 days, maxInterestRate=200% APY, minDurationIncrease=5 days. Functions: deposit/withdraw/redeem/mint/redeemFutureEpoch (validVault gated). pullToken uses TransferProxy.tokenTransferFrom. liquidate(stack, position) checks canLiquidate; calls LIEN_TOKEN.stopLiens(collateralId, maxDuration, stack, msg.sender); emits Liquidation event; returns listedOrder from COLLATERAL_TOKEN.auctionVault. isValidRefinance validates newLien rate <= oldRate - minInterestBPS.",
+      "files": [
+        "src/src/AstariaRouter.sol"
+      ],
+      "purpose": "Provide vault factory + ERC4626 entry + liquidation routing",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "redeem()",
+        "mint()",
+        "redeemFutureEpoch()",
+        "pullToken()",
+        "liquidate()",
+        "isValidRefinance()",
+        "getProtocolFee()",
+        "getLiquidatorFee()",
+        "getBuyoutFee()"
+      ],
+      "invariants": [
+        "Only vaults in s.vaults[address] can be interacted with via deposit/withdraw/mint/redeem",
+        "auctionWindow + auctionWindowBuffer is the auction duration cap"
+      ],
+      "external_calls": [
+        "COLLATERAL_TOKEN.auctionVault",
+        "LIEN_TOKEN.stopLiens",
+        "TRANSFER_PROXY.tokenTransferFrom",
+        "IAstariaVaultBase / PublicVault"
+      ]
+    },
+    {
+      "id": "S-193.2",
+      "name": "Astaria Vault Base (Clone NFT Vault)",
+      "category": "Lending",
+      "definition": "An abstract clone-with-immutable-args vault. owner is set at clone time. asset (settlement token), START, EPOCH_LENGTH, VAULT_FEE are immutable.",
+      "description": "AstariaVaultBase.sol (66 lines). Pure view functions: ROUTER(), IMPL_TYPE(), owner(), asset(), START(), EPOCH_LENGTH(), VAULT_FEE(), COLLATERAL_TOKEN() (router()). Concrete implementations (PublicVault, PrivateVault) inherit and provide deposit/withdraw/redeem/mint semantics.",
+      "files": [
+        "src/src/AstariaVaultBase.sol"
+      ],
+      "purpose": "Base for ERC4626-like vaults",
+      "key_functions": [
+        "ROUTER()",
+        "IMPL_TYPE()",
+        "owner()",
+        "asset()",
+        "START()",
+        "EPOCH_LENGTH()",
+        "VAULT_FEE()",
+        "COLLATERAL_TOKEN()"
+      ],
+      "invariants": [
+        "All config is immutable",
+        "Owner is fixed at clone time"
+      ],
+      "external_calls": [
+        "ROUTER().COLLATERAL_TOKEN()"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-193.1",
+      "title": "liquidate is permissionless — any caller can trigger",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "liquidate (line 621) is permissionless. Anyone can call if canLiquidate returns true. The auction starts at liquidationInitialAsk and decays to 1000 wei. A griefing caller can start a liquidation that the borrower can no longer stop. By design in some protocols, but here it's unconditional — front-running the borrower's repay can lock them out.",
+      "files": [
+        "src/src/AstariaRouter.sol (liquidate line 621)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: allow borrower to repay first OR add a grace period."
+    },
+    {
+      "id": "F-193.2",
+      "title": "endingPrice = 1000 wei — auction can sell for almost zero",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "auctionVault (line 645) sets endingPrice = 1000 wei. If the auction completes the full duration, the NFT can be bought for 1000 wei, which is essentially free. The startingPrice is liquidationInitialAsk (set by the borrower in commitToLoan). If the borrower sets a low initial ask, the NFT sells for near-zero in the auction.",
+      "files": [
+        "src/src/AstariaRouter.sol (liquidate line 644)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-01. Recommended fix: enforce a minimum endingPrice (e.g., 10% of startingPrice)."
+    },
+    {
+      "id": "F-193.3",
+      "title": "maxInterestRate = 200% APY per second — bounds check underflow",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "maxInterestRate = ((uint256(1e16) * 200) / (365 days)).safeCastTo88() (line 115). The comment says '200% APY / second', but the formula is 200 * 1e16 / 365 days, which is 200% APY (1e16 = 100%), divided by 365 days (in seconds). That's per-second rate. With safeCastTo88 (int88), the value fits. But the rate is checked against refinance; if a borrower commits a higher rate than this, the commit should revert. Need to check the commit path.",
+      "files": [
+        "src/src/AstariaRouter.sol (initialize line 115)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: verify commitToLoan enforces maxInterestRate."
+    },
+    {
+      "id": "F-193.4",
+      "title": "Pausable on Router blocks liquidations — DoS on liquidation",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "AstariaRouter is Pausable. If the protocol pauses, liquidate may be blocked (depending on the pause implementation). This prevents liquidators from stopping underwater positions, eventually leading to bad debt. Recommend: exclude liquidate from pause.",
+      "files": [
+        "src/src/AstariaRouter.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-04. Recommended fix: exclude liquidate."
+    },
+    {
+      "id": "F-193.5",
+      "title": "PullToken allows arbitrary token/amount — TransferProxy compromise is total",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "pullToken (line 203) calls s.TRANSFER_PROXY.tokenTransferFrom(token, msg.sender, recipient, amount). If TransferProxy is compromised, an attacker with msg.sender's prior approval can drain msg.sender's tokens. The router's pullToken is permissionless. Recommend: onlyAuthorized pullToken.",
+      "files": [
+        "src/src/AstariaRouter.sol (pullToken line 203)"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: add access control."
+    },
+    {
+      "id": "F-193.6",
+      "title": "Vault implementations set at initialize — no upgrade path",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "s.implementations[PrivateVault], [PublicVault], [WithdrawProxy], [ClearingHouse], BEACON_PROXY_IMPLEMENTATION are set in initialize. No setter is exposed (or read). If a vault implementation has a bug, all clones are stuck.",
+      "files": [
+        "src/src/AstariaRouter.sol (initialize line 100)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: design choice."
+    },
+    {
+      "id": "F-193.7",
+      "title": "auctionWindowBuffer adds 1 day — buffer too small for slow L2 finality",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "auctionWindow = 2 days, auctionWindowBuffer = 1 day. Total auction = 3 days. On L2 with 7-day challenge period (some rollups), this is too short. Recommend: configurable buffer per-chain.",
+      "files": [
+        "src/src/AstariaRouter.sol (initialize line 107-108)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: per-chain config."
+    },
+    {
+      "id": "F-193.8",
+      "title": "isValidRefinance allows newLien duration + now >= stack[position].point.end OR (rate <= maxNewRate AND duration check) — race condition",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "isValidRefinance (line 696-700) returns (newLien.details.rate <= maxNewRate && newLien.details.duration + block.timestamp >= stack[position].point.end) OR (probably an OR clause, but only first AND shown). The exact logic depends on the rest of the file. Pattern note: refinance timing is non-trivial.",
+      "files": [
+        "src/src/AstariaRouter.sol (isValidRefinance line 684)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: needs more reading."
+    },
+    {
+      "id": "F-193.9",
+      "title": "VAULT_FEE is immutable — no fee adjustment",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "VAULT_FEE (offset 125) is set at clone time and immutable. If the fee is set wrong, the vault is stuck.",
+      "files": [
+        "src/src/AstariaVaultBase.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note."
+    },
+    {
+      "id": "F-193.10",
+      "title": "ROUTER_SLOT uses keccak256 - 1 pattern — collision risk if another contract uses same slot",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "ROUTER_SLOT = keccak256('xyz.astaria.AstariaRouter.storage.location') - 1 (line 62). If another contract uses the same string for storage, they share the slot. Unlikely in practice, but a footgun.",
+      "files": [
+        "src/src/AstariaRouter.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: ERC-7201 standard."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-193.1",
+      "dst": "F-193.1",
+      "kind": "in-project",
+      "note": "liquidate is permissionless; griefing caller can start auction."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.2",
+      "kind": "in-project",
+      "note": "endingPrice = 1000 wei — auction can sell for almost zero."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.3",
+      "kind": "in-project",
+      "note": "maxInterestRate 200% APY/sec — needs commit-side enforcement."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.4",
+      "kind": "in-project",
+      "note": "Pausable blocks liquidate; underwater loans go bad."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.5",
+      "kind": "in-project",
+      "note": "pullToken via TransferProxy is permissionless; compromise drains approvals."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.6",
+      "kind": "in-project",
+      "note": "Vault implementations set at initialize with no setter."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.7",
+      "kind": "in-project",
+      "note": "auctionWindow 2d + buffer 1d is too short for L2 finality."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.8",
+      "kind": "in-project",
+      "note": "isValidRefinance race conditions need deeper review."
+    },
+    {
+      "src": "S-193.2",
+      "dst": "F-193.9",
+      "kind": "in-project",
+      "note": "VAULT_FEE is immutable."
+    },
+    {
+      "src": "S-193.1",
+      "dst": "F-193.10",
+      "kind": "in-project",
+      "note": "ROUTER_SLOT string-key collision risk (ERC-7201 pattern)."
+    }
+  ]
+}

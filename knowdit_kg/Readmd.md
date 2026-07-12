@@ -1,0 +1,1 @@
+This folder is used for using Knowdit papers (project) https://github.com/abortfuzz/knowdit ）Build a knowledge graph using similar methods and implement improvements.

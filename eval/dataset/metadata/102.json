@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-102",
+  "source_path": "102.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n// Archetype: GovernorBravo\n// Vulnerability: access_control - no minimum proposal threshold\n\ncontract GovernorBravo_access_control_102 {\n    uint256 public proposalCount;\n    struct Proposal {\n        address proposer;\n        address target;\n        bytes data;\n        uint256 endTime;\n        bool executed;\n    }\n    mapping(uint256 => Proposal) public proposals;\n    // [VULN]: no token threshold - anyone can spam proposals\n    function propose(address target, bytes calldata data, uint256 period) external returns (uint256) {\n        uint256 pid = proposalCount++;\n        proposals[pid] = Proposal(msg.sender, target, data, block.timestamp + period, false);\n        return pid;\n    }\n    function execute(uint256 pid) external {\n        Proposal storage p = proposals[pid];\n        require(block.timestamp >= p.endTime);\n        require(!p.executed);\n        p.executed = true;\n        (bool ok,) = p.target.call(p.data);\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.24",
+  "vulnerabilities": [
+    {
+      "vuln_type": "access_control",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "No minimum proposal threshold",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "GovernorBravo",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. No minimum proposal threshold."
+}

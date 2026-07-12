@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250812_bebop",
+  "slug": "bebop_arbitraryuserin",
+  "vuln_type": "Arbitrary User Input",
+  "protocol_name": "Bebop",
+  "attack_date": "2025-08-12",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Arbitrary user input",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

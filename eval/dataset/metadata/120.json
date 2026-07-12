@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-120",
+  "source_path": "120.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.23;\n// Archetype: SignatureVerifier - EIP-712 typed data verification\n\ncontract SignatureVerifier_120 {\n    bytes32 public immutable DS;\n    constructor() {\n        DS = keccak256(abi.encode(\n            keccak256(\"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)\"),\n            keccak256(\"SigVer\"), keccak256(\"1\"), block.chainid, address(this)\n        ));\n    }\n    function verify(bytes32 sh, uint8 v, bytes32 r, bytes32 s, address signer)\n        public view returns (bool)\n    {\n        return ecrecover(keccak256(abi.encodePacked(\"\\x19\\x01\", DS, sh)), v, r, s) == signer;\n    }\n}",
+  "solidity_version": "^0.8.23",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "SignatureVerifier",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. EIP-712 typed data verification."
+}

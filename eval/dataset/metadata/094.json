@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-094",
+  "source_path": "094.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: CrossChainBridge\n// Vulnerability: unchecked_return - transferFrom return value not checked\n\ninterface IERC20 { function transferFrom(address, address, uint256) external returns (bool); }\n\ncontract CrossChainBridge_unchecked_return_094 {\n    address public token;\n    mapping(bytes32 => bool) public processed;\n    constructor(address _t) { token = _t; }\n    // [VULN]: transferFrom return value unchecked - silent failure on non-standard tokens\n    function bridgeOut(uint256 amount, bytes32 dest) external {\n        IERC20(token).transferFrom(msg.sender, address(this), amount);\n        emit Bridged(msg.sender, dest, amount);\n    }\n    event Bridged(address indexed from, bytes32 dest, uint256 amount);\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [
+    {
+      "vuln_type": "unchecked_return",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "transferFrom return value unchecked — silent failure",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "CrossChainBridge",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. transferFrom return value unchecked — silent failure."
+}

@@ -1,0 +1,404 @@
+{
+  "_trace": {
+    "project": "2022-10-holograph",
+    "audit_date": "2022-10",
+    "files_read": [
+      {"path": "src/contracts/Holograph.sol", "lines": 365, "purpose": "Core protocol registry storing references to all modules (bridge, factory, interfaces, operator, registry, treasury, utilityToken) via EIP-1967 storage slots"},
+      {"path": "src/contracts/HolographOperator.sol", "lines": 1195, "purpose": "Operator bonding, cross-chain job execution, pod-based operator selection, and message relaying via LayerZero"},
+      {"path": "src/contracts/HolographBridge.sol", "lines": 565, "purpose": "Universal bridge entry point for beaming holographable assets cross-chain; handles bridgeInRequest and bridgeOutRequest"},
+      {"path": "src/contracts/HolographRegistry.sol", "lines": 338, "purpose": "Registry of all deployed holographable contracts; maps contract hashes to addresses; manages hTokens per chain"},
+      {"path": "src/contracts/HolographFactory.sol", "lines": 328, "purpose": "Deploys Holographer proxy contracts via CREATE2; cross-chain deployment via bridgeIn; EIP-712 signature verification for deploy configs"},
+      {"path": "src/contracts/HolographInterfaces.sol", "lines": 282, "purpose": "Global interface/chain ID mappings; token URI prepends; ERC165 interface support registry"},
+      {"path": "src/contracts/HolographTreasury.sol", "lines": 264, "purpose": "Treasury module stub holding bridge/operator/registry/holograph addresses; accepts native token payments"},
+      {"path": "src/contracts/HolographGenesis.sol", "lines": 139, "purpose": "Genesis deployer using tx.origin for deployer approval; CREATE2 factory for launching contract pairs"},
+      {"path": "src/contracts/enforcer/Holographer.sol", "lines": 221, "purpose": "Proxy contract that delegates all calls to a HolographEnforcer based on contractType; manages bridgeIn for destination chains"},
+      {"path": "src/contracts/enforcer/HolographERC721.sol", "lines": 983, "purpose": "ERC-721 enforcement: minting, burning, transfers, approvals, bridgeIn/bridgeOut, sourceBurn/sourceMint hooks"},
+      {"path": "src/contracts/enforcer/HolographERC20.sol", "lines": 735, "purpose": "ERC-20 enforcement: transfers, approvals, permits, bridgeIn/bridgeOut, holographBridgeMint for hTokens"},
+      {"path": "src/contracts/enforcer/PA1D.sol", "lines": 664, "purpose": "Protocol-Agnostic 1D royalty contract: IEIP2981, Rarible V1, Manifold, Foundation, SuperRare, Zora royalties; ETH and ERC20 payout distribution"}
+    ],
+    "key_architecture_observations": [
+      "Holograph.sol (L164-190): Uses EIP-1967 storage slots for all module addresses; admin is set via origin() in init(), making init() publicly callable but setting deployer as admin",
+      "HolographOperator.sol (L484-538): crossChainMessage() uses weak PRNG combining jobHash + jobNonce + block.number + block.timestamp; pod and operatorIndex both derived from same 'random' value, creating biased selection (H-168, H-27, H-253)",
+      "HolographOperator.sol (L278-294): resetOperator() is marked as a temp dev function with no guard, callable by admin, which wipes all operator pods and bonded state (H-160)",
+      "HolographBridge.sol (L296-329): revertedBridgeOutRequest() returns revertReason string on success path and reverts with payload on failure path — inverted logic that can cause unexpected behavior (H-105, H-223)",
+      "HolographFactory.sol (L206-263): deployHolographableContract() validates signature against hash of (contractType, chainType, salt, bytecodeHash, initCodeHash, signer); missing chainType check allows cross-chain replay (H-261)",
+      "HolographFactory.sol (L320-335): _verifySigner() accepts ecrecover returning address(0) as valid; attacker can craft signatures with v=0 and s=0 to pass verification (H-62, H-390)",
+      "HolographRegistry.sol (L277-286): setHolographedHashAddress() is only callable by factory; no validation that source bytecode was actually executed or that init succeeded",
+      "Holographer.sol (L162-165): init() performs delegatecall to reserved contract type address for initCode, enabling arbitrary code execution via malicious contractType if registry is compromised (H-259, H-483)",
+      "Holographer.sol (L228-242): fallback() always delegates to getHolographEnforcer() which reads from storage slots; no function signature filtering, enabling all calls to be forwarded (H-24, H-255)",
+      "HolographERC721.sol (L399-411): bridgeIn() decodes payload as (from, to, tokenId, data) without validating from/to relationship to msg.sender or bridge origin (H-290)",
+      "HolographERC721.sol (L500-580): sourceBurn/sourceMint/sourceTransfer called by sourceContract (any contract at that slot) — source contract can steal NFTs from users (H-290, H-336)",
+      "HolographERC721.sol (L386-397): burn() allows any approved sender to burn user's NFT without owner consent during bridgeOut pre-execution",
+      "HolographERC20.sol (L683-688): _mint() has no cap check; totalSupply can overflow type(uint256).max when bridging in tokens (H-177)",
+      "HolographERC20.sol (L414-418): holographBridgeMint() has no max supply check, callable by bridge, enabling unlimited minting of hTokens",
+      "HolographERC20.sol (L397-410): bridgeOut() skips allowance decrement for msg.sender == from, allowing sender to bypass allowance checks in certain call paths",
+      "HolographOperator.sol (L301-439): executeJob() ignores return value of transfer() at L400; failed transfer doesn't revert but leaves operator in inconsistent state (H-57, H-28)",
+      "HolographOperator.sol (L582-648): send() uses hToken.transfer() with no return value check for hlgFee payment (H-15, H-228)",
+      "HolographOperator.sol (L349-354): Gas spike check 'require(gasPrice >= tx.gasprice)' is bypassable via MEV/flashbots bundles, allowing operator to steal bond amounts (H-473)",
+      "HolographOperator.sol (L415): Gas limit check 'require(gasleft() > gasLimit)' doesn't account for EIP-150 1/64 rule, allowing operators to intentionally fail jobs (H-176)",
+      "HolographOperator.sol (L170, L176, L208): operatorThreshold can be exceeded since length check is < type(uint16).max, allowing unlimited operators in a pod",
+      "HolographGenesis.sol (L120, L146-148): approveDeployer() allows any approved deployer to approve new deployers; tx.origin in constructor enables phishing via factory deployment (H-146, H-147)",
+      "PA1D.sol (L382-399): _payoutEth() uses .transfer() with 2300 gas stipend; if any payout recipient is a contract requiring >2300 gas, entire function reverts causing permanent DoS (H-104, H-335, H-377)",
+      "PA1D.sol (L405-418): _payoutToken() iterates with sequential transfers; a reverting token (e.g., USDT with no return) causes full DoS of royalty distribution (H-287, H-457)",
+      "PA1D.sol (L471-479): configurePayouts() allows owner to change payout addresses after royalties have accrued; accrued shares can be redirected (H-288)"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-159.1",
+      "name": "Cross-Chain Asset Beaming (HolographBridge)",
+      "category": "Cross Chain",
+      "definition": "A protocol mechanism where users call bridgeOutRequest() on HolographBridge to initiate a cross-chain transfer of NFTs or tokens. The bridge validates the holographable contract, calls bridgeOut() on the contract, forwards the request to HolographOperator which packages the message and sends it via LayerZero to the destination chain where HolographOperator.crossChainMessage() receives it, creates a job, and HolographOperator.executeJob() calls bridgeInRequest() to deliver the asset.",
+      "description": "HolographBridge is the universal bridge entry/exit for all holographable assets. Users call bridgeOutRequest(toChain, holographableContract, gasLimit, gasPrice, bridgeOutPayload) which validates the contract is registered, calls the contract's bridgeOut() function, and forwards everything to HolographOperator.send(). On the destination chain, the LayerZeroModule delivers the message to HolographOperator.crossChainMessage() which creates an operator job, and an operator executes executeJob() calling bridgeInRequest() which mints hTokens and calls the target contract's bridgeIn().",
+      "files": [
+        "src/contracts/HolographBridge.sol",
+        "src/contracts/HolographOperator.sol",
+        "src/module/LayerZeroModule.sol"
+      ],
+      "purpose": "Enables users to beam any ERC-721 or ERC-20 token across EVM chains with the same contract address on all chains. The operator network provides the economic security and execution layer.",
+      "key_functions": [
+        "HolographBridge.bridgeOutRequest() - initiates bridge-out by calling target's bridgeOut() and forwarding to operator",
+        "HolographBridge.bridgeInRequest() - receives bridge-in from operator, validates target, calls bridgeIn(), mints hTokens",
+        "HolographBridge.getBridgeOutRequestPayload() - returns simulated bridge payload without executing",
+        "HolographOperator.crossChainMessage() - receives cross-chain message from LayerZero, selects operator pod/operator, creates job",
+        "HolographOperator.executeJob() - any operator executes job by calling bridgeInRequest() on bridge"
+      ],
+      "invariants": [
+        "Every bridgeOutRequest must eventually call bridgeInRequest on the destination chain",
+        "The hToken amount minted on destination must equal the hToken deposited on source chain",
+        "Only registered holographable contracts can initiate bridge requests"
+      ],
+      "external_calls": [
+        "Holographable.bridgeOut() on source contract",
+        "Holographable.bridgeIn() on destination contract",
+        "HolographOperator.send() for message routing",
+        "LayerZeroEndpoint.send() for cross-chain messaging",
+        "HolographERC20.holographBridgeMint() for hToken minting"
+      ]
+    },
+    {
+      "id": "S-159.2",
+      "name": "Operator Pod & Bonding System (HolographOperator)",
+      "category": "Cross Chain",
+      "definition": "A staking-based operator network where operators bond utility tokens (HLG) to join pods and become eligible to execute cross-chain bridging jobs. Operators are organized into pods, each with increasing bond requirements (base * 2^podIndex). Jobs are assigned to specific operators with time slots; if missed, fallback operators can claim the job and slash the original operator's bond.",
+      "description": "Operators call bondUtilityToken() to join a pod, transferring HLG tokens to HolographOperator. The _getCurrentBondAmount() function calculates dynamic pricing based on pod size vs threshold. When a bridging message arrives, crossChainMessage() selects a pod (biased by weak PRNG), selects an operator within that pod, stores the job details bitwise-packed in _operatorJobs, and emits AvailableOperatorJob. Any operator can execute the job via executeJob(); if the primary misses their slot (timeDifference > 0, gas spike check passes), a fallback executes and the primary is slashed by one baseBondAmount. Operators can topupUtilityToken() or unbondUtilityToken() (unless currently selected for a job).",
+      "files": [
+        "src/contracts/HolographOperator.sol",
+        "src/contracts/Holograph.sol",
+        "src/contracts/HolographBridge.sol"
+      ],
+      "purpose": "Provides economic security for the bridging protocol. Bonded operators risk losing their stake if they fail to execute jobs, incentivizing reliable operation. The pod structure allows dynamic pricing and operator selection.",
+      "key_functions": [
+        "bondUtilityToken() - bond HLG tokens and join a pod",
+        "unbondUtilityToken() - withdraw bonded tokens (blocked if selected for active job)",
+        "crossChainMessage() - receives message from LayerZero, selects operator pod/operator via weak PRNG, creates job",
+        "executeJob() - executes bridgeInRequest on destination chain; handles slashing and fallback operator logic",
+        "_getCurrentBondAmount() - calculates dynamic bond price based on pod saturation"
+      ],
+      "invariants": [
+        "An operator can only be bonded to one pod at a time",
+        "An operator cannot unbond while selected for an active job",
+        "If an operator fails to execute within their time slot (and gas spike is detected), they are slashed"
+      ],
+      "external_calls": [
+        "HolographERC20.transferFrom() for bonding HLG",
+        "HolographERC20.transfer() for unbonding HLG",
+        "HolographBridge.bridgeInRequest() via nonRevertingBridgeCall"
+      ]
+    },
+    {
+      "id": "S-159.3",
+      "name": "Holographer Proxy & Enforcer Pattern",
+      "category": "Cross Chain",
+      "definition": "Every deployed holographable contract is a Holographer proxy — a minimal proxy that delegates all calls to a HolographEnforcer (HolographERC721 or HolographERC20) determined by the contract's contractType stored in EIP-1967 storage. The Holographer is deployed alongside a source contract via CREATE2, and the enforcer is initialized via delegatecall to the reserved contract type address.",
+      "description": "HolographFactory.deployHolographableContract() deploys a source contract and a Holographer proxy at the same CREATE2 address on all chains. The Holographer's init() stores the contractType and holograph address in storage, then delegates to the contract type's init function. All subsequent calls to the Holographer fall through to getHolographEnforcer() which returns the reserved contract type address, and the fallback() delegates the entire calldata to that enforcer. This means the enforcer code runs with Holographer's storage, enabling the same bytecode to behave as ERC-721, ERC-20, or other standards depending on the contractType.",
+      "files": [
+        "src/contracts/enforcer/Holographer.sol",
+        "src/contracts/HolographFactory.sol",
+        "src/contracts/HolographRegistry.sol",
+        "src/contracts/enforcer/HolographERC721.sol",
+        "src/contracts/enforcer/HolographERC20.sol"
+      ],
+      "purpose": "Enables cross-chain deployment of contracts at identical addresses. The same source bytecode + Holographer proxy works across all EVM chains, with the enforcer providing the bridgeable ERC standard implementation.",
+      "key_functions": [
+        "Holographer.init() - stores contractType/holograph/sourceContract, delegates to enforcer init",
+        "Holographer.getHolographEnforcer() - looks up contractType in registry to find enforcer address",
+        "Holographer.fallback() - always delegates to enforcer via delegatecall",
+        "HolographFactory.deployHolographableContract() - CREATE2 deploys source + Holographer, initializes Holographer, registers in HolographRegistry",
+        "HolographRegistry.setHolographedHashAddress() - records deployed contract address under its deployment hash"
+      ],
+      "invariants": [
+        "The same (contractType, chainType, salt, bytecode, initCode, signer) must produce the same address on all chains",
+        "The Holographer's storage is persistent; enforcer code runs with that storage",
+        "Only reserved contract types can be set via setContractTypeAddress()"
+      ],
+      "external_calls": [
+        "HolographRegistry.getReservedContractTypeAddress() for enforcer lookup",
+        "InitializableInterface.init() on Holographer and source contract"
+      ]
+    },
+    {
+      "id": "S-159.4",
+      "name": "hToken Cross-Chain Gas Compensation",
+      "category": "Cross Chain",
+      "definition": "hTokens are bridgeable ERC-20 tokens that wrap the native gas token of each chain. When a user initiates a bridge request, they pay hLG (native gas token on source chain) to HolographOperator.send(), which wraps it into hToken. The operator executing the job on the destination chain receives hToken minted by holographBridgeMint(), which they can bridge back and unwrap for native gas on any chain.",
+      "description": "When a user calls bridgeOutRequest(), they pass msg.value (in source chain native token). HolographOperator.send() calls messagingModule.getHlgFee() to calculate the cross-chain fee, wraps the hlgFee via hToken.transfer() to the operator (via the bridgeInRequest hTokenRecipient), and sends the remainder to LayerZero for message delivery. On the destination chain, HolographBridge.bridgeInRequest() calls HolographERC20.holographBridgeMint() to mint hTokens for the specified hTokenRecipient. The minted hToken represents the value deposited on the source chain; holders can beam the hToken back to the origin chain and unwrap it for native gas.",
+      "files": [
+        "src/contracts/enforcer/HolographERC20.sol",
+        "src/contracts/HolographOperator.sol",
+        "src/contracts/HolographBridge.sol",
+        "src/contracts/HolographRegistry.sol"
+      ],
+      "purpose": "Provides a universal gas token mechanism for cross-chain bridging. Operators are compensated in hTokens representing real value, while users pay for cross-chain messaging costs in a single token.",
+      "key_functions": [
+        "HolographERC20.holographBridgeMint() - mints hTokens on destination chain (only callable by bridge)",
+        "HolographOperator.send() - wraps user payment into hToken for operator compensation",
+        "HolographRegistry.getHToken() - retrieves the hToken address for a given holograph chain ID"
+      ],
+      "invariants": [
+        "Total minted hTokens must not exceed total deposited value across all chains",
+        "hToken can only be minted by the bridge (holographBridgeMint is onlyBridge)"
+      ],
+      "external_calls": [
+        "HolographERC20.transfer() for wrapping user payment",
+        "HolographERC20.holographBridgeMint() for destination minting",
+        "LayerZeroModule.send() for cross-chain message"
+      ]
+    },
+    {
+      "id": "S-159.5",
+      "name": "ERC-721 Holographed Token Bridge (HolographERC721)",
+      "category": "Cross Chain",
+      "definition": "The HolographERC721 enforcer manages bridgeable ERC-721 tokens. On bridge-out, the user's NFT is burned from the source chain and a cross-chain message is sent. On bridge-in, the NFT is minted on the destination chain to the recipient. Token IDs are prepended with the origin chain ID to prevent collision across chains. The contract supports source contract hooks (sourceMint, sourceBurn, sourceTransfer) callable only by the registered source contract.",
+      "description": "HolographERC721 implements full ERC-721 with bridge extensions. Token IDs are computed as uint256(bytes32(abi.encodePacked(chainId, tokenId))) to ensure uniqueness across chains. bridgeOut() requires the sender to be approved for the token and be the current owner; it burns the token and returns encoded (from, to, tokenId, data). bridgeIn() mints the token to the recipient and optionally calls source contract hooks. sourceMint()/sourceBurn()/sourceTransfer() are restricted via onlySource modifier (sourceContract slot must match msg.sender), allowing the original contract to control minting/burning on the bridged version. The contract also handles operator approvals, safe transfer, and hooks for before/after lifecycle events.",
+      "files": [
+        "src/contracts/enforcer/HolographERC721.sol",
+        "src/contracts/enforcer/Holographer.sol",
+        "src/contracts/HolographBridge.sol"
+      ],
+      "purpose": "Provides a bridgeable ERC-721 implementation where the same collection exists across all EVM chains at the same contract address. Users can move NFTs between chains while preserving contract identity.",
+      "key_functions": [
+        "bridgeOut() - burns NFT, encodes payload for cross-chain message (onlyBridge caller)",
+        "bridgeIn() - mints NFT, calls optional source contract hooks (onlyBridge caller)",
+        "sourceMint() / sourceBurn() / sourceTransfer() - allow source contract to manage tokens",
+        "burn() / safeTransferFrom() - standard ERC-721 transfers with optional lifecycle hooks",
+        "tokensOfOwner() / tokensOfOwner(...,index,length) - pagination for token enumeration"
+      ],
+      "invariants": [
+        "A token ID can only exist on one chain at a time (burned on source before mint on destination)",
+        "Only the bridge can call bridgeIn/bridgeOut",
+        "Only the source contract can call sourceMint/sourceBurn/sourceTransfer"
+      ],
+      "external_calls": [
+        "SourceERC721() for before/after lifecycle hooks",
+        "ERC721TokenReceiver.onERC721Received() for safe transfers"
+      ]
+    },
+    {
+      "id": "S-159.6",
+      "name": "PA1D Royalty Distribution (CXIP)",
+      "category": "NFT Marketplace",
+      "definition": "PA1D (Protocol-Agnostic 1D Royalties) is a royalty management contract deployed as a delegatecall target within the Holographer. It supports IEIP2981, Rarible V1, Manifold, Foundation, SuperRare, and Zora royalty standards. Payout recipients are configurable by the contract owner; accrued royalties in ETH or ERC-20 can be withdrawn by configured payout addresses.",
+      "description": "PA1D stores per-token or default royalty recipients and basis points (bps). The configurePayouts() function sets an array of payout addresses and their proportional shares (must sum to exactly 10000 bps). The getEthPayout() function iterates over payout addresses, calculates each recipient's share as (bps[i] * balance) / 10000, and transfers ETH using .transfer() with 2300 gas. getTokenPayout() does the same for ERC-20 tokens using .transfer(). The contract can be initialized via initPA1D() called via delegatecall from HolographERC721.init(). Royalty amounts are queryable via royaltyInfo() (IEIP2981), getFeeBps/getFeeRecipients (Rarible V1), getRoyalties (Manifold), getFees (Foundation), tokenCreator/calculateRoyaltyFee (SuperRare), and bidSharesForToken (Zora).",
+      "files": [
+        "src/contracts/enforcer/PA1D.sol",
+        "src/contracts/enforcer/HolographERC721.sol"
+      ],
+      "purpose": "Provides comprehensive royalty support across multiple NFT marketplace standards in a single contract. Acts as the royalties enforcement module for HolographERC721 collections.",
+      "key_functions": [
+        "configurePayouts() - set payout addresses and bps shares (owner only, bps must sum to 10000)",
+        "getEthPayout() - distribute ETH to payout addresses using .transfer()",
+        "getTokenPayout() - distribute ERC-20 tokens to payout addresses",
+        "royaltyInfo() - IEIP2981 standard: returns receiver address and royalty amount",
+        "setRoyalties() - set per-token or default royalty recipient and bps"
+      ],
+      "invariants": [
+        "Royalty bps must sum to exactly 10000 for a valid payout configuration",
+        "Only owner or existing payout recipients can trigger royalty withdrawals",
+        "Per-token royalty overrides default royalty when set"
+      ],
+      "external_calls": [
+        "ERC20.transfer() for token royalty distribution",
+        "payable.transfer() for ETH royalty distribution (2300 gas limit)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-159.1",
+      "title": "Weak PRNG in HolographOperator.crossChainMessage() allows operator manipulation",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "In HolographOperator.crossChainMessage() (L484-539), the operator selection uses a 'random' value derived from keccak256(jobHash, _jobNonce, block.number, block.timestamp). Both the pod index (L503) and the operator index within that pod (L511) are derived from the same 'random' value using modulo, creating a biased distribution where operators in certain pod/position combinations are more likely to be selected. Attackers can join/leave pods to manipulate their probability of selection and can predict (within a block) which operators will be selected.",
+      "files": [
+        "src/contracts/HolographOperator.sol"
+      ],
+      "cwe": "CWE-338",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-168, H-27, H-253, H-466, H-474. Recommended fix: use Chainlink VRF or commit-reveal scheme for randomness instead of block-dependent values."
+    },
+    {
+      "id": "F-159.2",
+      "title": "No access control on init() functions allows front-running and re-initialization",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "All major contracts (Holograph, HolographOperator, HolographFactory, HolographBridge, HolographRegistry, HolographTreasury, HolographInterfaces, Holographer) have init() functions that are callable by anyone. The only guard is _isInitialized(). An attacker can front-run deployment transactions by calling init() first, claiming the contract with attacker-controlled module addresses. Additionally, if _isInitialized() is false on a deployed contract, the attacker can re-initialize with new parameters. In Holograph.init() (L164-190), the admin is set via origin() (tx.origin), which could be the factory or deployer address.",
+      "files": [
+        "src/contracts/Holograph.sol",
+        "src/contracts/HolographOperator.sol",
+        "src/contracts/HolographFactory.sol",
+        "src/contracts/HolographBridge.sol",
+        "src/contracts/HolographRegistry.sol",
+        "src/contracts/HolographTreasury.sol",
+        "src/contracts/HolographInterfaces.sol",
+        "src/contracts/enforcer/Holographer.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-143, H-144, H-185, H-247, H-64, H-67. Recommended fix: restrict init() to be callable only by a deployer or factory contract, or remove init() from already-deployed contracts via a migration pattern."
+    },
+    {
+      "id": "F-159.3",
+      "title": "HolographOperator.executeJob() unchecked transfer() return value locks ETH",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In HolographOperator.executeJob() at L400, when an operator is slashed and their bonded amount is insufficient to stay in the pod, the code calls _utilityToken().transfer(job.operator, leftovers) without checking the return value. If the transfer fails silently (some ERC-20 tokens return false instead of reverting), the bondedAmount is set to 0 but the operator never receives their leftover tokens. Additionally, at L596 in send(), hToken.transfer(hlgFee) uses the safe transfer pattern but ignores the return value of the underlying ERC-20 transfer, which can silently fail for non-standard tokens.",
+      "files": [
+        "src/contracts/HolographOperator.sol"
+      ],
+      "cwe": "CWE-252",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-57, H-28, H-175, H-252. Recommended fix: check the return value of all ERC-20 transfer/transferFrom calls; use safeTransferFrom or check for success."
+    },
+    {
+      "id": "F-159.4",
+      "title": "HolographERC20._mint() has no cap, can overflow type(uint256).max via bridge",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "HolographERC20._mint() (L683-688) and holographBridgeMint() (L414-418) increase _totalSupply without any cap check. When bridging assets cross-chain, the same token can be minted on multiple chains, and if the total supply approaches type(uint256).max, arithmetic overflow will cause revert of all subsequent mints. For hTokens specifically, the bridge can call holographBridgeMint() without limit, enabling unlimited minting that could overflow totalSupply. The bridgeIn() function also has no supply ceiling.",
+      "files": [
+        "src/contracts/enforcer/HolographERC20.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-177. Recommended fix: add a maxSupply check in _mint() and holographBridgeMint(); implement a supply cap initialized during deployment."
+    },
+    {
+      "id": "F-159.5",
+      "title": "Source contract can steal NFTs from users via sourceTransfer/sourceBurn",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "In HolographERC721, sourceBurn() (L500-503), sourceMint() (L508-515), and sourceTransfer() (L577-580) use onlySource modifier which checks msg.sender == _sourceContractSlot. Since the sourceContract address is stored in storage and can be any address, a malicious or compromised source contract can arbitrarily burn, mint, or transfer NFTs belonging to Holographer users. The sourceTransfer function allows the source contract to move any user's NFT without their approval or knowledge, effectively bypassing all ERC-721 ownership checks. Additionally, Holographer's fallback (L228-242) delegates to any address returned by getHolographEnforcer(), and if the contractType is changed in the registry, a new enforcer can be installed.",
+      "files": [
+        "src/contracts/enforcer/HolographERC721.sol",
+        "src/contracts/enforcer/Holographer.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-290, H-336. Recommended fix: implement strict validation of source contract address; add pausable mechanism for source contract calls; audit source contract code before deployment."
+    },
+    {
+      "id": "F-159.6",
+      "title": "PA1D._payoutEth() uses .transfer() with 2300 gas, causing permanent DoS for ETH royalties",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "PA1D._payoutEth() (L382-399) uses address payable.transfer() in a loop for each payout recipient. The transfer() function forwards only 2300 gas, which is insufficient for contracts with non-trivial receive() or fallback() functions. If any payout recipient is a multisig, DEX pool, or smart contract requiring >2300 gas, the entire _payoutEth() function reverts, permanently locking all ETH royalties in the contract. An attacker can intentionally set a contract address as a payout recipient to grief the collection owner.",
+      "files": [
+        "src/contracts/enforcer/PA1D.sol"
+      ],
+      "cwe": "CWE-703",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-104, H-335, H-377, H-381. Recommended fix: replace .transfer() with low-level call with custom gas forwarding: (bool success, ) = recipient.call{value: amount, gas: gas()}(); and track failed payouts."
+    },
+    {
+      "id": "F-159.7",
+      "title": "HolographERC20 bridgeOut skips allowance decrement when sender equals from",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "In HolographERC20.bridgeOut() (L392-410), when sender == from, the allowance check is bypassed (L398-404). The bridgeOut() function is only callable by the bridge (onlyBridge), but the bridge doesn't validate that the caller has approval. A malicious or compromised bridge could call bridgeOut with sender != from but bypass allowance checks in certain call paths, enabling unauthorized token burning. Additionally, the bridgeIn() function (L380-390) mints tokens without validating that the corresponding tokens were burned on the source chain.",
+      "files": [
+        "src/contracts/enforcer/HolographERC20.sol"
+      ],
+      "cwe": "CWE-862",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-497 (reentrancy + allowance issue). Recommended fix: always check and decrement allowance in bridgeOut; ensure bridgeIn amount matches bridgeOut burned amount."
+    },
+    {
+      "id": "F-159.8",
+      "title": "HolographOperator gas limit check ignores EIP-150 1/64 rule, enabling intentional job failure",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "HolographOperator.executeJob() at L415 checks 'require(gasleft() > gasLimit)' where gasLimit is the user-specified value from bridgeInRequestPayload. Due to EIP-150's 1/64 rule, the actual gas available to the internal call to bridgeInRequest() is at most gasleft() / 64 less than gasleft(). The check passes even when insufficient gas remains for the actual execution, allowing operators to intentionally trigger the nonRevertingBridgeCall to fail without reverting executeJob itself. The caught failure only marks _failedJobs[hash] = true without slashing the operator, effectively creating an unpunishable failed job.",
+      "files": [
+        "src/contracts/HolographOperator.sol"
+      ],
+      "cwe": "CWE-400",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-176. Recommended fix: adjust gas check to account for 1/64 overhead: require(gasleft() > gasLimit * 64 / 63) or similar buffer."
+    },
+    {
+      "id": "F-159.9",
+      "title": "HolographFactory._verifySigner() accepts address(0) from ecrecover, bypassing signature requirement",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "HolographFactory._verifySigner() (L320-335) calls ecrecover without checking if the returned address is address(0). When ecrecover is given invalid parameters (v outside 27-28, or s outside valid range), it returns address(0). The function then checks if the returned address equals the provided signer. An attacker can craft a DeploymentConfig with an arbitrary signer address and use invalid signature parameters (e.g., v=0, s=0) to make ecrecover return address(0), then pass signer = address(0), bypassing signature verification entirely. Additionally, _verifySigner accepts both EIP-191 prefixed and raw hash formats, doubling the attack surface.",
+      "files": [
+        "src/contracts/HolographFactory.sol"
+      ],
+      "cwe": "CWE-347",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-62, H-390. Recommended fix: require(signer != address(0) after ecrecover; revert if ecrecover returns address(0); use require(ecrecover(... ) == signer && signer != address(0), 'invalid signature')."
+    },
+    {
+      "id": "F-159.10",
+      "title": "Failed bridge messages are irrecoverable, permanently locking bridged tokens",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "When HolographOperator.executeJob() calls nonRevertingBridgeCall() and the bridgeInRequest fails (caught at L426-429), _failedJobs[hash] = true is set but the job is permanently marked as failed with no recovery mechanism. The user's tokens (burned on source chain during bridgeOut) are lost — the NFT is gone from source and never arrived on destination. There is no refund mechanism, no retry mechanism, and no timelock. The only escape is if an operator deliberately picks up the job again, but since the job hash was removed from _operatorJobs (L329), no new job can be created for the same payload. The only path is through getBridgeOutRequestPayload() but nonce is incremented making the payload invalid.",
+      "files": [
+        "src/contracts/HolographOperator.sol",
+        "src/contracts/HolographBridge.sol"
+      ],
+      "cwe": "CWE-703",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-103, H-208, H-421, H-437. Recommended fix: implement a refund mechanism for failed jobs; add a job retry queue; track failed jobs with a recovery function callable by admin after timeout."
+    }
+  ],
+  "links": [
+    {"src": "S-159.1", "dst": "F-159.8", "kind": "in-project", "note": "The gas limit check flaw in executeJob is central to the beaming process — insufficient gas causes bridgeInRequest to fail, triggering the irrecoverable job failure path"},
+    {"src": "S-159.1", "dst": "F-159.10", "kind": "in-project", "note": "Failed bridge messages permanently lock assets; the nonRevertingBridgeCall catch block marks job as failed with no recovery, affecting every bridging operation"},
+    {"src": "S-159.2", "dst": "F-159.1", "kind": "in-project", "note": "The weak PRNG in crossChainMessage directly enables operator manipulation within the pod selection mechanism, breaking fairness of job assignment"},
+    {"src": "S-159.2", "dst": "F-159.3", "kind": "in-project", "note": "executeJob's unchecked transfer in the slashing flow (L400) causes ETH to be locked when the slashed operator's leftover tokens fail to transfer"},
+    {"src": "S-159.2", "dst": "F-159.8", "kind": "in-project", "note": "The 1/64 gas rule bypass allows operators to intentionally fail jobs without punishment, since the failure is caught and not reverted"},
+    {"src": "S-159.3", "dst": "F-159.2", "kind": "in-project", "note": "Holographer's init() performs delegatecall to any contract type address in registry — lack of access control on init() enables initialization hijacking"},
+    {"src": "S-159.3", "dst": "F-159.5", "kind": "in-project", "note": "The source contract stored in Holographer storage controls sourceMint/sourceBurn/sourceTransfer in HolographERC721; if source contract is malicious, users lose NFTs"},
+    {"src": "S-159.4", "dst": "F-159.4", "kind": "in-project", "note": "holographBridgeMint() in HolographERC20 has no max supply cap, enabling unlimited hToken minting through the bridge, potentially overflowing totalSupply"},
+    {"src": "S-159.4", "dst": "F-159.3", "kind": "in-project", "note": "send() calls hToken.transfer() without checking return value for hlgFee payment; deflationary tokens would silently fail, losing fee payments"},
+    {"src": "S-159.5", "dst": "F-159.5", "kind": "in-project", "note": "sourceTransfer allows source contract to move any user's NFT without approval; sourceBurn allows forced burning — source contract compromise = total NFT theft"},
+    {"src": "S-159.5", "dst": "F-159.2", "kind": "in-project", "note": "HolographERC721.init() is callable by anyone before initialization completes; attacker can front-run and set themselves as owner"},
+    {"src": "S-159.6", "dst": "F-159.6", "kind": "in-project", "note": "PA1D._payoutEth() uses .transfer() in loop — any payout recipient needing >2300 gas causes full DoS, permanently locking all ETH royalties"},
+    {"src": "S-159.6", "dst": "F-159.7", "kind": "in-project", "note": "PA1D._payoutToken() uses ERC20.transfer() without checking return; tokens like USDT (no return) cause full payout DoS"},
+    {"src": "S-159.3", "dst": "F-159.9", "kind": "in-project", "note": "HolographFactory.deployHolographableContract relies on _verifySigner() which accepts address(0) from ecrecover — attacker can bypass signature and deploy arbitrary contracts at predicted addresses"},
+    {"src": "S-159.1", "dst": "F-159.9", "kind": "in-project", "note": "Bypassing signature verification in factory means attacker can deploy malicious contracts and register them in HolographRegistry, compromising the entire bridge ecosystem"}
+  ]
+}

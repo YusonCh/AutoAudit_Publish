@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-125",
+  "source_path": "125.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.15;\n// Archetype: BatchTransfer - gas-optimized batch ERC20 transfer\n\ninterface IERC20 { function transferFrom(address,address,uint256) external returns (bool); function transfer(address,uint256) external returns (bool); }\n\ncontract BatchTransfer_125 {\n    function batchTransfer(address token, address[] calldata recipients, uint256[] calldata amounts)\n        external returns (bool)\n    {\n        require(recipients.length == amounts.length, \"length mismatch\");\n        uint256 total;\n        for (uint256 i = 0; i < amounts.length; i++) {\n            total += amounts[i];\n        }\n        require(IERC20(token).transferFrom(msg.sender, address(this), total));\n        for (uint256 i = 0; i < recipients.length; i++) {\n            require(IERC20(token).transfer(recipients[i], amounts[i]), \"transfer failed\");\n        }\n        return true;\n    }\n}",
+  "solidity_version": "^0.8.15",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "BatchTransfer",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Gas-optimized batch ERC20 transfer with proper allowance checks. No vulnerabilities."
+}

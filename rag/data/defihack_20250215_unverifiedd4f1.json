@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250215_unverifiedd4",
+  "slug": "unverifiedd4f1_accesscontrol",
+  "vuln_type": "Access-Control",
+  "protocol_name": "unverified_d4f1",
+  "attack_date": "2025-02-15",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "access-control",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

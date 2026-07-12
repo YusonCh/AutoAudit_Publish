@@ -1,0 +1,421 @@
+{
+  "_trace": {
+    "project": "2021-09-wildcredit",
+    "audit_date": "2021-09",
+    "files_read": [
+      {"path": "src/contracts/LendingPair.sol", "lines": 738, "purpose": "Core lending pair: deposit, borrow, withdraw, repay, liquidation, UNI v3 position collateral, interest accrual, account health checks"},
+      {"path": "src/contracts/PairFactory.sol", "lines": 80, "purpose": "Factory creating LendingPair clones via EIP-1167 minimal proxy, mapping token pairs to pair addresses"},
+      {"path": "src/contracts/InterestRateModel.sol", "lines": 107, "purpose": "Interest rate model with min/low/high rates, target utilization, LP rate (50%), time-to-block rate conversion"},
+      {"path": "src/contracts/LPTokenMaster.sol", "lines": 93, "purpose": "ERC20 LP token (WILD-LP) wrapping supply share positions, delegates balance/totalSupply to LendingPair"},
+      {"path": "src/contracts/UniswapV3Oracle.sol", "lines": 128, "purpose": "Price oracle using Chainlink ETH/USD + Uniswap V3 TWAP for token prices, pool validation"},
+      {"path": "src/contracts/UniswapV3Helper.sol", "lines": 195, "purpose": "UNI v3 NFT position helper: remove liquidity, collect fees, compute position token amounts from TWAP prices"},
+      {"path": "src/contracts/TransferHelper.sol", "lines": 38, "purpose": "Safe ERC20 transfer wrappers and WETH deposit/withdraw helpers"},
+      {"path": "src/contracts/external/Address.sol", "lines": 189, "purpose": "Address library: isContract, sendValue, functionCall variants"},
+      {"path": "src/contracts/external/Clones.sol", "lines": 78, "purpose": "EIP-1167 minimal proxy clone library for factory pattern"},
+      {"path": "src/contracts/external/ERC20.sol", "lines": 81, "purpose": "Minimal ERC20 implementation with _mint/_burn"},
+      {"path": "src/contracts/external/ERC721Receivable.sol", "lines": 18, "purpose": "ERC721 onERC721Received receiver for UNI v3 position NFTs"},
+      {"path": "src/contracts/external/Math.sol", "lines": 24, "purpose": "Math library: max, min, average, ceilDiv"},
+      {"path": "src/contracts/external/Ownable.sol", "lines": 41, "purpose": "Ownable with two-step ownership transfer (transferOwnership/acceptOwnership)"},
+      {"path": "src/contracts/external/PoolAddress.sol", "lines": 54, "purpose": "Uniswap V3 pool address derivation via CREATE2"},
+      {"path": "src/contracts/external/PositionKey.sol", "lines": 13, "purpose": "UNI v3 position key computation (owner+ticks)"},
+      {"path": "src/contracts/external/ReentrancyGuard.sol", "lines": 21, "purpose": "ReentrancyGuard with _NOT_ENTERED/_ENTERED state"},
+      {"path": "src/contracts/external/SafeERC20.sol", "lines": 75, "purpose": "SafeERC20 safeTransfer/safeTransferFrom wrappers"},
+      {"path": "src/contracts/external/SafeMath.sol", "lines": 214, "purpose": "Full SafeMath with try* variants"},
+      {"path": "src/contracts/interfaces/IERC20.sol", "lines": 13, "purpose": "IERC20 interface"},
+      {"path": "src/contracts/interfaces/IERC721.sol", "lines": 16, "purpose": "IERC721 interface subset"},
+      {"path": "src/contracts/interfaces/IERC721Permit.sol", "lines": 32, "purpose": "ERC721 with permit (EIP-4494)"},
+      {"path": "src/contracts/interfaces/IInterestRateModel.sol", "lines": 8, "purpose": "InterestRateModel interface"},
+      {"path": "src/contracts/interfaces/ILendingController.sol", "lines": 20, "purpose": "LendingController interface: collat factors, limits, fees, oracle prices"},
+      {"path": "src/contracts/interfaces/ILendingPair.sol", "lines": 23, "purpose": "LendingPair interface"},
+      {"path": "src/contracts/interfaces/ILinkOracle.sol", "lines": 8, "purpose": "Chainlink oracle interface (latestAnswer)"},
+      {"path": "src/contracts/interfaces/ILPTokenMaster.sol", "lines": 13, "purpose": "LPTokenMaster interface"},
+      {"path": "src/contracts/interfaces/IOwnable.sol", "lines": 9, "purpose": "IOwnable interface"},
+      {"path": "src/contracts/interfaces/IPairFactory.sol", "lines": 7, "purpose": "PairFactory interface"},
+      {"path": "src/contracts/interfaces/IPeripheryImmutableState.sol", "lines": 10, "purpose": "UNI v3 periphery immutable state"},
+      {"path": "src/contracts/interfaces/IPeripheryPayments.sol", "lines": 28, "purpose": "UNI v3 periphery payments"},
+      {"path": "src/contracts/interfaces/IPoolInitializer.sol", "lines": 22, "purpose": "UNI v3 pool initializer"},
+      {"path": "src/contracts/interfaces/IPriceOracle.sol", "lines": 10, "purpose": "IPriceOracle interface"},
+      {"path": "src/contracts/interfaces/ISwapRouter.sol", "lines": 65, "purpose": "UNI v3 swap router interface"},
+      {"path": "src/contracts/interfaces/IUniswapPriceConverter.sol", "lines": 15, "purpose": "UNI v3 price converter via TWAP route"},
+      {"path": "src/contracts/interfaces/IUniswapV3Factory.sol", "lines": 79, "purpose": "UNI v3 factory interface"},
+      {"path": "src/contracts/interfaces/IUniswapV3Helper.sol", "lines": 10, "purpose": "IUniswapV3Helper interface"},
+      {"path": "src/contracts/interfaces/IUniswapV3Pool.sol", "lines": 21, "purpose": "UNI v3 pool interface (slot0, increaseObservationCardinalityNext)"},
+      {"path": "src/contracts/interfaces/IUniswapV3PoolActions.sol", "lines": 104, "purpose": "UNI v3 pool actions: initialize, mint, burn, collect, swap, flash"},
+      {"path": "src/contracts/interfaces/uniV3/INonFungiblePositionManager.sol", "lines": 198, "purpose": "UNI v3 NFT position manager: mint, increaseLiquidity, decreaseLiquidity, collect, burn"},
+      {"path": "src/contracts/interfaces/IWETH.sol", "lines": 10, "purpose": "IWETH interface"},
+      {"path": "c4_data/reports/2021-09-wildcredit.md", "lines": 1346, "purpose": "Full audit report: 114 findings (High:11, Medium:6, Low:48, Info:17, Gas:32)"}
+    ],
+    "key_architecture_observations": [
+      "LendingPair.sol is the only stateful contract; PairFactory and LPTokenMaster are cloned via EIP-1167 minimal proxy so each pair has isolated ERC20 token addresses [PairFactory.sol:62, LPTokenMaster.sol:566-568]",
+      "Interest accrual uses shares (not direct amounts) to avoid rounding on deposits/withdrawals; _accrueDebt computes newDebt = totalDebtAmount * rate * blocksElapsed / 100e18 and adds to totalDebtAmount [LendingPair.sol:521-528]",
+      "LP rate is fixed at 50% (LP_RATE = 50e18 in InterestRateModel.sol:18); pendingSystemFees accumulates the other 50% of interest for feeRecipient [LendingPair.sol:248-250]",
+      "UNI v3 positions are deposited as NFT ERC-721 tokens (NonfungiblePositionManager at 0xC36442b4a4522E871399CD717aBDD847Ab11FE88); LendingPair implements ERC721Receivable to receive them [LendingPair.sol:26, ERC721Receivable.sol:10-17]",
+      "Account health uses TWAP prices from UniswapV3Oracle via LendingController; the health formula is totalSupply(credit-weighted) / totalBorrow(credit-weighted) * 1e18 [LendingPair.sol:328-349]",
+      "UniswapV3Oracle converts token prices through WETH via TWAP: token -> WETH (poolFee) -> ETH (Chainlink); ethPrice() multiplies by 1e10 assuming 8-decimal Chainlink answer [UniswapV3Oracle.sol:100-103]",
+      "Liquidations compute supplyDebt = repayAmount * repayPrice / supplyPrice using lendingController.tokenPrices(), then apply callerFee + systemFee; _unwrapUniPosition burns LP shares but does not check liquidity > 0 [LendingPair.sol:448-467]",
+      "getSqrtPriceX96 in UniswapV3Helper computes sqrtPriceX96 from token amounts (price0/price1) using bit-shift division; for non-18-decimal tokens this produces incorrect sqrt ratios [UniswapV3Helper.sol:157-160]",
+      "InterestRateModel._timeRateToBlockRate uses integer division: _uint / 365 / 86400 * BLOCK_TIME / 1e18 — all intermediate results are truncated [InterestRateModel.sol:104-106]",
+      "pairByTokens is double-mapped in PairFactory: [tokenA][tokenB] and [tokenB][tokenA] both point to same pair; token ordering enforced by lexicographic sort [PairFactory.sol:55]",
+      "uniMinOutputPct from lendingController is applied as a percentage floor on UNI v3 liquidity removal outputs, protecting against MEV sandwich attacks [LendingPair.sol:454-460]",
+      "_repayDebtFromSupply clears same-token borrow+supply balances on the same account after liquidation; this prevents phantom debt left by UNI position unwrapping [LendingPair.sol:470-478]",
+      "LiquidateAccount sets _repayAmount = Math.min(_repayAmount, _debtOf) BEFORE computing supplyDebt, preventing over-repay accounting [LendingPair.sol:298]",
+      "No SafeMath is needed in Solidity 0.8.6 (built-in overflow protection), but SafeMath.sol is still included in external/ — a vestigial import from older Solidity versions [SafeMath.sol, UniswapV3Helper.sol uses pragma 0.7.5]"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-212.1",
+      "name": "Peer-to-Pool Lending via Minimal Proxy Clones",
+      "category": "Lending",
+      "definition": "WildCredit uses EIP-1167 minimal proxy clones to deploy isolated LendingPair contracts for each token pair, where each clone holds its own ERC20 LP token (WILD-LP) and independent state including supply shares, debt shares, UNI v3 positions, and accrued fees.",
+      "description": "The PairFactory clones a master LendingPair and a master LPTokenMaster via Clones.clone(). Each pair's LendingPair and LPToken have distinct addresses but share the same bytecode. The LendingPair maintains separate supplySharesOf and debtSharesOf mappings per token, allowing one LendingPair to handle two lending markets (tokenA and tokenB). The LPTokenMaster delegates balanceOf/totalSupply reads to the owning LendingPair, making it a view-only ERC20 wrapper. Interest accrues per-block via _accrueDebt which computes newDebt = totalDebtAmount * rate * blocks / 100e18. 50% of accrued interest goes to suppliers (added to totalSupplyAmount), 50% to pendingSystemFees for feeRecipient.",
+      "files": [
+        "src/contracts/LendingPair.sol",
+        "src/contracts/PairFactory.sol",
+        "src/contracts/LPTokenMaster.sol",
+        "src/contracts/external/Clones.sol"
+      ],
+      "purpose": "Enables capital-efficient peer-to-pool lending where lenders deposit tokenA or tokenB, borrowers take the opposite position, and interest rates are determined by a utilization-based InterestRateModel. Each pair is permissionlessly deployable by anyone via PairFactory.createPair().",
+      "key_functions": [
+        "LendingPair.deposit() — mint supply shares via _mintSupplyAmount()",
+        "LendingPair.borrow() — mint debt shares via _mintDebtAmount(); requires no existing supply of borrowed token",
+        "LendingPair.withdraw() — burn supply shares via _withdrawShares() with health check",
+        "LendingPair.repay() — burn debt shares via _repayShares()",
+        "LendingPair.accrue() — per-block interest accrual: newDebt * lpRate to suppliers, rest to fees",
+        "LendingPair.accountHealth() — weighted supply/borrow ratio against 1e18 LIQ_MIN_HEALTH",
+        "PairFactory.createPair() — clone master contracts, initialize with tokenA < tokenB ordering",
+        "LPTokenMaster.transfer() — delegates to LendingPair.transferLp() for share accounting"
+      ],
+      "invariants": [
+        "totalSupplyShares[token] and totalDebtShares[token] always maintain same proportional ratio with totalSupplyAmount[token] and totalDebtAmount[token] respectively",
+        "An account can have supply shares OR debt shares for a given token, but never both simultaneously (_deposit enforces debtSharesOf == 0; _borrow enforces supplySharesOf == 0)",
+        "LIQ_MIN_HEALTH = 1e18 means health must be >= 100% for account to remain solvent",
+        "UNI v3 position collateral credit is included in accountHealth via _supplyCreditUni using TWAP prices from uniV3Helper.positionAmounts()"
+      ],
+      "external_calls": [
+        "ILendingController (external): tokenPrices(), colFactor(), liqFeeCaller(), liqFeeSystem(), depositLimit(), borrowLimit(), depositsEnabled(), borrowingEnabled(), interestRateModel(), uniMinOutputPct()",
+        "INonfungiblePositionManager (external, UNI v3): safeTransferFrom, approve, decreaseLiquidity, collect, burn",
+        "IUniswapV3Helper (external): positionAmounts(), collectFees(), removeLiquidity()",
+        "IERC20 (token contracts): safeTransfer, safeTransferFrom, decimals"
+      ]
+    },
+    {
+      "id": "S-212.2",
+      "name": "UNI v3 NFT Position Collateral",
+      "category": "Lending",
+      "definition": "WildCredit allows users to deposit Uniswap V3 NFT liquidity positions as collateral. The LendingPair unwraps these positions during liquidation (or voluntary withdrawal) to extract token amounts, which are then treated as supply. UNI v3 trading fees accrued on positions can be separately claimed as new supply (uniClaimDeposit) or withdrawn (uniClaimWithdraw).",
+      "description": "A user calls depositUniPosition() to transfer a UNI v3 NFT (position ID) to the LendingPair, which stores it in uniPosition[account]. The position must have tokens matching tokenA and tokenB of the pair (_validateUniPosition). One position per account. When the position is unwrapped (in liquidateAccount via _unwrapUniPosition or voluntarily via withdrawUniPosition), the helper computes current token amounts using the TWAP prices, removes liquidity, burns the NFT, and mints supplyAmount for the account. The uniClaimDeposit/uniClaimWithdraw functions call uniV3Helper.collectFees() to claim accumulated trading fees.",
+      "files": [
+        "src/contracts/LendingPair.sol",
+        "src/contracts/UniswapV3Helper.sol",
+        "src/contracts/interfaces/uniV3/INonFungiblePositionManager.sol"
+      ],
+      "purpose": "Allows users to use their UNI v3 LP positions as collateral, providing leverage on LP positions and unlocking capital that would otherwise sit idle. The position is valued using TWAP prices to protect against oracle manipulation.",
+      "key_functions": [
+        "LendingPair.depositUniPosition() — accepts UNI v3 NFT; one position per account",
+        "LendingPair.withdrawUniPosition() — transfers NFT back; performs health check but does NOT call accrue() first",
+        "LendingPair.uniClaimDeposit() — claim UNI v3 fees and mint as supply shares",
+        "LendingPair.uniClaimWithdraw() — claim UNI v3 fees and withdraw as tokens",
+        "_unwrapUniPosition() — removeLiquidity from UNI v3, mint supply amounts, set uniPosition to 0",
+        "_uniCollectFees() — approve helper, collect fees from position manager",
+        "UniswapV3Helper.positionAmounts() — compute token0/token1 amounts from position liquidity + TWAP tick",
+        "UniswapV3Helper.removeLiquidity() — decreaseLiquidity + collectFees + burn NFT + transfer tokens"
+      ],
+      "invariants": [
+        "uniPosition[account] == 0 means no UNI v3 position deposited; uniPosition > 0 means position is held by LendingPair",
+        " UNI v3 position tokens must be tokenA and tokenB of the LendingPair (validated by _validateUniPosition)",
+        " UNI v3 position collateral is valued at TWAP prices computed from lendingController.tokenPrices()",
+        " Liquidation always fully unwraps UNI positions before computing health impact"
+      ],
+      "external_calls": [
+        "INonfungiblePositionManager: safeTransferFrom, approve, decreaseLiquidity, collect, burn"
+      ]
+    },
+    {
+      "id": "S-212.3",
+      "name": "Dual Oracle Architecture: Chainlink + Uniswap V3 TWAP",
+      "category": "Lending",
+      "definition": "WildCredit uses Uniswap V3 TWAP oracles for on-chain token prices and Chainlink as a secondary ETH/USD price feed. The UniswapV3Oracle converts token values to ETH via two-hop TWAP routing (token -> WETH -> ETH via Chainlink), with pool validation requiring minimum observation cardinality. Prices are used in account health calculations, liquidation pricing, and interest rate determination.",
+      "description": "UniswapV3Oracle.tokenPrice(token) calls uniPriceConverter.assetToAssetThruRoute() with the configured poolFee and a 3000-fee WETH pool to get ETH value, then multiplies by ethPrice() from Chainlink. ethPrice() uses latestAnswer() (deprecated Chainlink API) and multiplies by 1e10 to convert from 8-decimal to 18-decimal. Pool validity requires the pool to have been initialized with at least minObservations slots. The LendingPair retrieves prices via lendingController.tokenPrices() and uses them in accountHealth, liquidation, and conversion calculations.",
+      "files": [
+        "src/contracts/UniswapV3Oracle.sol",
+        "src/contracts/interfaces/ILinkOracle.sol",
+        "src/contracts/interfaces/IUniswapPriceConverter.sol"
+      ],
+      "purpose": "Provides decentralized, manipulation-resistant price feeds for lending operations. TWAPs smooth out short-term price fluctuations. Chainlink provides ETH/USD conversion to USD-denominated prices.",
+      "key_functions": [
+        "UniswapV3Oracle.tokenPrice() — token -> WETH (TWAP) -> ETH (Chainlink) -> USD",
+        "UniswapV3Oracle.ethPrice() — Chainlink latestAnswer * 1e10 (8 dec to 18 dec)",
+        "UniswapV3Oracle.isPoolValid() — checks pool exists and observationSlots >= minObservations",
+        "UniswapV3Oracle.addPool() / removePool() — owner-managed pool registry",
+        "UniswapV3Oracle.setTwapPeriod() / setMinObservations() — owner-managed oracle parameters",
+        "LendingPair.accountHealth() — uses tokenPrices() for all credit/borrow conversions",
+        "LendingPair.liquidateAccount() — uses tokenPrices() for supplyDebt = repayAmount * prices",
+        "_convertTokenValues() — normalizes to same decimals using decimals[] cache"
+      ],
+      "invariants": [
+        "All price conversions normalize by token decimals: price * 1e18 / 10**decimals[_token]",
+        "poolFee and pairToken are stored per token in pools[] mapping, enabling owner-configurable oracle routes",
+        "twapPeriod is configurable by owner, allowing adjustment of TWAP window"
+      ],
+      "external_calls": [
+        "Chainlink (ILinkOracle): latestAnswer() — returns uint, assumed 8 decimals",
+        "IUniswapPriceConverter (external): assetToAssetThruRoute() — TWAP-based multi-hop price conversion"
+      ]
+    },
+    {
+      "id": "S-212.4",
+      "name": "Utilization-Based Interest Rate Model",
+      "category": "Lending",
+      "definition": "Interest rates are computed per-block based on the utilization ratio (totalDebt / totalSupply). Below target utilization, the rate interpolates linearly between minRate and lowRate. Above target utilization, it interpolates between lowRate and highRate, with utilization capped at 100%. The LP (liquidity provider) rate is fixed at 50%, meaning half of all interest accrues to suppliers and half to protocol fees.",
+      "description": "The InterestRateModel computes interestRatePerBlock using the utilization formula: if utilization < 100e18, rate = lowRate * utilization / 100e18 (clamped to minRate). If utilization >= 100e18, rate = lowRate + (highRate - lowRate) * utilization / 100e18 (clamped to 100e18). The block rate is derived from annual rates via _timeRateToBlockRate: annual / 365 / 86400 * BLOCK_TIME (13.2s). All divisions are integer divisions, causing precision loss especially for low annual rates. The lpRate is hardcoded to 50e18 (50%), which is not configurable per-pair despite _pair and _token parameters existing in the function signature.",
+      "files": [
+        "src/contracts/InterestRateModel.sol",
+        "src/contracts/interfaces/IInterestRateModel.sol"
+      ],
+      "purpose": "Provides market-driven interest rates that incentivize supply when utilization is low and borrowing when utilization is high, maintaining protocol solvency. The fixed 50% LP rate ensures suppliers earn half of all interest while the protocol captures the rest for operational costs.",
+      "key_functions": [
+        "InterestRateModel.interestRatePerBlock() — utilization-based rate computation",
+        "InterestRateModel.utilizationRate() — returns min(totalDebt * 100e18 / totalSupply, 100e18)",
+        "InterestRateModel.lpRate() — returns fixed 50e18",
+        "_timeRateToBlockRate() — converts 1e18=1% annual to per-block: _uint / 365 / 86400 * 132e17 / 1e18"
+      ],
+      "invariants": [
+        "rate >= minRate always (clamped in below-target case)",
+        "rate <= highRate always (clamped in above-target case)",
+        "LP_RATE = 50e18 is immutable after deployment",
+        "targetUtilization must be < 99e18 (enforced in setTargetUtilization)"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-212.5",
+      "name": "Liquidation with UNI v3 Position Unwrapping",
+      "category": "Lending",
+      "definition": "Undercollateralized accounts (health < 1e18) can be liquidated by any address. The liquidator repays some or all of the underwater debt, receives a supply token bonus (caller fee + repaid supply debt), and the system captures a protocol fee. UNI v3 positions are always fully unwrapped first, converting NFT collateral to token supply before computing the health impact.",
+      "description": "liquidateAccount performs: (1) validation and health check, (2) UNI v3 position unwrapping via _unwrapUniPosition, (3) repayAmount capping to actual debt, (4) supplyDebt calculation using tokenPrices, (5) fee computation (callerFee + systemFee from lendingController), (6) balance adjustments (burn supply/burn debt/mint supply to liquidator/add system fee), (7) _repayDebtFromSupply to clear same-token borrow+supply from the account, (8) token transfers. The supplyOutput to liquidator = supplyDebt + callerFee. The _unwrapUniPosition step is critical: it converts the NFT position to token supply before health is recomputed, so the liquidator gets the full benefit of the UNI position collateral.",
+      "files": [
+        "src/contracts/LendingPair.sol"
+      ],
+      "purpose": "Maintains protocol solvency by allowing anyone to close undercollateralized positions in exchange for a monetary reward. The UNI v3 position unwrapping ensures that even accounts using LP positions as collateral can be efficiently liquidated.",
+      "key_functions": [
+        "liquidateAccount() — full liquidation flow with UNI unwrapping",
+        "_unwrapUniPosition() — UNI v3 NFT removal, supply minting, position zeroing",
+        "_repayDebtFromSupply() — clears same-token borrow+supply after unwrapping",
+        "LendingPair.transferLp() — onlyLpToken modifier; ensures recipient has no debt in that token"
+      ],
+      "invariants": [
+        "liquidator must repay at least some debt (repayAmount > 0 implicitly via _debtOf check)",
+        "supplyOutput >= _minSupplyOutput is enforced (slippage protection for liquidator)",
+        "System fee always added to pendingSystemFees (never lost)",
+        "UNI position unwrapping always succeeds or entire liquidation reverts"
+      ],
+      "external_calls": [
+        "INonfungiblePositionManager: safeTransferFrom, approve, decreaseLiquidity, collect, burn",
+        "IUniswapV3Helper: removeLiquidity, positionAmounts"
+      ]
+    },
+    {
+      "id": "S-212.6",
+      "name": "Shares-Based Accounting with Proportional Redemption",
+      "category": "Lending",
+      "definition": "WildCredit uses shares (virtual units) to track supplier and borrower positions. When totalShares > 0 and totalAmount > 0, shares are proportional: shares = inputAmount * totalShares / totalAmount. When either is zero, 1:1 mapping applies. This pattern avoids rounding errors on deposit/withdrawal but creates an interest-redistribution vulnerability when share price drifts from 1:1 due to interest accrual.",
+      "description": "The shares system uses two conversion functions per pool (supply/debt): _supplyToShares (amount -> shares) and _sharesToSupply (shares -> amount), similarly for debt. The conversion rate is totalShares / totalAmount. When interest accrues, totalDebtAmount increases but existing shares are NOT re-priced. So the holder of existing shares receives proportionally less real tokens than someone who deposited at the new (higher) rate. For supply: newDebt * lpRate is added to totalSupplyAmount, meaning each existing supply share is worth more (dilution benefit). For debt: newDebt is added to totalDebtAmount, meaning each existing debt share is worth more real tokens than the original borrowing amount. The _mintSupplyAmount / _burnSupplyShares track shares directly; _accrueDebt only increases totalDebtAmount for existing share holders' collective obligation.",
+      "files": [
+        "src/contracts/LendingPair.sol"
+      ],
+      "purpose": "Enables gas-efficient deposit/withdrawal without per-user tracking of accrued interest. Each user holds a fixed share count; the protocol only needs to track total amounts, recomputing individual balances on demand.",
+      "key_functions": [
+        "_amountToShares() — _inputSupply * _totalShares / _totalAmount (or 1:1 if either is zero)",
+        "_sharesToAmount() — _inputShares * _totalAmount / _totalShares (or 1:1 if either is zero)",
+        "_mintSupplyAmount() — computes shares = _supplyToShares(_amount), adds to user and total",
+        "_burnSupplyShares() — computes amount = _sharesToSupply(_shares), removes from user and total",
+        "_mintDebtAmount() / _burnDebtShares() — same pattern for debt",
+        "_accrueDebt() — newDebt = totalDebtAmount * rate * blocks / 100e18; adds to totalDebtAmount only"
+      ],
+      "invariants": [
+        "share-to-amount conversion is monotonic: depositing N tokens always gives >= N shares (when totalSupplyAmount/totalSupplyShares >= 1)",
+        "Withdrawing all shares always returns total accumulated tokens (including interest)",
+        "supplySharesOf[token][account] / totalSupplyShares[token] == _supplyOf / totalSupplyAmount (proportional)",
+        "debtSharesOf[token][account] / totalDebtShares[token] == _debtOf / totalDebtAmount (proportional)"
+      ],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-212.1",
+      "title": "Liquidation can be blocked with UNI v3 position of zero liquidity",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "A malicious user can deposit a UNI v3 position with 0 liquidity as collateral. When liquidators attempt to liquidate the account, _unwrapUniPosition calls uniV3Helper.removeLiquidity() which calls positionManager.decreaseLiquidity() with liquidity=0. The Uniswap V3 NonfungiblePositionManager's decreaseLiquidity reverts when liquidity=0 because it requires liquidity > 0. This causes the entire liquidation to revert via _unwrapUniPosition, permanently blocking liquidation of the account.",
+      "files": ["src/contracts/LendingPair.sol"],
+      "cwe": "CWE-835",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-30 (WatchPug). Recommended fix: check liquidity > 0 in _unwrapUniPosition or before calling removeLiquidity; if liquidity is 0, skip the uniV3Helper call and only collect/return fees."
+    },
+    {
+      "id": "F-212.2",
+      "title": "Incorrect price reference in _supplyCreditUni causes undercollateralized loans",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In _supplyCreditUni (LendingPair.sol:673-674), the credit for tokenB is converted using priceB as both the fromPrice and toPrice: _convertTokenValues(tokenB, _returnToken, amountB, _priceB, _priceB). This means amountB is not converted at all (priceB/priceB = 1). Combined with creditA correctly using priceA and priceB, the account's UNI position receives credit for tokenB at the raw tokenB amount instead of its USD value, allowing undercollateralized borrowing.",
+      "files": ["src/contracts/LendingPair.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-34 (WatchPug). The line _convertTokenValues(tokenB, _returnToken, amountB, _priceB, _priceB) should use _convertTokenValues(tokenB, _returnToken, amountB, _priceB, _returnPrice) where _returnPrice = _priceA. Recommended fix: pass _priceA as toPrice in both conversions."
+    },
+    {
+      "id": "F-212.3",
+      "title": "getSqrtPriceX96 produces incorrect results for non-18-decimal tokens",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "UniswapV3Helper.getSqrtPriceX96 (line 157-160) computes sqrtPriceX96 = _sqrt((amount0 << 192) / amount1). This assumes amount0 and amount1 are normalized to the same token decimals. However, UNI v3 positions return raw token amounts with their own decimals (e.g., USDC has 6 decimals, WETH has 18). When amount0 and amount1 have different decimals, the price ratio is wrong, causing positionAmounts to return incorrect token valuations, which cascades into wrong account health calculations and incorrect liquidation pricing.",
+      "files": ["src/contracts/UniswapV3Helper.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-60 (hickuphh3). Recommended fix: normalize amount0 and amount1 to a common decimal scale before computing the price ratio, e.g., multiply amount0 by 10^(18 - decimals0) before the division."
+    },
+    {
+      "id": "F-212.4",
+      "title": "Interest accrual uses simple interest formula, understating effective borrowing cost",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "InterestRateModel.interestRatePerBlock uses simple interest: newDebt = totalDebtAmount * rate * blocks / 100e18. With compound interest, each block's interest would accrue on the previous block's total (including accrued interest). Simple interest treats the initial principal as the constant base, significantly understating long-term borrowing costs. For a user who borrows and does not repay, the effective APY is materially lower than advertised.",
+      "files": ["src/contracts/InterestRateModel.sol", "src/contracts/LendingPair.sol"],
+      "cwe": "CWE-1041",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Duplicate of L-44 (cmichel). Recommended fix: compound interest by adding newDebt to a running interest balance that itself accrues, or use exponential interest formula in _accrueDebt."
+    },
+    {
+      "id": "F-212.5",
+      "title": "withdrawUniPosition does not accrue debt before health check",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "LendingPair.withdrawUniPosition (line 114-122) calls checkAccountHealth(msg.sender) without first calling accrue(tokenA) and accrue(tokenB). This means the health check uses stale debt values. An account that appears healthy (because interest hasn't been accrued) could have its UNI position withdrawn, and only subsequent operations would trigger the real health check. This allows users to temporarily bypass health requirements.",
+      "files": ["src/contracts/LendingPair.sol"],
+      "cwe": "CWE-1021",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Duplicate of M-48 (cmichel). Recommended fix: call accrue(tokenA) and accrue(tokenB) before checkAccountHealth in withdrawUniPosition, consistent with withdraw() and withdrawBorrow() patterns."
+    },
+    {
+      "id": "F-212.6",
+      "title": "Chainlink latestAnswer used instead of latestRoundData; stale prices unhandled",
+      "severity": "Medium",
+      "category": "Block Manipulation",
+      "summary": "UniswapV3Oracle.ethPrice() (line 100-104) calls wethOracle.latestAnswer() which is the deprecated Chainlink API. This does not return roundID, startedAt, updatedAt, or answeredInRound, making it impossible to detect stale price data. If the Chainlink aggregator pauses or returns a stale price, the oracle continues returning the last known price without any staleness indicator, enabling oracle manipulation attacks.",
+      "files": ["src/contracts/UniswapV3Oracle.sol"],
+      "cwe": "CWE-1275",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-22 (leastwood) and M-55 (0xRajeev). The only staleness check is latestAnswer > 1 (line 102), which is insufficient. Recommended fix: use latestRoundData and validate answeredInRound, startedAt, and a freshness threshold."
+    },
+    {
+      "id": "F-212.7",
+      "title": "_integer division precision loss in _timeRateToBlockRate causes rate underestimation",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "InterestRateModel._timeRateToBlockRate (line 104-106) performs three sequential integer divisions: _uint / 365 / 86400 * BLOCK_TIME / 1e18. Each division truncates. For small annual rates (e.g., 1e16 = 1%), the intermediate result after /365 /86400 may become 0, causing the per-block rate to be set to 0 instead of a small positive value. This can cause the effective interest rate to be 0 for small annual rates.",
+      "files": ["src/contracts/InterestRateModel.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Related to L-36 (gpersoon). Recommended fix: reorder operations to multiply by BLOCK_TIME before dividing by seconds, and use 1e18 precision math throughout."
+    },
+    {
+      "id": "F-212.8",
+      "title": "LP rate hardcoded at 50% despite function parameters for per-pair configuration",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "IInterestRateModel.lpRate() and InterestRateModel.lpRate() accept _pair and _token parameters, implying per-pair configurable LP rates. However, the implementation always returns LP_RATE = 50e18 regardless of inputs. The parameters are dead code. If the protocol later wants to differentiate LP rates per pair or token, the interface contract suggests this should be possible, but the current implementation prevents it.",
+      "files": ["src/contracts/InterestRateModel.sol"],
+      "cwe": "CWE-561",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Related to L-65 (0xRajeev). Recommended fix: either remove unused parameters or implement actual per-pair/token LP rate storage and retrieval."
+    },
+    {
+      "id": "F-212.9",
+      "title": "Missing nonReentrant on uniClaimDeposit and uniClaimWithdraw",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "LendingPair.uniClaimDeposit (line 125-129) and uniClaimWithdraw (line 132-136) do not have the nonReentrant modifier, even though they call _uniCollectFees which transfers tokens. Both functions call _mintSupplyAmount or _safeTransfer after external calls to the UNI v3 position manager. A malicious token callback could re-enter these functions. While the token transfers are to msg.sender, the function doesn't follow the check-effect-interact pattern for the minting/supply operation.",
+      "files": ["src/contracts/LendingPair.sol"],
+      "cwe": "CWE-362",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Related to L-39 (gpersoon) and L-118 (tensors). Recommended fix: add nonReentrant modifier to uniClaimDeposit and uniClaimWithdraw, consistent with all other state-modifying external functions."
+    },
+    {
+      "id": "F-212.10",
+      "title": "OnlyLpToken transfer validation uses wrong error string",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "The onlyLpToken modifier in LendingPair (line 69-72) checks lpToken[tokenA] == msg.sender || lpToken[tokenB] == msg.sender but emits 'LendingController: caller is not an operator' as the error message. This error string is misleading as the function is not about operator rights but about LP token caller validation. This can confuse audit trails and debugging.",
+      "files": ["src/contracts/LendingPair.sol"],
+      "cwe": "CWE-209",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Related to I-35 (WatchPug). Recommended fix: change error string to 'LendingPair: caller is not LP token' to accurately reflect the access control."
+    },
+    {
+      "id": "F-212.11",
+      "title": "setHighRate lacks input validation, allowing nonsensical high rates",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "InterestRateModel.setHighRate (line 55-58) does not validate that _value < lowRate or _value is within reasonable bounds. This is inconsistent with setLowRate (requires _value < highRate) and setMinRate (requires _value < lowRate). An owner could set highRate = 0 or highRate = 1e30, causing undefined behavior in the interest rate formula or completely breaking borrowing incentives.",
+      "files": ["src/contracts/InterestRateModel.sol"],
+      "cwe": "CWE-1289",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Related to L-18 (itsmeSTYJ) and L-63 (0xRajeev). Recommended fix: add require(_value >= lowRate, 'InterestRateModel: _value < lowRate') in setHighRate, consistent with the other setters."
+    },
+    {
+      "id": "F-212.12",
+      "title": "PairFactory allows anyone to deploy pairs; no access control or whitelisting",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "PairFactory.createPair (line 46-79) is callable by anyone with no access control. While the lendingController must support both tokens, anyone can deploy lending pairs for any supported token combination. This could lead to front-running (someone deploys a desirable pair first), griefing (deploying many pairs that clutter the registry), or confusion if multiple pairs for the same tokens are created across different factories. The factory is Ownable but the Ownable role is never used in PairFactory.",
+      "files": ["src/contracts/PairFactory.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "active",
+      "comments": "Related to L-25 (pants) and G-9 (jah). PairFactory inherits Ownable but has no onlyOwner functions. Recommended fix: add access control to createPair or implement a registry/allowlist in the lendingController."
+    }
+  ],
+  "links": [
+    {"src": "S-212.1", "dst": "F-212.1", "kind": "in-project", "note": "The DoS finding directly blocks liquidateAccount, which is a core operation of the peer-to-pool lending system. The UNI v3 position collateral feature (S-212.2) is the attack vector."},
+    {"src": "S-212.1", "dst": "F-212.4", "kind": "in-project", "note": "Simple interest directly affects the _accrueDebt calculation in S-212.1, understating debt accumulation over time and breaking the interest rate model's economic assumptions."},
+    {"src": "S-212.1", "dst": "F-212.5", "kind": "in-project", "note": "The missing accrue() in withdrawUniPosition bypasses the per-block interest accrual that is central to the lending pair's accounting (S-212.1 core mechanism)."},
+    {"src": "S-212.1", "dst": "F-212.9", "kind": "in-project", "note": "The reentrancy finding targets uniClaimDeposit/uniClaimWithdraw, which are part of the UNI v3 position collateral feature (S-212.2) and manipulate the supply shares system (S-212.6)."},
+    {"src": "S-212.2", "dst": "F-212.1", "kind": "in-project", "note": "The UNI v3 NFT position collateral feature (S-212.2) is the exact mechanism exploited in the DoS finding. The _unwrapUniPosition function is where the revert occurs."},
+    {"src": "S-212.2", "dst": "F-212.2", "kind": "in-project", "note": "The _supplyCreditUni function in S-212.2 is where the wrong price reference causes tokenB to be credited at raw amount instead of USD value, directly enabling the undercollateralized loan."},
+    {"src": "S-212.2", "dst": "F-212.3", "kind": "in-project", "note": "getSqrtPriceX96 is called by positionAmounts, which feeds into _supplyCreditUni and _unwrapUniPosition. Wrong sqrt price cascades into incorrect UNI position valuation throughout S-212.2."},
+    {"src": "S-212.2", "dst": "F-212.9", "kind": "in-project", "note": "uniClaimDeposit and uniClaimWithdraw (targeted by F-212.9) operate on UNI v3 positions held in the LendingPair, part of the collateral system in S-212.2."},
+    {"src": "S-212.3", "dst": "F-212.2", "kind": "in-project", "note": "The _supplyCreditUni bug (F-212.2) uses prices fetched via lendingController.tokenPrices(), which ultimately sources from the UniswapV3Oracle described in S-212.3. The wrong price reference compounds the oracle dependency."},
+    {"src": "S-212.3", "dst": "F-212.6", "kind": "in-project", "note": "The Chainlink latestAnswer finding (F-212.6) directly targets the ethPrice() function that is a core dependency of the dual oracle architecture in S-212.3. Stale prices affect all lending operations."},
+    {"src": "S-212.4", "dst": "F-212.4", "kind": "in-project", "note": "The InterestRateModel described in S-212.4 is the source of the simple interest formula that causes F-212.4. The fixed 50% LP_RATE and utilization-based rates are the core mechanism being critiqued."},
+    {"src": "S-212.4", "dst": "F-212.7", "kind": "in-project", "note": "The _timeRateToBlockRate precision loss (F-212.7) is the implementation detail of the rate conversion in S-212.4, directly affecting the accuracy of interestRatePerBlock."},
+    {"src": "S-212.4", "dst": "F-212.8", "kind": "in-project", "note": "The dead-code parameters _pair and _token in lpRate() are part of the InterestRateModel interface (S-212.4). The hardcoded 50% LP_RATE means the per-pair configurability is unimplemented."},
+    {"src": "S-212.5", "dst": "F-212.1", "kind": "in-project", "note": "LiquidateAccount (S-212.5) is the primary target of the DoS attack via zero-liquidity UNI position. The _unwrapUniPosition step is where the revert occurs."},
+    {"src": "S-212.6", "dst": "F-212.4", "kind": "in-project", "note": "The shares-based accounting (S-212.6) is the mechanism through which simple vs compound interest (F-212.4) manifests. When totalDebtAmount increases via _accrueDebt, existing debt share holders benefit from the proportional redemption pattern."},
+    {"src": "S-212.6", "dst": "F-212.9", "kind": "in-project", "note": "uniClaimDeposit (targeted by F-212.9) calls _mintSupplyAmount which creates new supply shares. The nonReentrant gap means a reentrant call could manipulate share accounting mid-transaction."}
+  ]
+}

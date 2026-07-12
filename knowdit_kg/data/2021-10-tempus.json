@@ -1,0 +1,206 @@
+{
+  "_trace": {
+    "project": "2021-10-tempus",
+    "audit_date": "2021-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-10-tempus/src/contracts/TempusController.sol", "lines": 703, "purpose": "Main controller: depositAndProvideLiquidity, depositAndFix, depositYieldBearing, depositBacking, redeemToYieldBearing, redeemToBacking, withdrawLiquidity. nonReentrant. Uses Fixed256xVar fixed-point math."},
+      {"path": "c4_data/contracts/2021-10-tempus/src/contracts/TempusPool.sol", "lines": 457, "purpose": "TempusPool: mints TPS (Principal Shares) and TYS (Yield Shares) on deposit. redeem at maturity gets YBT. Interest rate from Aave/Compound/Lido adapter."},
+      {"path": "c4_data/contracts/2021-10-tempus/src/contracts/amm/TempusAMM.sol", "lines": 887, "purpose": "Balancer StableSwap-based AMM for TPS/TYS. Amplification parameter slowly updates over 1 day. Used to swap between fixed yield (TPS) and variable yield (TYS)."},
+      {"path": "c4_data/contracts/2021-10-tempus/src/contracts/pools/AaveTempusPool.sol", "lines": 107, "purpose": "Aave adapter: wraps aTokens. Interest rate from Aave lending pool."},
+      {"path": "c4_data/contracts/2021-10-tempus/src/contracts/pools/CompoundTempusPool.sol", "lines": 120, "purpose": "Compound adapter: wraps cTokens."},
+      {"path": "c4_data/contracts/2021-10-tempus/src/contracts/pools/LidoTempusPool.sol", "lines": 92, "purpose": "Lido stETH adapter."}
+    ],
+    "key_architecture_observations": [
+      "Tempus is a fixed-yield protocol. Users deposit YBT (aToken/cToken/stETH), receive TPS (Principal = face value at maturity) and TYS (Yield = interest at maturity). The sum TPS+TYS is exchangeable for YBT anytime.",
+      "TempusAMM is a Balancer StableSwap variant with two tokens (TPS, TYS). Amplification parameter A ramps between startValue and endValue over _MIN_UPDATE_TIME=1 day. Maximum rate of change is 2x per day.",
+      "CRITICAL: amplification update uses block.timestamp which can be manipulated by miners. Within 1 day, A can be ramped from 1 to 2^X for any X via repeated updates.",
+      "depositAndFix: deposit YBT, get TPS+TYS, swap TYS for TPS in AMM. minTYSRate parameter is the minimum TPS/TYS ratio accepted.",
+      "redeemToYieldBearing: TPS+TYS → YBT. Before maturity, principalAmount must equal yieldAmount (1:1 redemption). After maturity, only principal is redeemable.",
+      "Interest rate from underlying pool (Aave/Compound/Lido) determines TYS valuation. If rate drops to 0, TYS is worth 0.",
+      "TempusPool.interestRate() reads from Aave/Compound/Lido adapter. If adapter is stale (returns last cached rate), interest calculation is wrong.",
+      "PermanentlyOwnable: owner cannot transfer ownership. If owner key is lost, contract cannot be upgraded."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-220.1",
+      "name": "Fixed Yield Pool (TPS/TYS)",
+      "category": "Yield",
+      "definition": "A fixed-yield tokenization protocol. Users deposit YBT (yield-bearing token), receive TPS (principal share redeemable 1:1 at maturity) and TYS (yield share redeemable for interest at maturity).",
+      "description": "TempusPool.sol (457 lines). deposit splits YBT into TPS+TYS via interest rate. Before maturity, 1 TPS + 1 TYS = 1 YBT. After maturity, 1 TPS = 1 YBT, TYS = 0.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/TempusPool.sol"],
+      "purpose": "Tokenize fixed yield from variable-yield YBT",
+      "key_functions": ["deposit()", "redeem()", "interestRate()", "maturity()"],
+      "invariants": ["sum(TPS supply, TYS supply) = YBT balance before maturity"],
+      "external_calls": ["Aave/Compound/Lido adapter"]
+    },
+    {
+      "id": "S-220.2",
+      "name": "Balancer StableSwap AMM (TPS/TYS)",
+      "category": "Dexes",
+      "definition": "A Balancer StableSwap-based AMM that swaps TPS and TYS. Amplification factor A controls curve steepness.",
+      "description": "TempusAMM.sol (887 lines). Inherits BaseGeneralPool, BaseMinimalSwapInfoPool, StableMath. _MIN_UPDATE_TIME=1 day. _MAX_AMP_UPDATE_DAILY_RATE=2.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/amm/TempusAMM.sol"],
+      "purpose": "Provide liquidity for TPS/TYS swaps",
+      "key_functions": ["swap()", "joinPool()", "exitPool()", "setAmplificationParameter()"],
+      "invariants": ["invariant grows monotonically with swap fees"],
+      "external_calls": ["Balancer Vault"]
+    },
+    {
+      "id": "S-220.3",
+      "name": "Yield Source Adapters (Aave/Compound/Lido)",
+      "category": "Services",
+      "definition": "Adapters that read the current yield-bearing rate from external protocols.",
+      "description": "AaveTempusPool/CompoundTempusPool/LidoTempusPool. Each returns the current interest rate from the underlying protocol.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/pools/"],
+      "purpose": "Provide yield rate feed",
+      "key_functions": ["interestRate()", "currentYield()"],
+      "invariants": ["rate is monotonically non-decreasing (Aave/Compound)"],
+      "external_calls": ["Aave lendingPool, Compound comptroller, Lido stETH"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-220.1",
+      "title": "Amplification parameter can be doubled indefinitely within 1 day",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "TempusAMM._MAX_AMP_UPDATE_DAILY_RATE=2 means A can be doubled per day. Within a single day, A can be doubled multiple times by calling setAmplificationParameter repeatedly. The comment even admits: 'by doubling the value every day it can increase by a factor of 8 over three days (2^3).' A is highly manipulable.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/amm/TempusAMM.sol (lines 47-48, 90-110)"],
+      "cwe": "CWE-345",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: limit total amplification change per day."
+    },
+    {
+      "id": "F-220.2",
+      "title": "minTYSRate uses block.timestamp — miner manipulation",
+      "severity": "Medium",
+      "category": "Block Manipulation",
+      "summary": "depositAndFix uses minTYSRate checked against current pool state. The pool state depends on amplification which depends on block.timestamp. Miners can manipulate timestamp to get better rate.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/TempusController.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Won't fix (acceptable)."
+    },
+    {
+      "id": "F-220.3",
+      "title": "TempusPool.interestRate uses cached value — stale rate risk",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "If Aave/Compound adapter returns a cached rate (not a fresh on-chain read), interest calculation uses stale data. Depositors can exploit depeg.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/TempusPool.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: force fresh rate read."
+    },
+    {
+      "id": "F-220.4",
+      "title": "PermanentlyOwnable — owner cannot transfer, key loss = stuck",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "TempusController inherits PermanentlyOwnable. Owner cannot transferOwnership. If owner key is lost, contract cannot be upgraded.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/utils/PermanentlyOwnable.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Won't fix by design."
+    },
+    {
+      "id": "F-220.5",
+      "title": "depositAndFix rounding — user receives less TPS than minTYSRate allows",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "depositAndFix computes TPS/TYS split and swaps TYS for TPS. Integer rounding in Fixed256xVar can result in slightly fewer TPS than expected, even if minTYSRate is met.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/TempusController.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Won't fix (acceptable)."
+    },
+    {
+      "id": "F-220.6",
+      "title": "redeem before maturity requires principalAmount == yieldAmount — DoS",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Before maturity, principalAmount must equal yieldAmount (1:1 redemption). If a user holds unequal amounts (e.g., from swapping), they cannot redeem until maturity.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/TempusController.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Won't fix by design."
+    },
+    {
+      "id": "F-220.7",
+      "title": "Balancer Vault amplification update is permissionless — anyone can spam",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "TempusAMM.setAmplificationParameter is callable by anyone (with proper authorization from the vault). Spamming calls can extend the amplification ramp indefinitely.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/amm/TempusAMM.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: rate limit."
+    },
+    {
+      "id": "F-220.8",
+      "title": "TPS/TYS AMM swap fee extraction via amplification ramp",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "During amplification ramp (A changing), swap prices deviate from fair value. MEV bots can sandwich large swaps during the ramp, extracting fee.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/amm/TempusAMM.sol"],
+      "cwe": "CWE-345",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: disable swaps during ramp."
+    },
+    {
+      "id": "F-220.9",
+      "title": "LidoTempusPool uses share rate — manipulation risk",
+      "severity": "Medium",
+      "category": "Block Manipulation",
+      "summary": "LidoTempusPool reads stETH share rate. Lido share rate updates infrequently (1/day). Between updates, the rate is manipulable by Lido validators.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/pools/LidoTempusPool.sol"],
+      "cwe": "CWE-345",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Won't fix."
+    },
+    {
+      "id": "F-220.10",
+      "title": "UntrustedERC20 wrapper — missing return value check",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "TempusController uses UntrustedERC20 for some tokens. If token doesn't return bool, UntrustedERC20 handles it. But the underlying YBT (aToken/cToken) IS trusted. No issue, but cosmetic.",
+      "files": ["c4_data/contracts/2021-10-tempus/src/contracts/utils/UntrustedERC20.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Won't fix by design."
+    }
+  ],
+  "links": [
+    {"src": "S-220.2", "dst": "F-220.1", "kind": "in-project", "note": "Amplification factor can be doubled within 1 day via repeated setAmplificationParameter."},
+    {"src": "S-220.2", "dst": "F-220.2", "kind": "in-project", "note": "minTYSRate uses block.timestamp, miner manipulation."},
+    {"src": "S-220.3", "dst": "F-220.3", "kind": "in-project", "note": "Cached rate from Aave/Compound adapter, stale risk."},
+    {"src": "S-220.1", "dst": "F-220.4", "kind": "in-project", "note": "PermanentlyOwnable cannot transfer, key loss = stuck."},
+    {"src": "S-220.1", "dst": "F-220.5", "kind": "in-project", "note": "Fixed256xVar rounding, user receives less TPS."},
+    {"src": "S-220.1", "dst": "F-220.6", "kind": "in-project", "note": "Redeem before maturity requires 1:1 principal:yield."},
+    {"src": "S-220.2", "dst": "F-220.7", "kind": "in-project", "note": "Amplification update spam-able."},
+    {"src": "S-220.2", "dst": "F-220.8", "kind": "in-project", "note": "MEV extraction during amplification ramp."},
+    {"src": "S-220.3", "dst": "F-220.9", "kind": "in-project", "note": "Lido share rate manipulation."},
+    {"src": "S-220.1", "dst": "F-220.10", "kind": "in-project", "note": "UntrustedERC20 wrapper for tokens."}
+  ]
+}

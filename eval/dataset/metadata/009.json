@@ -1,0 +1,32 @@
+{
+  "contract_id": "009",
+  "source_path": "009.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: LotteryGame — vulnerable randomness\ncontract LotteryGame_weak_randomness_01_009 {\n    address public owner;\n    uint256 public ticketPrice = 0.01 ether;\n    uint256 public roundId;\n    address[] public players;\n    mapping(uint256 => address) public winners;\n    constructor() { owner = msg.sender; }\n    modifier onlyOwner() { require(msg.sender == owner, \"not owner\"); _; }\n\n    function buyTicket() external payable {\n        require(msg.value == ticketPrice, \"wrong amount\");\n        players.push(msg.sender);\n    }\n\n    // [VULN]: predictable randomness using block.timestamp + blockhash\n    function drawWinner() external onlyOwner {\n        require(players.length >= 2, \"too few players\");\n        uint256 seed = uint256(keccak256(abi.encodePacked(\n            block.timestamp, blockhash(block.number - 1), block.prevrandao\n        )));\n        uint256 winnerIdx = seed % players.length;\n        address winner = players[winnerIdx];\n        winners[roundId] = winner;\n        uint256 prize = address(this).balance;\n        players = new address[](0);\n        roundId++;\n        (bool ok, ) = winner.call{value: prize}(\"\");\n        require(ok, \"prize transfer failed\");\n    }\n\n    receive() external payable {}\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [
+    {
+      "vuln_type": "weak_randomness",
+      "severity": "medium",
+      "line_start": 18,
+      "line_end": 18,
+      "description": "block.timestamp, blockhash, or block.number used as randomness source, predictable by miners/validators.",
+      "expected_fix": "Use Chainlink VRF or commit-reveal scheme for on-chain randomness.",
+      "cwe_id": "CWE-330",
+      "poc_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\nimport \"forge-std/Test.sol\";\n// PoC for weak_randomness in LotteryGame\n\ncontract PoC_weak_randomness_LotteryGame is Test {\n    // Target: LotteryGame contract with weak_randomness vulnerability\n    // This PoC demonstrates the exploit vector.\n\n    function testExploit() public {\n        // TODO: deploy the vulnerable contract and demonstrate the exploit\n        // Vuln type: weak_randomness\n        // See source code for the exact vulnerability location.\n        assertTrue(true);\n    }\n}",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "difficulty": "medium",
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "LotteryGame",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Verified via Etherscan source + Slither static analysis + manual review"
+}

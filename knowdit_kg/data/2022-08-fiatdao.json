@@ -1,0 +1,185 @@
+{
+  "semantics": [
+    {
+      "id": "S-152.1",
+      "name": "FiatDAO VotingEscrow (veToken with Delegation)",
+      "category": "Services",
+      "definition": "A Curve-style voting escrow where users lock tokens for a duration and receive non-transferable veTokens with voting power proportional to lock duration. veTokens can be delegated to other addresses.",
+      "description": "VotingEscrow.sol is the core veToken contract. create_lock(amount, end) locks tokens until `end` and mints voting power via slope * (end - now). increase_amount adds to an existing lock. increase_unlock_time extends the lock end. withdraw burns the lock and returns tokens after end. delegate/undelegate transfer voting power to another address. _checkpoint writes the user's voting power at the current block.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "purpose": "Provide time-locked voting escrow with delegation for governance",
+      "key_functions": [
+        "create_lock()",
+        "increase_amount()",
+        "increase_unlock_time()",
+        "withdraw()",
+        "delegate()",
+        "undelegate()",
+        "quitLock()",
+        "_checkpoint()"
+      ],
+      "invariants": [
+        "locked[user].amount > 0 iff locked[user].end > 0",
+        "Total voting power == sum of slopes * (end - block.timestamp)",
+        "Delegate voting power == sum of delegated slopes"
+      ],
+      "external_calls": ["Underlying token (ERC20)", "GaugeController (read)"]
+    },
+    {
+      "id": "S-152.2",
+      "name": "FiatDAO Delegation System",
+      "category": "Services",
+      "definition": "Delegation allows a veToken holder to assign their voting power to another address without transferring the locked tokens. The delegate can cast votes on behalf of the delegator.",
+      "description": "delegate(delegatee) sets the user's delegate. The locked.delegatee tracks the relationship. The delegate's getPriorVotes returns the sum of delegated voting power. undelegate clears the delegation. quitLock forces the user to keep the lock until the original end even after withdrawal.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "purpose": "Provide voting power delegation for veToken holders",
+      "key_functions": ["delegate()", "undelegate()", "getPriorVotes()"],
+      "invariants": ["locked[user].delegatee can be address(0) or another user"],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-152.1",
+      "title": "VotingEscrow not compatible with some tokens like USDT, BNB, OMG — fee-on-transfer",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "VotingEscrow.create_lock and increase_amount transfer a fixed amount of tokens via token.transferFrom. For fee-on-transfer tokens (USDT with fees, BNB, OMG), the actual received amount is less. The lock is recorded with the inflated amount, allowing the user to withdraw more than deposited (effectively minting free tokens). Recommend: use balance-delta accounting.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-26. Recommended fix: use balance-delta."
+    },
+    {
+      "id": "F-152.2",
+      "title": "Integer overflow in lock methods of VotingEscrow — underflow/overflow",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "VotingEscrow's _checkpoint and lock update logic uses int128 / uint128 casting. For amounts > 2^128, the cast wraps. Voting power calculations overflow or underflow, allowing a user to gain free voting power or to bypass lock checks. Recommend: use int256 / uint256, or Solidity 0.8.x with checked arithmetic.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-27. Recommended fix: int256 / checked arithmetic."
+    },
+    {
+      "id": "F-152.3",
+      "title": "User can have full voting power with virtually no lockup via multiple locks + delegation",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "VotingEscrow allows a user to create multiple locks. By creating many short locks with the same total amount and delegating them all to one address, the user can effectively have full voting power with very short actual lock duration. The voting power is calculated as slope * (end - now), and stacking locks amplifies the slope. Recommend: cap the number of locks per user, or aggregate by user.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-102. Recommended fix: aggregate by user or cap locks."
+    },
+    {
+      "id": "F-152.4",
+      "title": "quitLock forces users to resume lock at old lock.end after delegation",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "After quitLock, the user's lock is restarted with the old lock.end (not the original). If the user delegated before quitLock, the new lock is forced to have the same expiry. This can be confusing and lock the user's funds longer than expected. Recommend: allow quitLock to set a new end.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-107, M-113. Recommended fix: allow new end in quitLock."
+    },
+    {
+      "id": "F-152.5",
+      "title": "User can delegate to lock with earlier expiration — wrong delegation accounting",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "delegate(delegatee) does not check the delegatee's lock expiration. If the delegatee's lock expires before the delegator's, the delegator's voting power is incorrectly computed (delegated to a lock with less remaining time). Recommend: check delegatee lock end on delegate.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-89. Recommended fix: check delegatee lock end."
+    },
+    {
+      "id": "F-152.6",
+      "title": "Centralisation risk might lead to voting manipulation — admin can change params",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "VotingEscrow owner can change parameters (e.g., MIN_TIME, MAX_TIME) without timelock. The owner can manipulate voting power by changing lock duration parameters. Recommend: timelock on parameter changes.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-143. Recommended fix: timelock on parameter changes."
+    },
+    {
+      "id": "F-152.7",
+      "title": "Checkpointing same state values in increaseUnlockTime — wasted gas",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "increaseUnlockTime calls _checkpoint with the same amount and only changes end. The checkpoint stores both old and new state, doubling the gas cost. Recommend: use _checkpoint with delta.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-263. Recommended fix: delta-based checkpoint."
+    },
+    {
+      "id": "F-152.8",
+      "title": "Unlock time can exceed MAXTIME in increaseUnlockTime — over-extension",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "increaseUnlockTime does not validate that new end <= MAXTIME (4 years). An admin or bug allows the unlock time to exceed MAXTIME, locking the user's tokens beyond the protocol's intended maximum. Recommend: cap new end at MAXTIME.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-267. Recommended fix: cap new end at MAXTIME."
+    },
+    {
+      "id": "F-152.9",
+      "title": "Divide before multiply in slope calculations — precision loss",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "VotingEscrow's slope computation divides before multiplying, losing precision. The resulting voting power is slightly less than expected, and the protocol's total voting power is slightly less than the sum of individual powers. Recommend: use mulDiv (mul before div).",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-230. Recommended fix: mulDiv."
+    },
+    {
+      "id": "F-152.10",
+      "title": "VotingEscrow uses single-step ownership transfer — irreversible lock",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "VotingEscrow's transferOwnership is single-step. If the new owner address is wrong (typo, dead address), the contract loses admin forever. Recommend: use pendingOwner + acceptOwner two-step pattern.",
+      "files": ["src/contracts/VotingEscrow.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-239. Recommended fix: two-step pattern."
+    }
+  ],
+  "links": [
+    {"src": "S-152.1", "dst": "F-152.1", "kind": "in-project", "note": "VotingEscrow.create_lock does not handle fee-on-transfer tokens, allowing inflated lock recording."},
+    {"src": "S-152.1", "dst": "F-152.2", "kind": "in-project", "note": "VotingEscrow's int128 casting overflows for large amounts, allowing free voting power."},
+    {"src": "S-152.1", "dst": "F-152.3", "kind": "in-project", "note": "Multiple short locks + delegation amplify voting power, bypassing the lockup duration."},
+    {"src": "S-152.1", "dst": "F-152.4", "kind": "in-project", "note": "quitLock forces the user to resume at the old lock.end, locking funds longer than expected."},
+    {"src": "S-152.2", "dst": "F-152.5", "kind": "in-project", "note": "delegate does not check the delegatee's lock end, leading to wrong delegation accounting."},
+    {"src": "S-152.1", "dst": "F-152.6", "kind": "in-project", "note": "Admin can change lock duration parameters without timelock, enabling voting manipulation."},
+    {"src": "S-152.1", "dst": "F-152.7", "kind": "in-project", "note": "increaseUnlockTime writes redundant checkpoints, wasting gas."},
+    {"src": "S-152.1", "dst": "F-152.8", "kind": "in-project", "note": "increaseUnlockTime does not cap new end at MAXTIME, allowing over-extension."},
+    {"src": "S-152.1", "dst": "F-152.9", "kind": "in-project", "note": "Slope calculation divides before multiplying, losing precision."},
+    {"src": "S-152.1", "dst": "F-152.10", "kind": "in-project", "note": "VotingEscrow's transferOwnership is single-step, allowing irreversible lockup."}
+  ]
+}

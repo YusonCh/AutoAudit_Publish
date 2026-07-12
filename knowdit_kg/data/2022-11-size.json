@@ -1,0 +1,269 @@
+{
+  "_trace": {
+    "project": "2022-11-size",
+    "audit_date": "2022-11",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-11-size/src/src/SizeSealed.sol",
+        "lines": 320,
+        "purpose": "SizeSealed (382+ lines). createAuction validates timings and minBidQuote. bid accepts encrypted baseAmount + commitment + pubKey + encryptedPrivateKey. reveal decrypts seller privKey. finalize calculates clearing price and marks successful bids. Max 1000 bids. FoT defense via balance-before/after diff."
+      }
+    ],
+    "key_architecture_observations": [
+      "Sealed-bid auction with on-chain encrypted bids (ECCMath public key cryptography). Seller creates auction with reserveQuotePerBase, minimumBidQuote, cliff/vesting. Bidders submit commitment=hash(privKey, baseAmount), pubKey for re-encryption, encryptedMessage, encryptedPrivateKey.",
+      "State machine: Created (before startTimestamp) -> AcceptingBids (start-end) -> RevealPeriod (end-end+24h) -> Finalized (if seller reveals) or Voided (end+24h+).",
+      "atState modifier enforces state — uses if/else if chain.",
+      "FoT defense: balanceAfterTransfer - balanceBeforeTransfer != totalBaseAmount reverts with UnexpectedBalanceChange. Good.",
+      "Whitelist via Merkle root: keccak256(msg.sender) leaf.",
+      "Max 1000 bids per auction. Capping prevents DOS but limits participation.",
+      "Seller cannot bid on own auction (msg.sender == seller check).",
+      "reveal is seller-only. Validates privKey matches pubKey (and not 1,1 identity point).",
+      "finalize takes bidIndices sorted by price desc, clearingBase, clearingQuote (clearing price). Walks bids in order, fills lowestQuote = clearingBase*clearingQuote."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-185.1",
+      "name": "Size Sealed Auction (Encrypted Sealed-bid)",
+      "category": "NFT Marketplace",
+      "definition": "A sealed-bid auction where bidders submit commitments (hash of privKey + baseAmount) and encrypted messages (baseAmount encrypted to seller's pubKey). After the bidding period, the seller reveals their privKey to decrypt all bids on-chain. finalization computes the clearing price.",
+      "description": "SizeSealed.sol (~382+ lines). createAuction: validate timings (start<end, vestingStart<=vestingEnd, etc.), validate minBidQuote vs reserveQuotePerBase, transfer base tokens with FoT defense (balanceBefore/after check). bid: validate seller != msg.sender, quoteAmount in valid range, Merkle whitelist check, push EncryptedBid, transfer quote tokens. reveal: seller only, validate privKey matches pubKey. finalize: walk sorted bidIndices, fill successful bids, transfer cleared tokens.",
+      "files": [
+        "src/src/SizeSealed.sol",
+        "src/src/util/ECCMath.sol",
+        "src/src/util/CommonTokenMath.sol"
+      ],
+      "purpose": "Provide sealed-bid auction with on-chain encrypted bids",
+      "key_functions": [
+        "createAuction()",
+        "bid()",
+        "reveal()",
+        "finalize()",
+        "claimProceeds()",
+        "withdrawRefund()"
+      ],
+      "invariants": [
+        "Sum of filledBase across bids <= totalBaseAmount",
+        "lowestQuote is monotonic decreasing per auction (finalized)"
+      ],
+      "external_calls": [
+        "ERC20.safeTransferFrom (baseToken, quoteToken)",
+        "ECCMath.publicKey"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-185.1",
+      "title": "atState uses else-if chain — unreachable code after block.timestamp > end + 24h",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "atState (line 28) has if/else if chain covering all cases, ending with revert() (line 40). The else branch is unreachable due to the explicit comparison in the previous branch. Cosmetic.",
+      "files": [
+        "src/src/SizeSealed.sol (atState line 28)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Cosmetic."
+    },
+    {
+      "id": "F-185.2",
+      "title": "Reveal period 24h — seller can grief by delaying reveal",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "After endTimestamp + 24h, the auction goes Voided (line 38). The seller can reveal up to the last second of RevealPeriod. Bidders' quote tokens are locked for the full RevealPeriod if seller doesn't reveal. Recommend: auto-reveal or kick.",
+      "files": [
+        "src/src/SizeSealed.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: kick mechanism."
+    },
+    {
+      "id": "F-185.3",
+      "title": "EncryptedBid baseAmount never validated for range",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "bid accepts encrypted baseAmount but doesn't validate the decrypted amount is <= totalBaseAmount (validation happens in finalize). A malicious bidder can submit an encrypted baseAmount > totalBaseAmount; finalize rejects if filling goes over totalBaseAmount. So no impact, but worth verifying finalize has the cap.",
+      "files": [
+        "src/src/SizeSealed.sol (bid line 122, finalize line 217)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: finalize must enforce cap."
+    },
+    {
+      "id": "F-185.4",
+      "title": "max 1000 bids per auction — DOS via 1001th bid revert",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Bid check (line 157) requires bidIndex < 1000. The 1001th bid reverts with InvalidState. A griefing bidder can submit a tiny bid to fill the slot, blocking new bidders. Recommend: increase cap or allow seller to clear bids.",
+      "files": [
+        "src/src/SizeSealed.sol (bid line 157)"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: bump cap or use linked list."
+    },
+    {
+      "id": "F-185.5",
+      "title": "ECCMath.publicKey uses secp256k1 — vulnerable to invalid curve attack if not careful",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ECCMath.publicKey (line 186) computes the public key from a private key using secp256k1 multiplication. If the implementation does NOT validate that the resulting point is on the curve, an attacker can submit off-curve pubKey. Need to verify ECCMath rejects off-curve points.",
+      "files": [
+        "src/src/SizeSealed.sol (reveal line 186), src/src/util/ECCMath.sol"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: verify on-curve."
+    },
+    {
+      "id": "F-185.6",
+      "title": "EncryptedPrivateKey stored on-chain — public visibility",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "bid emits encryptedPrivateKey in the Bid event (line 165-166). Events are public on EVM. While it's encrypted to the seller, the encrypted ciphertext is forever visible on-chain. If the seller's pubKey is compromised (rare but possible), the bidder's bid is leaked. Pattern note: by design.",
+      "files": [
+        "src/src/SizeSealed.sol (bid line 165)"
+      ],
+      "cwe": "CWE-200",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. By design for on-chain encrypted bid."
+    },
+    {
+      "id": "F-185.7",
+      "title": "vestingStartTimestamp / vestingEndTimestamp not used elsewhere — possibly vest not implemented",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "createAuction validates vestingStartTimestamp > endTimestamp and vestingStartTimestamp <= vestingEndTimestamp, but these are not used in the read portions of SizeSealed. If vesting is not implemented, bidders don't get tokens via vesting — likely claimProceeds handles it (not fully read).",
+      "files": [
+        "src/src/SizeSealed.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern note: depends on claimProceeds."
+    },
+    {
+      "id": "F-185.8",
+      "title": "cliffPercent > 1e18 check missing — could allow 100% cliff",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "cliffPercent check is cliffPercent > 1e18 (line 72). cliffPercent=1e18 (100%) reverts. But there's no lower bound (cliffPercent=0 means no cliff, which is fine).",
+      "files": [
+        "src/src/SizeSealed.sol (createAuction line 72)"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "wontfix",
+      "comments": "Pattern note: check is correct."
+    },
+    {
+      "id": "F-185.9",
+      "title": "auctionParams struct fields (merkleRoot, pubKey, encryptedSellerPrivKey) not validated",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "createAuction validates timings and minBidQuote but doesn't validate that pubKey is on-curve or that encryptedSellerPrivKey is non-empty. If pubKey is identity (1,1), reveal reverts (line 187 check). But it's a footgun.",
+      "files": [
+        "src/src/SizeSealed.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: validate pubKey in createAuction."
+    },
+    {
+      "id": "F-185.10",
+      "title": "Seller can manipulate clearingBase/clearingQuote in reveal — sandwich attack",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "reveal (line 195) accepts finalizeData with bidIndices + clearingBase + clearingQuote. The seller can craft these to favor themselves at bidders' expense. The finalize logic walks bidIndices sorted by price desc and fills until totalBaseAmount — but the seller controls clearingBase/clearingQuote, which set the clearing price. By picking favorable clearing values, the seller extracts more from bidders. Recommend: derive clearing price from bids themselves, not seller input.",
+      "files": [
+        "src/src/SizeSealed.sol (reveal line 195, finalize line 217)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Major design risk — seller controls clearing price."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-185.1",
+      "dst": "F-185.1",
+      "kind": "in-project",
+      "note": "atState else-if chain has unreachable else."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.2",
+      "kind": "in-project",
+      "note": "24h RevealPeriod — seller can grief by delaying."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.3",
+      "kind": "in-project",
+      "note": "EncryptedBid baseAmount validated only in finalize."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.4",
+      "kind": "in-project",
+      "note": "1000-bid cap allows grief via tiny bid."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.5",
+      "kind": "in-project",
+      "note": "ECCMath.publicKey — verify on-curve."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.6",
+      "kind": "in-project",
+      "note": "encryptedPrivateKey is publicly emitted."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.7",
+      "kind": "in-project",
+      "note": "vesting timestamps stored but vesting logic not fully read."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.8",
+      "kind": "in-project",
+      "note": "cliffPercent check is correct (won't fix)."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.9",
+      "kind": "in-project",
+      "note": "pubKey/encryptedSellerPrivKey not validated at createAuction."
+    },
+    {
+      "src": "S-185.1",
+      "dst": "F-185.10",
+      "kind": "in-project",
+      "note": "Seller controls clearingBase/clearingQuote in reveal — sandwich attack."
+    }
+  ]
+}

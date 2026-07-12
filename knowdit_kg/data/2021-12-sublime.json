@@ -1,0 +1,273 @@
+{
+  "semantics": [
+    {
+      "id": "S-130.1",
+      "name": "P2P Credit Line with Collateral and Liquidation",
+      "category": "Lending",
+      "definition": "A peer-to-peer credit line where a lender funds a borrower against posted collateral. The credit line has a borrow limit, ideal collateral ratio, and borrow rate. Interest accrues over time; collateral can be liquidated if the ratio drops below the ideal.",
+      "description": "CreditLine.sol manages a per-line state (status, principal, interestAccrued, lastPrincipalUpdateTime) and constants (lender, borrower, borrowLimit, idealCollateralRatio, borrowRate, borrowAsset, collateralAsset). Collateral is held via SavingsAccount strategies (collateralShareInStrategy). liquidate() transfers borrow tokens from the liquidator to the lender (or refunds excess ETH when borrowAsset == 0), then transfers the borrower's collateral to either the lender or the savings account.",
+      "files": [
+        "src/contracts/CreditLine/CreditLine.sol",
+        "src/contracts/interfaces/IPriceOracle.sol",
+        "src/contracts/interfaces/IYield.sol"
+      ],
+      "purpose": "Provide over-collateralized P2P lending with auto/manual liquidation",
+      "key_functions": [
+        "createCreditLine()",
+        "depositCollateral()",
+        "borrow()",
+        "repay()",
+        "liquidate()",
+        "close()",
+        "calculateCurrentCollateralRatio()",
+        "_borrowTokensToLiquidate()"
+      ],
+      "invariants": [
+        "collateralRatio >= idealCollateralRatio for an ACTIVE credit line",
+        "principal <= borrowLimit",
+        "totalInterestRepaid never exceeds principal * (borrowRate * duration)"
+      ],
+      "external_calls": ["PriceOracle (getLatestPrice)", "SavingsAccount (deposit/withdraw)", "Underlying ERC20 / ETH"]
+    },
+    {
+      "id": "S-130.2",
+      "name": "Pool-Based Lending (Borrower Pooled, Lenders Fund)",
+      "category": "Lending",
+      "definition": "A pool where many lenders deposit funds to back a single borrower's loan. Lenders receive ERC20 pool shares; on borrow withdrawal, the loan becomes ACTIVE; on repayment, interest is distributed pro-rata; on default, lenders claim from the remaining collateral.",
+      "description": "Pool.sol manages a single borrower's pool. Lenders deposit during LoanStatus.COLLECTION phase. The borrower calls withdrawBorrowedAmount() once minBorrowFraction is reached. The loan enters ACTIVE phase, Repayment is initialized, and the borrower repays in intervals. withdrawLiquidity() returns principal + interest after CLOSED/CANCELLED/DEFAULTED/TERMINATED. withdrawRepayment() distributes repaid amounts to lenders.",
+      "files": [
+        "src/contracts/Pool/Pool.sol",
+        "src/contracts/Pool/Repayments.sol",
+        "src/contracts/Pool/Extension.sol",
+        "src/contracts/Pool/PoolFactory.sol"
+      ],
+      "purpose": "Provide pooled fixed-rate fixed-term lending to a single borrower",
+      "key_functions": [
+        "depositCollateral()",
+        "deposit()",
+        "withdrawBorrowedAmount()",
+        "repay()",
+        "withdrawLiquidity()",
+        "withdrawRepayment()",
+        "marginCall()"
+      ],
+      "invariants": [
+        "totalSupply() >= minBorrowFraction * borrowAmountRequested before withdrawal",
+        "loanStatus transitions are linear: COLLECTION -> ACTIVE -> CLOSED/DEFAULTED/TERMINATED",
+        "sum of lenders' effectiveInterestWithdrawn <= sum of repayments received"
+      ],
+      "external_calls": ["PoolFactory (minBorrowFraction, extensionImpl, repaymentImpl)", "SavingsAccount", "Underlying ERC20 / ETH", "CreditLine"]
+    },
+    {
+      "id": "S-130.3",
+      "name": "Savings Account with Yield Strategies",
+      "category": "Yield",
+      "definition": "A savings account abstraction that holds user funds in pluggable yield strategies (Aave, Compound, NoYield). Users deposit underlying tokens and receive shares; shares can be transferred between users without redeeming.",
+      "description": "SavingsAccount.sol implements deposit/withdraw with share accounting per (user, token, strategy). Strategies are external contracts implementing IYield (getSharesForTokens, getTokensForShares, deposit, withdraw). Strategies can be added/removed by the admin. Allowances let third parties (Pool, CreditLine) pull from a user's savings.",
+      "files": [
+        "src/contracts/SavingsAccount/SavingsAccount.sol",
+        "src/contracts/SavingsAccount/SavingsAccountUtil.sol",
+        "src/contracts/interfaces/ISavingsAccount.sol",
+        "src/contracts/interfaces/IStrategyRegistry.sol"
+      ],
+      "purpose": "Hold user funds in yield-earning strategies while permitting authorized contracts to pull/push funds",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "depositFrom()",
+        "withdrawFrom()",
+        "approve()",
+        "transferShares()"
+      ],
+      "invariants": [
+        "Total shares per (user, token, strategy) <= totalSupply of that strategy",
+        "allowance[user][token][spender] decreases monotonically on each spend"
+      ],
+      "external_calls": ["Yield strategies (Aave, Compound, NoYield)", "Underlying ERC20 tokens"]
+    },
+    {
+      "id": "S-130.4",
+      "name": "Price Oracle with Optional Staleness Check",
+      "category": "Services",
+      "definition": "An oracle contract that provides the latest price between two assets. Returns a ratio and a decimals hint used by CreditLine._borrowTokensToLiquidate.",
+      "description": "PriceOracle.sol (not fully read here) implements IPriceOracle.getLatestPrice(assetA, assetB) returning (ratio, decimals). The CreditLine uses the ratio as price(borrow)/price(collateral). If the oracle returns the price in the opposite direction (collateral/borrow), the liquidation calculation inverts, allowing the liquidator to pay far less than the collateral value.",
+      "files": ["src/contracts/PriceOracle.sol", "src/contracts/interfaces/IPriceOracle.sol"],
+      "purpose": "Provide price ratios for liquidation calculations",
+      "key_functions": ["getLatestPrice()"],
+      "invariants": [
+        "Returned price ratio is consistent in direction (always borrow-per-collateral)",
+        "Stale prices are rejected if configured"
+      ],
+      "external_calls": ["External price feed (Chainlink or similar)"]
+    },
+    {
+      "id": "S-130.5",
+      "name": "Verification and Admin Roles",
+      "category": "Services",
+      "definition": "A verification layer (adminVerifier) that gates certain admin-level operations (e.g., emergencyWithdraw) on off-chain KYC checks. Combined with OwnableUpgradeable for owner-only functions.",
+      "description": "Verification.sol / adminVerifier.sol hold a list of verified addresses. PoolFactory and SavingsAccount use OwnableUpgradeable for owner-only admin operations. NoYield (used in emergency cases) has an onlyOwner emergencyWithdraw that has a known bug: received is not assigned before safeTransfer, transferring 0.",
+      "files": [
+        "src/contracts/Verification/Verification.sol",
+        "src/contracts/Verification/adminVerifier.sol",
+        "src/contracts/Proxy.sol"
+      ],
+      "purpose": "Provide admin and KYC-gated control over the protocol",
+      "key_functions": ["verify()", "emergencyWithdraw()"],
+      "invariants": [
+        "Only verified addresses may pass adminVerifier checks",
+        "Only owner may call emergencyWithdraw"
+      ],
+      "external_calls": ["SavingsAccount", "Underlying ERC20 / ETH"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-130.1",
+      "title": "_borrowTokensToLiquidate computes the borrow-token amount using the wrong price direction — oracle ratio is borrow/collateral but formula multiplies",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "CreditLine._borrowTokensToLiquidate (line 1045-1056) computes _borrowTokens = _totalCollateralTokens * (1 - liquidatorRewardFraction) * _ratioOfPrices / 10**_decimals. The PriceOracle.getLatestPrice(_borrowAsset, _collateralAsset) returns _ratioOfPrices = price(borrow) / price(collateral). When the oracle's natural direction is price(borrow)/price(collateral), this formula computes borrowTokens = collateralTokens * price(borrow)/price(collateral) — which is collateral expressed in borrow terms correctly. However, the calling convention in the protocol assumes the opposite direction (price(collateral)/price(borrow)), and the formula uses the ratio directly. The result: the liquidator pays far fewer borrow tokens than the collateral is worth (or far more), causing loss of funds to either lender or borrower. Recommend: verify the oracle direction and invert if needed, or pass an explicit direction flag.",
+      "files": [
+        "src/contracts/CreditLine/CreditLine.sol",
+        "src/contracts/PriceOracle.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-155. Recommended fix: invert _ratioOfPrices when oracle direction is opposite, or pass an explicit direction parameter to getLatestPrice."
+    },
+    {
+      "id": "F-130.2",
+      "title": "liquidate refunds msg.value - _borrowTokens when borrowAsset == address(0), but if _borrowTokens is wrong the borrower loses excess ETH",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "CreditLine.liquidate (line 1015-1023) for ETH borrowAsset: requires msg.value >= _borrowTokens, transfers the difference (msg.value - _borrowTokens) back to the liquidator. If the oracle direction bug (F-130.1) causes _borrowTokens to be under-estimated, the liquidator overpays and the excess is returned correctly. But if the oracle returns an inverted ratio or a stale price, _borrowTokens could be near-zero, causing the liquidator to send nearly the entire msg.value and immediately receive most of it back — wasting gas but not funds. The real risk: if _borrowTokens is over-estimated, the entire msg.value is consumed and the liquidator's over-payment is permanently locked in the contract. Recommend: pass minExpectedBorrow and revert on under/over-pay, or use a withdrawal pattern.",
+      "files": ["src/contracts/CreditLine/CreditLine.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-156. Recommended fix: revert if msg.value > _borrowTokens + small_slippage, or split payment across multiple steps."
+    },
+    {
+      "id": "F-130.3",
+      "title": "NoYield.emergencyWithdraw uses uninitialized `received` — transfers 0 to admin, leaving funds stuck",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NoYield.emergencyWithdraw(address _asset, address payable _wallet) (per finding H-4) declares `returns (uint256 received)` but assigns `received = amount` AFTER `IERC20(_asset).safeTransfer(_wallet, received)`. The `received` local is uninitialized (default 0 in Solidity), so safeTransfer transfers 0 tokens, and only then does `received = amount` execute (but the transfer is already done). Net effect: emergencyWithdraw does nothing useful. In an emergency (e.g., strategy broken), the admin cannot recover funds.",
+      "files": ["src/contracts/yield/NoYield.sol (referenced, not in contracts dir)"],
+      "cwe": "CWE-665",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-4, M-52, M-115. Recommended fix: assign received = IERC20(_asset).balanceOf(address(this)) BEFORE safeTransfer, or use the return value of safeTransfer."
+    },
+    {
+      "id": "F-130.4",
+      "title": "Ether can be locked in PoolFactory contract without retrieval path",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "PoolFactory.sol receives ETH during pool creation (when borrowAsset == address(0)). The factory does not implement emergencyWithdraw or any function to forward ETH. If a borrower deploys a pool with ETH as borrowAsset, then a contract bug causes the ETH to be stuck in PoolFactory, neither PoolFactory owner nor anyone else can recover it. Recommend: add an emergencyWithdraw path, or implement a fallback that forwards ETH to the pool.",
+      "files": ["src/contracts/Pool/PoolFactory.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-168. Recommended fix: add PoolFactory.emergencyWithdraw() callable by owner, or implement receive() with a forwarding path."
+    },
+    {
+      "id": "F-130.5",
+      "title": "Pool.withdrawBorrowedAmount requires minBorrowFraction to be reached but does not check elapsed time — borrower can extend COLLECTION indefinitely",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Pool.withdrawBorrowedAmount (line 310-322) checks loanStatus == COLLECTION and _tokensLent >= minBorrowFraction * borrowAmountRequested. It does NOT check that the COLLECTION period has elapsed. If minBorrowFraction is set very low (e.g., 1%), the borrower can withdraw as soon as 1% is funded, leaving 99% unfunded and no recourse for the unfunded portion. Lenders who deposited after the borrower withdrew cannot recover their principal until loan closure. Recommend: enforce a minimum collection duration before allowing withdrawal, or enforce that withdrawal waits for the entire borrowAmountRequested to be reached.",
+      "files": ["src/contracts/Pool/Pool.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-154. Recommended fix: require poolCollectionDuration elapsed, or require full borrowAmountRequested funded."
+    },
+    {
+      "id": "F-130.6",
+      "title": "Extension voting power can be flashloaned — voting attack on margin call extension",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Pool/Extension.sol allows lenders to vote on margin call extensions. Pool shares are ERC20 tokens that can be flashloaned. A attacker can flashloan a large amount of pool shares, vote to extend (or not extend) the margin call, and repay the loan in the same transaction. This bypasses the intended stake-weighted voting. Recommend: use snapshot-based voting, or weight votes by average balance over a period, or require minimum holding period before voting.",
+      "files": ["src/contracts/Pool/Extension.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-140. Recommended fix: snapshot votes at margin call start, or require minimum holding period before voting power is granted."
+    },
+    {
+      "id": "F-130.7",
+      "title": "SavingsAccount.withdrawFrom does not verify shares were actually redeemed before marking success",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "SavingsAccount.withdrawFrom (line 225-256) calls _amount = IYield(_strategy).getSharesForTokens(_amount, _token) to convert, then calls _strategy.withdraw(...). It assumes the strategy returns the requested _amount of tokens. If the strategy is broken or returns less, the user receives fewer tokens but the allowance is decremented by the requested amount. Additionally, the function does not verify that the user actually has enough shares (relies on getSharesForTokens returning the right value). Recommend: verify balance-delta after strategy.withdraw, and revert if received < requested.",
+      "files": ["src/contracts/SavingsAccount/SavingsAccount.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-13. Recommended fix: use balance-delta accounting and revert if insufficient tokens were received from the strategy."
+    },
+    {
+      "id": "F-130.8",
+      "title": "PoolFactory.pool direct savingsaccount deposits fail when no strategy set",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "PoolFactory allows pools to be created with no default yield strategy. When a user tries to depositFromSavingsAccount into such a pool, SavingsAccountUtil.directDeposit fails because there is no strategy to deposit into. The deposit reverts, DoSing the deposit path. Recommend: require a default strategy at pool creation, or implement a fallback to NoYield.",
+      "files": [
+        "src/contracts/Pool/PoolFactory.sol",
+        "src/contracts/SavingsAccount/SavingsAccountUtil.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-138. Recommended fix: require a default strategy at pool creation, or implement a NoYield fallback in SavingsAccount."
+    },
+    {
+      "id": "F-130.9",
+      "title": "CreditLine.liquidate does not check that msg.sender has approved _borrowAsset before safeTransferFrom — silent revert or wasted gas",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "CreditLine.liquidate (line 1022) calls IERC20(_borrowAsset).safeTransferFrom(msg.sender, _lender, _borrowTokens). It does not first check that msg.sender has approved the CreditLine contract to spend _borrowAsset. If the liquidator forgets to approve, the call reverts late (after oracle lookup, collateralRatio check, etc.), wasting gas. Additionally, some tokens (USDT) require allowance=0 before approve, causing the liquidator to fail repeatedly. Recommend: implement a try-approve helper or document the approval requirement clearly.",
+      "files": ["src/contracts/CreditLine/CreditLine.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: implement a permit-style approval, or document the approval requirement, or use a withdraw-from-savings-account pattern that bypasses ERC20 approval."
+    },
+    {
+      "id": "F-130.10",
+      "title": "AaveYield misspell external function name — calls fail silently, losing yield accrual",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AaveYield (referenced in PoolFactory's strategy registry) has a misspelled external function name (per finding M-42). Calls to the misspelled function revert, causing the SavingsAccount's deposit/withdraw into AaveYield to revert. The user cannot deposit into the strategy, losing yield. Recommend: rename to match the IYield interface, or document the function name carefully.",
+      "files": ["src/contracts/yield/AaveYield.sol (referenced)"],
+      "cwe": "CWE-1006",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-42. Recommended fix: rename the misspelled function to match IYield interface."
+    }
+  ],
+  "links": [
+    {"src": "S-130.4", "dst": "F-130.1", "kind": "in-project", "note": "PriceOracle direction is ambiguous; CreditLine._borrowTokensToLiquidate uses the ratio directly, causing direction-related mis-pricing."},
+    {"src": "S-130.1", "dst": "F-130.2", "kind": "in-project", "note": "CreditLine.liquidate refunds excess ETH to the liquidator, but if the oracle direction is wrong, the liquidator overpays and the excess is locked."},
+    {"src": "S-130.5", "dst": "F-130.3", "kind": "in-project", "note": "NoYield.emergencyWithdraw uses uninitialized `received`, transferring 0 to the admin and leaving funds stuck."},
+    {"src": "S-130.2", "dst": "F-130.4", "kind": "in-project", "note": "PoolFactory has no ETH retrieval path; ETH sent to PoolFactory during pool creation with borrowAsset == address(0) is permanently locked."},
+    {"src": "S-130.2", "dst": "F-130.5", "kind": "in-project", "note": "Pool.withdrawBorrowedAmount does not check elapsed time, allowing the borrower to withdraw as soon as minBorrowFraction is reached."},
+    {"src": "S-130.2", "dst": "F-130.6", "kind": "in-project", "note": "Pool/Extension voting power uses current ERC20 balance, which can be flashloaned to manipulate margin call extensions."},
+    {"src": "S-130.3", "dst": "F-130.7", "kind": "in-project", "note": "SavingsAccount.withdrawFrom does not verify the actual amount received from the strategy, causing silent fund loss when the strategy returns less than expected."},
+    {"src": "S-130.2", "dst": "F-130.8", "kind": "in-project", "note": "PoolFactory allows pools with no default strategy, causing depositFromSavingsAccount to revert."},
+    {"src": "S-130.1", "dst": "F-130.9", "kind": "in-project", "note": "CreditLine.liquidate does not verify ERC20 allowance before safeTransferFrom, wasting gas on revert when the liquidator forgot to approve."},
+    {"src": "S-130.3", "dst": "F-130.10", "kind": "in-project", "note": "AaveYield has a misspelled external function, causing SavingsAccount's deposit/withdraw to revert and lose yield accrual."}
+  ]
+}

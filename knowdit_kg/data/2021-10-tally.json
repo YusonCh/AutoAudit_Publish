@@ -1,0 +1,190 @@
+{
+  "_trace": {
+    "project": "2021-10-tally",
+    "audit_date": "2021-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol", "lines": 263, "purpose": "Swap router: fills 0x API quotes with fee. swapFee is up to 1/SWAP_FEE_DIVISOR=1e5 = 0.001%. minimumAmountReceived checked against boughtERC20Amount BEFORE fee deduction. NonReentrant. whenNotPaused."},
+      {"path": "c4_data/contracts/2021-10-tally/src/contracts/governance/EmergencyGovernable.sol", "lines": 64, "purpose": "Two-tier governance: onlyTimelock (governor's timelock) and onlyTimelockOrEmergencyGovernance (timelock OR emergency governance address)."},
+      {"path": "c4_data/contracts/2021-10-tally/src/contracts/governance/EmergencyPausable.sol", "lines": 26, "purpose": "Pausable pattern with emergency governance."},
+      {"path": "c4_data/contracts/2021-10-tally/src/contracts/utils/Math.sol", "lines": 20, "purpose": "Math helpers: subOrZero to prevent underflow."}
+    ],
+    "key_architecture_observations": [
+      "Swap is a 0x-API quote filler. swapFee up to 100% (SWAP_FEE_DIVISOR=100_000).",
+      "CRITICAL: minimumAmountReceived is checked against boughtERC20Amount (before fee) but fee is deducted before transfer. Effective user receives = boughtERC20Amount * (1 - fee). If user expects to receive minimumAmountReceived, they get less.",
+      "feeRecipient can be set to address(0) which prevents fee withdrawal. SweepFees also reverts if feeRecipient is 0. Funds are stuck.",
+      "safeIncreaseAllowance on zrxAllowanceTarget — this is dangerous if the 0x contract is malicious (allows arbitrary spending up to approved amount).",
+      "swapByQuote is nonReentrant but uses msg.value which can be redirected by zrxTo (delegatecall to attacker).",
+      "EmergencyGovernable: governor() requires owner to implement TimelockGovernorWithEmergencyGovernance. If owner is set to a non-implementer, onlyTimelock and onlyTimelockOrEmergencyGovernance will revert forever — bricking the contract."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-219.1",
+      "name": "Swap Router (0x Quote Filler)",
+      "category": "Dexes",
+      "definition": "A swap router that fills 0x-API quotes on behalf of users, charging a governable swap fee (up to 1%). Supports ETH and ERC20 sales.",
+      "description": "Swap.sol (263 lines). swapByQuote(zrxSellTokenAddress, amountToSell, zrxBuyTokenAddress, minimumAmountReceived, zrxAllowanceTarget, zrxTo, zrxData, deadline). Calls zrxTo with calldata and msg.value. Deducts swap fee from bought amount. Transfer leftover back. SafeERC20 for tokens.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol"],
+      "purpose": "Provide a 0x quote filler with fee",
+      "key_functions": ["swapByQuote()", "fillZrxQuote()", "setSwapFee()", "setFeeRecipient()", "sweepFees()"],
+      "invariants": ["user receives >= minimumAmountReceived * (1 - fee)"],
+      "external_calls": ["zrxTo.call", "ERC20.safeTransferFrom", "ERC20.safeTransfer"]
+    },
+    {
+      "id": "S-219.2",
+      "name": "Emergency Governance",
+      "category": "Services",
+      "definition": "Two-tier governance: timelock for normal changes, emergency governance for pausing. Owner must implement TimelockGovernorWithEmergencyGovernance interface.",
+      "description": "EmergencyGovernable.sol (64 lines) + EmergencyPausable.sol (26 lines). onlyTimelock modifier requires msg.sender == governor().timelock(). onlyTimelockOrEmergencyGovernance allows either timelock or emergency governance.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/governance/EmergencyGovernable.sol", "c4_data/contracts/2021-10-tally/src/contracts/governance/EmergencyPausable.sol"],
+      "purpose": "Two-tier governance with emergency pause",
+      "key_functions": ["transferOwnership()"],
+      "invariants": ["owner must be TimelockGovernorWithEmergencyGovernance"],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-219.1",
+      "title": "minimumAmountReceived checked against pre-fee amount, not post-fee",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "In swapByQuote, minimumAmountReceived is checked against boughtERC20Amount (line 142-152), but fee is deducted from boughtERC20Amount before transfer (line 155-156). User receives boughtERC20Amount * (1 - fee). If fee is 1%, user receives 99% of minimumAmountReceived, not 100%.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (lines 142-156)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: check minimumAmountReceived against post-fee amount."
+    },
+    {
+      "id": "F-219.2",
+      "title": "feeRecipient = address(0) locks all swap fees",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "If feeRecipient is set to address(0), sweepFees() (line 200+) reverts on transfer. All swap fees are stuck in the contract. No way to recover.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: always allow sweep to any address."
+    },
+    {
+      "id": "F-219.3",
+      "title": "safeIncreaseAllowance to zrxAllowanceTarget — arbitrary spending if 0x contract is malicious",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "safeIncreaseAllowance(zrxAllowanceTarget, amountToSell) (line 131). The 0x allowanceTarget is user-provided. If 0x infrastructure is compromised or this is a malicious contract, all approved tokens can be drained.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (line 131)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: hardcode 0x allowanceTarget."
+    },
+    {
+      "id": "F-219.4",
+      "title": "emergencyGovernance owner type assumption — bricking risk",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "EmergencyGovernable.onlyTimelock calls governor().timelock(). If owner doesn't implement TimelockGovernorWithEmergencyGovernance, the call reverts forever. Setting owner to a non-implementer bricks all onlyTimelock functions.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/governance/EmergencyGovernable.sol (lines 32-38)"],
+      "cwe": "CWE-665",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: check interface support on transferOwnership."
+    },
+    {
+      "id": "F-219.5",
+      "title": "swapByQuote unsafe ETH transfer via zrxTo",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "zrxTo.call{value: ethAmount}(zrxData) (line 212). The zrxTo contract can be a malicious contract that re-enters swapByQuote. nonReentrant protects against same-contract re-entry but not cross-function re-entry.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (line 212)"],
+      "cwe": "CWE-841",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: use checked external call."
+    },
+    {
+      "id": "F-219.6",
+      "title": "refunded ETH also charged swap fee",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "fillZrxQuote refunds ETH from 0x protocol fees. The swapByQuote function charges swap fee on this refund too (line 172). User pays more fee than expected for 0x protocol fee refunds.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (line 172)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Won't fix (by design)."
+    },
+    {
+      "id": "F-219.7",
+      "title": "deadline check uses block.timestamp — miner manipulation",
+      "severity": "Low",
+      "category": "Block Manipulation",
+      "summary": "block.timestamp <= deadline check (line 117). Miners can manipulate block.timestamp by ~15 seconds, allowing deadline extension.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (line 117)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Won't fix (acceptable)."
+    },
+    {
+      "id": "F-219.8",
+      "title": "zrxData not validated — arbitrary call execution",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "zrxData is user-provided calldata passed to zrxTo.call. No validation that zrxData corresponds to the quote. A malicious user can craft zrxData that calls an attacker function on zrxTo, draining contract balance.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (line 212)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: validate zrxData structure."
+    },
+    {
+      "id": "F-219.9",
+      "title": "amountToSell not enforced — quote can drain more than specified",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "amountToSell is passed but not enforced. zrxData can encode a different sell amount. User pays for `amountToSell` but the actual sell amount comes from zrxData.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: enforce amountToSell via balance check."
+    },
+    {
+      "id": "F-219.10",
+      "title": "safeApprove(zrxAllowanceTarget, 0) to reset — USDT incompatibility",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "safeApprove(zrxAllowanceTarget, 0) (line 184) reverts for tokens that don't allow approving to 0 (USDT-style). Approval reset fails, leaving dangling allowances.",
+      "files": ["c4_data/contracts/2021-10-tally/src/contracts/swap/Swap.sol (line 184)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: use forceApprove or OpenZeppelin v5."
+    }
+  ],
+  "links": [
+    {"src": "S-219.1", "dst": "F-219.1", "kind": "in-project", "note": "minimumAmountReceived is pre-fee, user gets less than expected."},
+    {"src": "S-219.1", "dst": "F-219.2", "kind": "in-project", "note": "feeRecipient=0 locks all fees."},
+    {"src": "S-219.1", "dst": "F-219.3", "kind": "in-project", "note": "safeIncreaseAllowance trusts 0x contract."},
+    {"src": "S-219.2", "dst": "F-219.4", "kind": "in-project", "note": "EmergencyGovernable reverts if owner doesn't implement interface."},
+    {"src": "S-219.1", "dst": "F-219.5", "kind": "in-project", "note": "zrxTo.call can re-enter other functions."},
+    {"src": "S-219.1", "dst": "F-219.6", "kind": "in-project", "note": "ETH refunds also charged swap fee."},
+    {"src": "S-219.1", "dst": "F-219.7", "kind": "in-project", "note": "block.timestamp deadline manipulation."},
+    {"src": "S-219.1", "dst": "F-219.8", "kind": "in-project", "note": "zrxData not validated, arbitrary call."},
+    {"src": "S-219.1", "dst": "F-219.9", "kind": "in-project", "note": "amountToSell not enforced."},
+    {"src": "S-219.1", "dst": "F-219.10", "kind": "in-project", "note": "safeApprove(0) fails for USDT."}
+  ]
+}

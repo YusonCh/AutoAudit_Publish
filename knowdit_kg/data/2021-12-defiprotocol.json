@@ -1,0 +1,251 @@
+{
+  "semantics": [
+    {
+      "id": "S-129.1",
+      "name": "Weighted Basket Token with Dynamic Index (ibRatio)",
+      "category": "Dexes",
+      "definition": "An upgradeable ERC20 (ERC20Upgradeable) tracking a weighted basket of underlying ERC20 tokens. Each basket maintains an ibRatio (index basket ratio) that represents the relative value of one basket share in terms of underlying tokens. Mint/burn pull/push proportional underlying amounts based on current ibRatio and weights.",
+      "description": "Basket.sol inherits ERC20Upgradeable and ReentrancyGuard. mint/burn call handleFees() which accrues time-based license fees to the publisher and owner, and updates ibRatio. pullUnderlying/pushUnderlying iterate the tokens[] and weights[] arrays, transferring proportional amounts (amount * weights[i] * ibRatio / BASE / BASE). The publisher (via timelock) can change publisher, licenseFee, maxSupply, and rebalance weights via an auction.",
+      "files": [
+        "src/contracts/contracts/Basket.sol",
+        "src/contracts/contracts/interfaces/IBasket.sol"
+      ],
+      "purpose": "Provide a weighted, dynamic basket ERC20 with publisher-controlled rebalancing",
+      "key_functions": [
+        "initialize()",
+        "mint()",
+        "mintTo()",
+        "burn()",
+        "handleFees()",
+        "pullUnderlying()",
+        "pushUnderlying()",
+        "publishNewIndex()",
+        "setNewWeights()"
+      ],
+      "invariants": [
+        "totalSupply() <= maxSupply after each mint",
+        "ibRatio reflects accrued fees",
+        "weights sum / token count is consistent with tokens[]"
+      ],
+      "external_calls": ["Auction", "Factory", "Underlying ERC20 tokens"]
+    },
+    {
+      "id": "S-129.2",
+      "name": "Auction-Based Weight Rebalancing",
+      "category": "Dexes",
+      "definition": "A two-step auction mechanism that allows the publisher to swap one weighted basket composition for another. A bonder locks basket tokens to settle the auction, providing the new underlying token set and receiving the old composition in return.",
+      "description": "Auction.sol is a nonReentrant contract tied to one basket. startAuction() sets auctionOngoing=true and records auctionStart. bondForRebalance() transfers bondAmount = totalSupply / bondPercentDiv from the bonder. settleAuction() can only be called by auctionBonder within ONE_DAY of bondTimestamp. It transfers inputTokens from the bonder to the basket, transfers outputTokens from the basket to the bonder, then computes newRatio = auctionMultiplier * ibRatio - (bondBlock - auctionStart) * BASE / auctionDecrement. setNewWeights replaces tokens/weights with the pending weights.",
+      "files": [
+        "src/contracts/contracts/Auction.sol",
+        "src/contracts/contracts/interfaces/IAuction.sol"
+      ],
+      "purpose": "Enable atomic rebalancing of basket composition via a bonder-mediated auction",
+      "key_functions": [
+        "startAuction()",
+        "killAuction()",
+        "bondForRebalance()",
+        "settleAuction()",
+        "bondBurn()",
+        "addBounty()",
+        "withdrawBounty()"
+      ],
+      "invariants": [
+        "Only bonder may call settleAuction",
+        "bondBurn requires bondTimestamp + ONE_DAY <= block.timestamp",
+        "settleAuction requires bondTimestamp + ONE_DAY > block.timestamp (opposite of bondBurn)",
+        "newRatio >= pendingWeights.minIbRatio"
+      ],
+      "external_calls": ["Basket (setNewWeights, updateIBRatio, deleteNewIndex, auctionBurn)", "Underlying ERC20 tokens"]
+    },
+    {
+      "id": "S-129.3",
+      "name": "Publisher + Owner Fee Split with Time-Based Accrual",
+      "category": "Services",
+      "definition": "A fee mechanism where each basket mints a share of new tokens to the publisher and to the factory owner on every mint/burn, proportional to the elapsed time since lastFee and the configured licenseFee.",
+      "description": "Basket.handleFees() calculates feePct = timeDiff * licenseFee / ONE_YEAR (line 140), then fee = startSupply * feePct / (BASE - feePct) (line 141). It mints fee * (BASE - factory.ownerSplit()) / BASE to the publisher and fee * factory.ownerSplit() / BASE to the factory owner. The publisher can be changed via changePublisher (2-step timelock, 1 day). licenseFee can be changed via changeLicenseFee (2-step timelock).",
+      "files": [
+        "src/contracts/contracts/Basket.sol",
+        "src/contracts/contracts/interfaces/IFactory.sol"
+      ],
+      "purpose": "Accrue ongoing licensing fees to the publisher and protocol owner on every mint/burn",
+      "key_functions": [
+        "handleFees()",
+        "changePublisher()",
+        "changeLicenseFee()"
+      ],
+      "invariants": [
+        "lastFee is updated to block.timestamp after each handleFees",
+        "publisher change and licenseFee change both require 1-day timelock"
+      ],
+      "external_calls": ["Factory (ownerSplit, minLicenseFee)"]
+    },
+    {
+      "id": "S-129.4",
+      "name": "Factory for Basket + Auction Deployment",
+      "category": "Services",
+      "definition": "A factory that deploys new Basket and Auction contracts in pairs. Holds protocol-level configuration including bondPercentDiv, auctionMultiplier, auctionDecrement, ownerSplit, and minLicenseFee.",
+      "description": "Factory.sol is the deployment entry point. deployBasket/createBasket creates a Basket and Auction, links them via initialization calls, and registers them. The factory owner is a multisig (per deployment). ownerSplit and minLicenseFee affect every basket's fee split. bondPercentDiv determines bondAmount = totalSupply / bondPercentDiv.",
+      "files": [
+        "src/contracts/contracts/Factory.sol",
+        "src/contracts/contracts/interfaces/IFactory.sol"
+      ],
+      "purpose": "Deploy and configure new Basket + Auction pairs",
+      "key_functions": [
+        "deployBasket()",
+        "createBasket()"
+      ],
+      "invariants": [
+        "Each basket has exactly one auction tied to it",
+        "Factory ownerSplit + publisher share = 100%"
+      ],
+      "external_calls": ["Basket.initialize()", "Auction.initialize()"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-129.1",
+      "title": "Auction.settleAuction transfers arbitrary amounts based on user-supplied inputWeights/outputWeights — bonder can drain basket",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "settleAuction (line 88-94) loops over inputTokens and calls safeTransferFrom(msg.sender, address(basket), inputWeights[i]) and then safeTransferFrom(address(basket), msg.sender, outputWeights[i]). The bonder chooses the input/output arrays and weights. While there is a minIbRatio check at line 102, there is no check that the weights sum to the basket's expected total or that the bonder is not providing fictitious output tokens. A bonder can craft inputTokens containing low-decimal or worthless tokens, with high weights, and receive genuine basket tokens as output. Combined with the publisher submitting favorable minIbRatio, the bonder drains the basket.",
+      "files": ["src/contracts/contracts/Auction.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-149, M-170. Recommended fix: verify input tokens match pendingTokens[] and weights match pendingWeights[] before transfers."
+    },
+    {
+      "id": "F-129.2",
+      "title": "Basket.handleFees divides by (BASE - feePct) — DoS revert when feePct >= BASE",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Basket.handleFees (line 141) computes fee = startSupply * feePct / (BASE - feePct). When feePct approaches or equals BASE (1e18), the denominator becomes 0 or wraps. feePct = timeDiff * licenseFee / ONE_YEAR. If licenseFee is set to a value approaching 1e18 (the maximum representable fraction) and timeDiff accumulates beyond ONE_YEAR, feePct can equal or exceed BASE. The mint/burn call then reverts, permanently DoSing the basket until licenseFee is reduced. Combined with the fact that changeLicenseFee requires a 1-day timelock, this is a DoS attack surface for hostile publishers.",
+      "files": ["src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-14, H-145. Recommended fix: cap timeDiff at ONE_YEAR (or at licenseFee/BASE blocks), or use a fee accrual accumulator pattern."
+    },
+    {
+      "id": "F-129.3",
+      "title": "auctionBurn computes newIbRatio = ibRatio * startSupply / (startSupply - amount) — division by zero and reverse griefing",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Basket.auctionBurn (line 126) computes newIbRatio = ibRatio * startSupply / (startSupply - amount). When amount == startSupply (bonder burns their full bond), the denominator becomes zero. Solidity 0.8.7 will revert on division by zero, DoSing bondBurn. Additionally, when amount > startSupply / 2 (out of normal range), newIbRatio can grow arbitrarily large, distorting the basket ratio and locking subsequent mint/burn operations. The function does not validate amount < startSupply before computing.",
+      "files": ["src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-144. Recommended fix: require(amount < startSupply) at the top of auctionBurn."
+    },
+    {
+      "id": "F-129.4",
+      "title": "changePublisher/changeLicenseFee pending state can be reused after timelock without re-submission — front-run slip",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "changePublisher (line 168) and changeLicenseFee (line 187) set pendingPublisher/pendingLicenseFee without resetting the timestamp when a different value is submitted. If the publisher submits the same pending value twice (or via different path) within the 1-day window, the timelock check passes. A publisher can queue value A, wait 1 day, queue value B, then immediately apply value A again by re-submitting the original value — bypassing the 1-day wait on value B. Recommend: reset timestamp on each new pending submission, or require pending value to be cleared on submission of a different value.",
+      "files": ["src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-362",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-10, M-12. Recommended fix: when pending is overwritten, also reset timestamp."
+    },
+    {
+      "id": "F-129.5",
+      "title": "settleAuction uses inputWeights/outputWeights as raw amounts — bonder can pass absurdly large values, sandwiching mint operations",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "settleAuction transfers inputWeights[i] units of inputTokens[i] from msg.sender (bonder) to the basket. There is no check that inputWeights[i] matches the pending weights[] or that the bonder actually owns those tokens at the time of transfer. A bonder can supply tokens from another basket's pool (if they happen to share tokens) and drain the target basket. Additionally, after settleAuction, the basket.setNewWeights/auctionMultiplier shifts cause downstream mint/burn to compute distorted ibRatio. Recommend: verify inputTokens[] and inputWeights[] match pendingWeights[] exactly.",
+      "files": ["src/contracts/contracts/Auction.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-149, M-170. Recommended fix: derive amounts from pendingWeights, not user input."
+    },
+    {
+      "id": "F-129.6",
+      "title": "mint/burn do not check ERC20 return values — assume safeERC20 covers it but pullUnderlying uses IERC20 (not safe)",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Basket.pullUnderlying (line 288-294) calls IERC20(tokens[i]).safeTransferFrom (the SafeERC20 wrapper from OZ). However, when an underlying token is non-standard (e.g., USDT which returns nothing on success), SafeERC20 handles this — but the line 291 require(tokenAmount > 0) does not catch tokens that silently fail transfer. The pushUnderlying (line 284) uses safeTransfer. If a token blacklists the basket, pushUnderlying reverts and the user cannot exit. Recommend: verify transfer success via balance-delta.",
+      "files": ["src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-141, M-146. Recommended fix: use balance-delta accounting for both push and pull."
+    },
+    {
+      "id": "F-129.7",
+      "title": "mintTo can mint when totalSupply + amount overflows uint256 (revert DoS) — maxSupply is unbounded uint256",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Basket.mintTo (line 91-106) computes startSupply + amount and requires it <= maxSupply. maxSupply is uint256 (line 22). If startSupply + amount > uint256 max (extremely unlikely but possible during fee accrual via handleFees), the require reverts. Additionally, maxSupply is set in initialize and only changed via setNewMaxSupply (line 196-212) which requires newMaxSupply > totalSupply(). A publisher can DoS new minting by setting newMaxSupply too low (since publisher controls the timelock). Recommend: enforce maxSupply > totalSupply + amount.",
+      "files": ["src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-169. Recommended fix: require newMaxSupply > totalSupply() AND require maxSupply - totalSupply() >= amount in setNewMaxSupply."
+    },
+    {
+      "id": "F-129.8",
+      "title": "Auction.settleAuction time-bound uses `>` while bondBurn uses `<=` — boundary inconsistency",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Auction.settleAuction (line 83) checks bondTimestamp + ONE_DAY > block.timestamp (require this is true). Auction.bondBurn (line 124) checks bondTimestamp + ONE_DAY <= block.timestamp. Together they form a strict boundary: settleAuction works exactly until bondTimestamp + ONE_DAY, after which bondBurn works. If a transaction is mined at bondTimestamp + ONE_DAY exactly, settleAuction would revert (since equality makes > false) and bondBurn would succeed. This creates a one-block window where neither can be called by the bonder (settleAuction reverts, bondBurn succeeds but burns the bond). Recommend: align the boundary (use > or >= consistently).",
+      "files": ["src/contracts/contracts/Auction.sol"],
+      "cwe": "CWE-697",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use consistent boundary; preferably require(bondTimestamp + ONE_DAY >= block.timestamp) for settleAuction and require(bondTimestamp + ONE_DAY < block.timestamp) for bondBurn, or document the boundary."
+    },
+    {
+      "id": "F-129.9",
+      "title": "Factory.ownerSplit + licenseFee can be set to amounts that cause handleFees fee to exceed mint amount",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Factory.ownerSplit() (line 145) and Basket.licenseFee (line 25) are independently configurable. The fee accrual in handleFees computes fee = startSupply * feePct / (BASE - feePct). If licenseFee is set very high (close to 1e18) and timeDiff is large, the computed fee can exceed startSupply. In that case, _mint(publisher, fee) (line 144-145) reverts because totalSupply would exceed maxSupply (or simply because the math wraps). Additionally, the publisher's share of fee can exceed the actual fee amount after rounding, leaving the basket with negative effective fees. Recommend: cap the fee or use a bounded accrual.",
+      "files": [
+        "src/contracts/contracts/Basket.sol",
+        "src/contracts/contracts/Factory.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: cap fee to startSupply * 0.5 or similar safety bound, or use linear per-block accrual with overflow check."
+    },
+    {
+      "id": "F-129.10",
+      "title": "approveUnderlying uses safeApprove(0) then safeApprove(max) — front-runnable approve race",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "Basket.approveUnderlying (line 274-279) calls safeApprove(spender, 0) followed by safeApprove(spender, type(uint256).max). This two-step pattern is intended to reset allowances for tokens like USDT that require allowance=0 before changing. However, between the two calls, a malicious actor can front-run with a transferFrom that consumes the 0-allowance (which then succeeds because allowance is 0 from OZ 0.8.x logic). Recommend: use forceApprove (OZ 0.8.x) or accept the race for tokens that require the reset.",
+      "files": ["src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-141. Recommended fix: use forceApprove or only call safeApprove when necessary."
+    }
+  ],
+  "links": [
+    {"src": "S-129.2", "dst": "F-129.1", "kind": "in-project", "note": "Auction.settleAuction transfers arbitrary amounts based on bonder-supplied input/output weights, allowing the bonder to drain the basket."},
+    {"src": "S-129.3", "dst": "F-129.2", "kind": "in-project", "note": "Basket.handleFees divides by (BASE - feePct), reverting when feePct approaches BASE due to long timeDiff."},
+    {"src": "S-129.1", "dst": "F-129.3", "kind": "in-project", "note": "Basket.auctionBurn divides by (startSupply - amount), reverting when amount equals startSupply."},
+    {"src": "S-129.3", "dst": "F-129.4", "kind": "in-project", "note": "Basket.changePublisher/changeLicenseFee pending state can be re-applied without re-submission, bypassing the 1-day timelock."},
+    {"src": "S-129.2", "dst": "F-129.5", "kind": "in-project", "note": "Auction.settleAuction allows bonder to provide arbitrary inputTokens/outputWeights, enabling sandwich attacks on mint operations."},
+    {"src": "S-129.1", "dst": "F-129.6", "kind": "in-project", "note": "Basket.pullUnderlying does not verify the actual transferred balance via balance-delta, allowing silent failures for non-standard tokens."},
+    {"src": "S-129.1", "dst": "F-129.7", "kind": "in-project", "note": "Basket.mintTo checks startSupply + amount <= maxSupply, reverting on uint256 overflow and allowing publisher DoS via setNewMaxSupply."},
+    {"src": "S-129.2", "dst": "F-129.8", "kind": "in-project", "note": "Auction.settleAuction and Auction.bondBurn have inconsistent time-bound checks (> vs <=)."},
+    {"src": "S-129.3", "dst": "F-129.9", "kind": "in-project", "note": "Basket.handleFees fee can exceed startSupply, causing _mint to revert, when licenseFee is high and timeDiff is large."},
+    {"src": "S-129.1", "dst": "F-129.10", "kind": "in-project", "note": "Basket.approveUnderlying uses safeApprove(0) + safeApprove(max) pattern, exposing a front-run race on USDT-like tokens."}
+  ]
+}

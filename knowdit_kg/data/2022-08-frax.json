@@ -1,0 +1,203 @@
+{
+  "semantics": [
+    {
+      "id": "S-153.1",
+      "name": "FraxlendPairCore (Lending Market with Variable Interest)",
+      "category": "Lending",
+      "definition": "A lending pair (Fraxlend) that allows users to supply an asset and borrow against collateral. Interest rate is variable based on utilization (kinked model). Each pair has its own collateral and borrow tokens.",
+      "description": "FraxlendPairCore.sol is the main lending pair contract. deposit supplies liquidity and receives fToken shares (interest-bearing). withdraw redeems shares for underlying. borrowAsset borrows against collateral. addInterest accrues interest and updates the rate. liquidate and liquidateClean handle underwater positions. The pair has a maturity date; borrowers cannot borrow after maturity.",
+      "files": [
+        "src/src/contracts/FraxlendPairCore.sol",
+        "src/src/contracts/FraxlendPair.sol (referenced)",
+        "src/src/contracts/FraxlendPairDeployer.sol (referenced)",
+        "src/src/contracts/LendingRate.sol (referenced)"
+      ],
+      "purpose": "Provide variable-rate lending with kinked interest model and maturity",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "borrowAsset()",
+        "addCollateral()",
+        "removeCollateral()",
+        "repayAsset()",
+        "liquidate()",
+        "liquidateClean()",
+        "addInterest()"
+      ],
+      "invariants": [
+        "totalBorrow shares track pro-rata debt",
+        "Interest accrues monotonically per block",
+        "After maturity, no new borrows allowed"
+      ],
+      "external_calls": ["Collateral token (ERC20)", "Borrow token (ERC20)", "Interest rate oracle"]
+    },
+    {
+      "id": "S-153.2",
+      "name": "Fraxlend Whitelist",
+      "category": "Services",
+      "definition": "An optional whitelist of lenders/borrowers for a Fraxlend pair. Only whitelisted addresses can deposit or borrow.",
+      "description": "FraxlendPair allows the admin to enable whitelist mode. When enabled, only addresses in the whitelist can deposit, withdraw (sometimes), borrow, or repay. The whitelist is updated via addToWhitelist/removeFromWhitelist.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "purpose": "Restrict access to lenders/borrowers per pair",
+      "key_functions": ["addToWhitelist()", "removeFromWhitelist()", "isWhitelisted()"],
+      "invariants": ["WhitelistEnabled => action restricted to whitelist"],
+      "external_calls": []
+    },
+    {
+      "id": "S-153.3",
+      "name": "FraxlendPairDeployer (CREATE2 Factory)",
+      "category": "Services",
+      "definition": "A factory that deploys new FraxlendPair contracts via CREATE2 with a salt. The salt determines the pair address.",
+      "description": "FraxlendPairDeployer.deployPair uses CREATE2 with the pair config hash as salt. The factory can also set the creation code used for deployment. setCreationCode is admin-only.",
+      "files": ["src/src/contracts/FraxlendPairDeployer.sol (referenced)"],
+      "purpose": "Provide CREATE2-based deployment of Fraxlend pairs",
+      "key_functions": ["deployPair()", "setCreationCode()"],
+      "invariants": ["Salt = keccak256(config)"],
+      "external_calls": ["FraxlendPair implementation"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-153.1",
+      "title": "Oracle price could not be fresh — stale price in interest rate",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore reads the interest rate oracle without checking updatedAt or staleness. A stale rate from the oracle (e.g., when the oracle is paused) is used, leading to wrong interest accrual. Recommend: check updatedAt and heartbeat.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-179. Recommended fix: check updatedAt + heartbeat."
+    },
+    {
+      "id": "F-153.2",
+      "title": "Insecure cast and lack of checks lead to unexpected rate per sec",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore casts a uint256 rate to uint64 (rate per sec) without checking overflow. For large rates, the cast truncates, resulting in an unexpected rate. Subsequent interest accrual uses the truncated rate, allowing borrowers to pay less interest than expected. Recommend: use uint128 or revert on overflow.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-73. Recommended fix: revert on overflow."
+    },
+    {
+      "id": "F-153.3",
+      "title": "Wrong salt computation in FraxlendPairDeployer — same address for different pairs",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairDeployer.deployPair computes the salt incorrectly (e.g., uses only part of the config). Two different configs can produce the same salt, leading to address collision. The second deployment fails or overwrites the first. Recommend: include full config in the salt.",
+      "files": ["src/src/contracts/FraxlendPairDeployer.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-75. Recommended fix: hash full config."
+    },
+    {
+      "id": "F-153.4",
+      "title": "Denial of service in globalPause by wrong logic — pair permanently stuck",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "FraxlendPair's globalPause logic has a bug (e.g., reverts on every call due to wrong condition). Once triggered, no admin can unpause the pair. All lender/borrower activity is blocked. Recommend: audit globalPause logic and add a separate unpause function.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-76. Recommended fix: fix globalPause; add unpause."
+    },
+    {
+      "id": "F-153.5",
+      "title": "FraxlendPair.sol is not fully EIP-4626 compliant — wrong preview functions",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore's deposit/withdraw preview functions (previewDeposit, previewMint, previewWithdraw, previewRedeem) do not match the actual behavior. Off-chain integrations relying on the previews get wrong estimates, leading to failed transactions or unexpected losses. Recommend: audit preview functions and align with EIP-4626.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-79. Recommended fix: align with EIP-4626."
+    },
+    {
+      "id": "F-153.6",
+      "title": "Whitelist lender can prevent liquidation by removing all other lenders from whitelist",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "When whitelist is enabled, only whitelisted lenders can liquidate. A whitelisted lender can grief by removing all other lenders from the whitelist (or front-running their liquidations), then refusing to liquidate themselves. The borrower's position is never liquidated, and bad debt accumulates. Recommend: allow liquidators from non-whitelist (or remove whitelist on liquidate).",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-80. Recommended fix: bypass whitelist for liquidation."
+    },
+    {
+      "id": "F-153.7",
+      "title": "Borrower can game variable interest rate if they are sole borrower",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore's interest rate is based on utilization. When there is only one borrower, the borrower can manipulate utilization by borrowing and repaying in the same block (if addInterest is not called), affecting their interest. Recommend: enforce addInterest per block.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-82. Recommended fix: enforce addInterest per block."
+    },
+    {
+      "id": "F-153.8",
+      "title": "penaltyRate can be applied retroactively to time before maturity",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore applies penaltyRate when a borrower repays after maturity. However, the penalty is computed against the entire debt including interest accrued before maturity, effectively applying the penalty retroactively to pre-maturity periods. Recommend: apply penalty only to post-maturity interest.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-84, M-111. Recommended fix: apply penalty only post-maturity."
+    },
+    {
+      "id": "F-153.9",
+      "title": "liquidateClean does not mark off bad debt from borrower — last borrower loses",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore.liquidateClean liquidates a borrower but does not zero out userBorrowShares after a clean liquidation (where the borrower's collateral is insufficient to cover the debt). The next lender who withdraws absorbs the bad debt, because the totalBorrow shares track more debt than the actual outstanding. Recommend: clear userBorrowShares after liquidateClean.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-112. Recommended fix: clear userBorrowShares."
+    },
+    {
+      "id": "F-153.10",
+      "title": "liquidate does not mark off bad debt — last lender to withdraw loses",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FraxlendPairCore.liquidate does not zero out userBorrowShares after liquidation when the borrower's collateral is insufficient. The remaining debt shares are tracked in totalBorrow, so subsequent withdraws by lenders are diluted by the bad debt. The last lender absorbs the loss. Recommend: track bad debt separately or clear shares on full liquidation.",
+      "files": ["src/src/contracts/FraxlendPairCore.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-141. Recommended fix: track bad debt separately."
+    }
+  ],
+  "links": [
+    {"src": "S-153.1", "dst": "F-153.1", "kind": "in-project", "note": "FraxlendPairCore does not check interest rate oracle staleness, using stale rates."},
+    {"src": "S-153.1", "dst": "F-153.2", "kind": "in-project", "note": "Rate per sec casting to uint64 truncates large values, leading to unexpected interest accrual."},
+    {"src": "S-153.3", "dst": "F-153.3", "kind": "in-project", "note": "FraxlendPairDeployer's salt computation can collide, preventing distinct pair deployments."},
+    {"src": "S-153.1", "dst": "F-153.4", "kind": "in-project", "note": "globalPause has a logic bug, allowing it to be triggered permanently and blocking all activity."},
+    {"src": "S-153.1", "dst": "F-153.5", "kind": "in-project", "note": "FraxlendPairCore's preview functions do not match actual behavior, breaking EIP-4626 compliance."},
+    {"src": "S-153.2", "dst": "F-153.6", "kind": "in-project", "note": "Whitelisted lenders can prevent liquidation by removing other lenders from whitelist."},
+    {"src": "S-153.1", "dst": "F-153.7", "kind": "in-project", "note": "Sole borrower can game interest rate by manipulating utilization in a single block."},
+    {"src": "S-153.1", "dst": "F-153.8", "kind": "in-project", "note": "penaltyRate applies retroactively to pre-maturity interest, over-charging the borrower."},
+    {"src": "S-153.1", "dst": "F-153.9", "kind": "in-project", "note": "liquidateClean does not zero out userBorrowShares, leaving bad debt to be absorbed by later borrowers."},
+    {"src": "S-153.1", "dst": "F-153.10", "kind": "in-project", "note": "liquidate does not zero out userBorrowShares, leaving bad debt to be absorbed by the last lender."}
+  ]
+}

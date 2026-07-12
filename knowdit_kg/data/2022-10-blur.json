@@ -1,0 +1,401 @@
+{
+  "_trace": {
+    "project": "2022-10-blur",
+    "audit_date": "2022-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol", "lines": 559, "purpose": "Core exchange: execute(), cancelOrder(), incrementNonce(), order validation, signature verification, funds transfer, token transfer, EIP712 domain separator, blockRange oracle check"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/ExecutionDelegate.sol", "lines": 127, "purpose": "Token transfer proxy: approvedContract modifier, revokedApproval mapping, ERC721/ERC1155/ERC20 transfer functions"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/PolicyManager.sol", "lines": 83, "purpose": "Policy whitelist management: addPolicy, removePolicy, isPolicyWhitelisted, EnumerableSet storage"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/matchingPolicies/StandardPolicyERC721.sol", "lines": 63, "purpose": "ERC721 matching policy: canMatchMakerAsk and canMatchMakerBid with all-order-field equality checks"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/matchingPolicies/StandardPolicyERC1155.sol", "lines": 63, "purpose": "ERC1155 matching policy: identical to ERC721 policy but returns hardcoded amount=1 instead of order.amount (H-01 bug)"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/lib/OrderStructs.sol", "lines": 38, "purpose": "Shared structs: Side enum, SignatureVersion enum, AssetType enum, Fee struct, Order struct (13 fields), Input struct (7 fields)"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/lib/EIP712.sol", "lines": 154, "purpose": "EIP712 order hashing: ORDER_TYPEHASH, ORACLE_ORDER_TYPEHASH, ROOT_TYPEHASH, _hashOrder (incorporates nonce), _hashToSign, _hashToSignOracle, _hashToSignRoot"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/lib/MerkleVerifier.sol", "lines": 59, "purpose": "Merkle tree verification: _computeRoot (with canonical ordering via a<b hashPair), _verifyProof, _hashPair, _efficientHash (assembly)"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/lib/ReentrancyGuarded.sol", "lines": 20, "purpose": "Reentrancy guard: contract-global reentrancyLock bool, reentrancyGuard modifier"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/lib/ERC1967Proxy.sol", "lines": 32, "purpose": "UUPS proxy: ERC1967Upgrade + Proxy pattern, _implementation() override"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IBlurExchange.sol", "lines": 39, "purpose": "IBlurExchange interface: execute, initialize, cancelOrder, incrementNonce, setters"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IExecutionDelegate.sol", "lines": 20, "purpose": "IExecutionDelegate interface: transferERC721/ERC1155/ERC20, revokeApproval, grantApproval, approveContract"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IPolicyManager.sol", "lines": 14, "purpose": "IPolicyManager interface: addPolicy, removePolicy, isPolicyWhitelisted, viewWhitelistedPolicies"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IMatchingPolicy.sol", "lines": 28, "purpose": "IMatchingPolicy interface: canMatchMakerAsk, canMatchMakerBid function signatures"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/test/TestBlurExchange.sol", "lines": 31, "purpose": "Test contract exposing internal functions as external: validateOrderParameters, canMatchOrders, validateSignatures"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/mocks/MockERC721.sol", "lines": 15, "purpose": "Mock ERC721: mint function using ERC721Enumerable"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/mocks/MockERC20.sol", "lines": 11, "purpose": "Mock ERC20: mint function using ERC20"},
+      {"path": "c4_data/contracts/2022-10-blur/src/contracts/mocks/MockERC1155.sol", "lines": 14, "purpose": "Mock ERC1155: mint function using ERC1155"},
+      {"path": "c4_data/reports/2022-10-blur.md (fetched from code4rena.com)", "lines": 1057, "purpose": "C4 audit report: H-01 (ERC1155 amount hardcoded to 1), M-01 (owner rugpull), 24 low/non-critical issues, 34 gas optimization findings"}
+    ],
+    "key_architecture_observations": [
+      "BlurExchange.execute() is the sole state-changing entry point (L128-175): it requires sell.side==Sell, hashes both orders with nonces, validates signatures, calls _canMatchOrders to determine price/tokenId/amount/assetType, then calls _executeFundsTransfer and _executeTokenTransfer BEFORE marking orders as filled (L164-165) — violates checks-effects-interactions pattern",
+      "ExecutionDelegate is a pure proxy: all transfer functions check `approvedContract` modifier (msg.sender must be in contracts[msg.sender]) AND `revokedApproval[from]==false` — these are two independent access controls that the owner controls separately (L73-126)",
+      "The nonce scheme is per-address (BlurExchange.nonces mapping, L72): incrementNonce() increments the user's nonce, invalidating ALL their existing orders since _hashOrder (EIP712.sol L84-110) encodes the nonce value. This is a blunt invalidation mechanism — no per-order cancellation needed",
+      "Order hashing incorporates nonce via abi.encode(nonce) appended after the struct encoding (EIP712.sol L107): `bytes.concat(abi.encode(ORDER_TYPEHASH, ...order fields...), abi.encode(nonce))`. Changing the nonce retroactively invalidates all previously-signed orders because their signature was over a different hash",
+      "Oracle authorization is only checked when order.expirationTime==0 (BlurExchange.sol L316-329): the oracle signs a hash of (orderHash, blockNumber) via _hashToSignOracle (EIP712.sol L139-153), with ORACLE_ORDER_TYPEHASH. The blockRange restricts how stale the oracle signature can be (L318)",
+      "Bulk signatures use a Merkle tree: the user signs a Merkle root of their orders (EIP712._hashToSignRoot uses ROOT_TYPEHASH), and the extraSignature contains the merklePath needed to prove the specific order is in that root (BlurExchange.sol L357-362)",
+      "PolicyManager stores whitelisted policies in an EnumerableSet.AddressSet (PolicyManager.sol L16): only whitelisted policies can be used as matchingPolicy in orders (BlurExchange._canMatchOrders L424, L428)",
+      "StandardPolicyERC1155 hardcodes amount=1 in both canMatchMakerAsk (L34) and canMatchMakerBid (L59) instead of using makerAsk.amount or takerAsk.amount — this is the H-01 critical bug"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-158.1",
+      "name": "BlurExchange",
+      "category": "NFT Marketplace",
+      "definition": "The core settlement contract of the Blur NFT marketplace. It accepts two orders (sell and buy), validates both EIP712 signatures (with optional oracle authorization for expirationTime==0 orders), delegates token transfer to ExecutionDelegate, transfers ETH/WETH fees and payment, and marks both orders as filled. It is UUPS-upgradeable and owned.",
+      "description": "BlurExchange is a decentralized NFT exchange that matches maker orders via on-chain execution. The exchange enforces that one order is a Sell (side==Sell) and the other is a Buy. Order validity is checked via: (1) trader != address(0), (2) not cancelledOrFilled, (3) listingTime < now < expirationTime (or expirationTime==0 for oracle-cancellable). Signatures are validated via ecrecover against the trader's address, with optional bulk Merkle proof or oracle co-signature for gasless listings. The contract global reentrancy lock prevents reentrancy across the entire execute() function. Only whitelisted matching policies (via PolicyManager) are allowed. WETH and ETH are supported as payment tokens; no other ERC20 tokens are accepted.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IBlurExchange.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/lib/EIP712.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/lib/ReentrancyGuarded.sol"
+      ],
+      "purpose": "Sole state-changing exchange logic: order matching, signature verification, funds transfer, token transfer, order invalidation",
+      "key_functions": [
+        "execute(Input sell, Input buy) — main entry point, reentrancyGuard + whenOpen modifiers, lines 128-175",
+        "_validateOrderParameters(Order, bytes32) — checks trader != 0, not cancelled/filled, settleable time window, lines 258-271",
+        "_validateSignatures(Input, bytes32) — calls _validateUserAuthorization and optionally _validateOracleAuthorization, lines 291-332",
+        "_validateUserAuthorization — ecrecover for Single or Merkle+Bulk signatures, lines 344-366",
+        "_validateOracleAuthorization — ecrecover oracle hash for expirationTime==0 orders, lines 375-393",
+        "_canMatchOrders(Order sell, Order buy) — calls whitelisted policy's canMatchMakerAsk or canMatchMakerBid, lines 416-434",
+        "_executeFundsTransfer(address seller, address buyer, address paymentToken, Fee[] fees, uint256 price) — transfers fees then net amount to seller, lines 444-460",
+        "_executeTokenTransfer(address collection, address from, address to, uint256 tokenId, uint256 amount, AssetType assetType) — calls executionDelegate, lines 525-542",
+        "_transferFees(Fee[] fees, address paymentToken, address from, uint256 price) — iterates fees array, transfers each, checks totalFee <= price, lines 469-487",
+        "_transferTo(address paymentToken, address from, address to, uint256 amount) — ETH via .transfer() or WETH via executionDelegate, lines 496-515",
+        "cancelOrder(Order) — sets cancelledOrFilled[hash] = true for msg.sender's order, lines 181-192",
+        "incrementNonce() — increments nonces[msg.sender], invalidating all existing orders, lines 207-210",
+        "_canSettleOrder(uint256 listingTime, uint256 expirationTime) — returns listingTime < block.timestamp && (expirationTime == 0 || block.timestamp < expirationTime), lines 278-284",
+        "_recover(bytes32 digest, uint8 v, bytes32 r, bytes32 s) — ecrecover wrapper with v==27||28 check, lines 401-409",
+        "_exists(address what) — assembly extcodesize check, lines 548-558"
+      ],
+      "invariants": [
+        "Exactly one order must have side == Sell and the other Buy (enforced by sell.side==Sell require at L134 and matching policy side check)",
+        "Orders can only be executed once — cancelledOrFilled is set atomically after all transfers succeed",
+        "Total fees can never exceed the order price (require at L482)",
+        "Only address(0) (ETH) or weth address can be used as paymentToken (revert at L513)",
+        "Collection must exist (extcodesize > 0) before NFT transfer (require at L534)"
+      ],
+      "external_calls": [
+        "IExecutionDelegate.transferERC20(weth, from, to, amount) — for WETH payment",
+        "IExecutionDelegate.transferERC721(collection, from, to, tokenId) — for ERC721 NFT",
+        "IExecutionDelegate.transferERC1155(collection, from, to, tokenId, amount) — for ERC1155 NFT",
+        "IMatchingPolicy.canMatchMakerAsk / canMatchMakerBid — for price/amount/assetType negotiation",
+        "IPolicyManager.isPolicyWhitelisted — for policy validation",
+        "ecrecover — for signature verification (via inline assembly)"
+      ]
+    },
+    {
+      "id": "S-158.2",
+      "name": "ExecutionDelegate",
+      "category": "NFT Marketplace",
+      "definition": "A proxy contract that holds user token approvals and executes transfers on behalf of users when called by approved contracts. Users can individually revoke their approval to disable all transfers, regardless of contract-level approvals.",
+      "description": "ExecutionDelegate acts as an intermediary for all token transfers in the Blur exchange. The owner can approve/deny which external contracts may call its transfer functions (contracts mapping). Individual users can set revokedApproval[user] = true to prevent ANY approved contract from transferring their tokens. This two-layer design means: (1) Owner must approve BlurExchange as a contract; (2) User must NOT have revoked their approval; (3) Then BlurExchange (via the approvedContract modifier) can transfer the user's tokens. Both checks are independent and both must pass.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/ExecutionDelegate.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IExecutionDelegate.sol"
+      ],
+      "purpose": "Proxy for ERC721/ERC1155/ERC20 transfers; access control via approvedContract + user revocation",
+      "key_functions": [
+        "transferERC721(address collection, address from, address to, uint256 tokenId) — safeTransferFrom with revokedApproval check, lines 88-94",
+        "transferERC721Unsafe(address collection, address from, address to, uint256 tokenId) — transferFrom variant, lines 73-79",
+        "transferERC1155(address collection, address from, address to, uint256 tokenId, uint256 amount) — safeTransferFrom with revokedApproval check, lines 104-110",
+        "transferERC20(address token, address from, address to, uint256 amount) — ERC20 transferFrom with revokedApproval check, lines 119-126",
+        "revokeApproval() — sets revokedApproval[msg.sender] = true, lines 53-56",
+        "grantApproval() — sets revokedApproval[msg.sender] = false, lines 61-64",
+        "approveContract(address _contract) — onlyOwner, sets contracts[_contract] = true, lines 36-39",
+        "denyContract(address _contract) — onlyOwner, sets contracts[_contract] = false, lines 45-48"
+      ],
+      "invariants": [
+        "Only owner can approve/deny contracts",
+        "Any user can unilaterally revoke their approval regardless of owner decisions",
+        "revokedApproval is per-user, not per-token"
+      ],
+      "external_calls": [
+        "IERC721.transferFrom / safeTransferFrom — NFT transfers",
+        "IERC1155.safeTransferFrom — ERC1155 transfers",
+        "IERC20.transferFrom — WETH transfers"
+      ]
+    },
+    {
+      "id": "S-158.3",
+      "name": "PolicyManager",
+      "category": "NFT Marketplace",
+      "definition": "Ownable contract that manages the whitelist of matching policies. Only policies added by the owner can be used in orders submitted to BlurExchange. The set is stored as an EnumerableSet.AddressSet for enumeration.",
+      "description": "PolicyManager is a simple whitelist contract. The owner adds or removes policy addresses via addPolicy/removePolicy. BlurExchange._canMatchOrders requires that the maker's matchingPolicy is whitelisted before calling canMatchMakerAsk/canMatchMakerBid. This prevents arbitrary policy contracts from being used, containing the logic that determines whether two orders can match and at what price/amount.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/PolicyManager.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IPolicyManager.sol"
+      ],
+      "purpose": "Gatekeeper for matching policy contracts; only owner-controlled whitelist",
+      "key_functions": [
+        "addPolicy(address policy) — onlyOwner, requires not already whitelisted, lines 25-30",
+        "removePolicy(address policy) — onlyOwner, requires already whitelisted, lines 36-41",
+        "isPolicyWhitelisted(address policy) — returns EnumerableSet.contains, lines 47-49",
+        "viewWhitelistedPolicies(uint256 cursor, uint256 size) — pagination view function, lines 63-82"
+      ],
+      "invariants": [
+        "Only owner can modify the whitelist",
+        "A policy is either whitelisted or not — no partial states"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-158.4",
+      "name": "StandardPolicyERC721 / StandardPolicyERC1155",
+      "category": "NFT Marketplace",
+      "definition": "The only two matching policies in scope. Both check that two orders have opposite sides, identical paymentToken, collection, tokenId, matchingPolicy, and price. They return the maker's price, tokenId, and asset type. The ERC1155 policy incorrectly hardcodes amount=1 instead of using the order amount field.",
+      "description": "StandardPolicyERC721 and StandardPolicyERC1155 implement the IMatchingPolicy interface. They determine whether a maker ask and a taker bid (or vice versa) can be matched. For ERC721, they always return amount=1 (since ERC721 tokens are unique). For ERC1155, they also return amount=1 (L34, L59), which is the H-01 bug — they should return makerAsk.amount or makerBid.amount. The price equality check means orders must have identical prices to match; there is nopartial-fill or Dutch auction logic in these policies.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/matchingPolicies/StandardPolicyERC721.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/matchingPolicies/StandardPolicyERC1155.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/interfaces/IMatchingPolicy.sol"
+      ],
+      "purpose": "Order compatibility checker: defines when a sell order and buy order can be matched and at what execution parameters",
+      "key_functions": [
+        "canMatchMakerAsk(Order makerAsk, Order takerBid) — pure function, checks 6 equality conditions, returns (canMatch, price, tokenId, 1, AssetType), lines 12-36 (ERC721) and 12-36 (ERC1155)",
+        "canMatchMakerBid(Order makerBid, Order takerAsk) — pure function, symmetric check, returns (canMatch, price, tokenId, 1, AssetType), lines 38-63 (ERC721) and 38-63 (ERC1155)"
+      ],
+      "invariants": [
+        "Both sides must differ (one Sell, one Buy)",
+        "Payment token, collection, tokenId, matchingPolicy, AND price must all exactly match",
+        "No price negotiation, no partial fills, no Dutch auction"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-158.5",
+      "name": "EIP712 Order Signing & Merkle Bulk Listings",
+      "category": "NFT Marketplace",
+      "definition": "The EIP712 implementation handles order hashing and signature verification for the Blur exchange. Orders are hashed with a nonce included, making previously-signed orders invalidatable by nonce increment. Bulk listings use a Merkle tree of order hashes, where the user signs only the Merkle root, enabling efficient cancellation of many orders with one signature.",
+      "description": "EIP712.sol defines the type hashes for Order, Fee, OracleOrder, and Root. The _hashOrder function encodes ORDER_TYPEHASH with all order struct fields plus keccak256(extraParams), then concatenates with abi.encode(nonce). This means the nonce is part of the hash, so incrementNonce() retroactively invalidates all existing order signatures. For Single signatures (SignatureVersion.Single), the trader signs _hashToSign(orderHash) directly. For Bulk signatures (SignatureVersion.Bulk), the trader signs _hashToSignRoot(computeRoot), and extraSignature contains the merklePath that proves the specific orderHash is in the tree. Oracle signatures use _hashToSignOracle which additionally encodes blockNumber via ORACLE_ORDER_TYPEHASH, allowing the oracle to co-sign orders for gasless listings that can be cancelled by the oracle (expirationTime==0).",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/lib/EIP712.sol",
+        "c4_data/contracts/2022-10-blur/src/contracts/lib/MerkleVerifier.sol"
+      ],
+      "purpose": "Cryptographic order authentication: EIP712 signing, bulk Merkle listing, oracle co-signing for gasless listings",
+      "key_functions": [
+        "_hashOrder(Order, uint256 nonce) — encodes ORDER_TYPEHASH + all fields + nonce, lines 84-110",
+        "_hashToSign(bytes32 orderHash) — EIP712 signing domain hash wrapper, lines 112-122",
+        "_hashToSignRoot(bytes32 root) — EIP712 wrapper for Merkle root signing, lines 124-137",
+        "_hashToSignOracle(bytes32 orderHash, uint256 blockNumber) — EIP712 wrapper for oracle signing with blockNumber, lines 139-153",
+        "_computeRoot(bytes32 leaf, bytes32[] proof) — Merkle tree computation with canonical ordering (a<b), lines 33-43 (MerkleVerifier.sol)",
+        "_hashPair(bytes32 a, bytes32 b) — canonical ordering for Merkle proofs (a<b), lines 45-47 (MerkleVerifier.sol)"
+      ],
+      "invariants": [
+        "Order hash always incorporates the current nonce, making nonce increment a complete order invalidation mechanism",
+        "Merkle proofs must use canonical ordering (a<b) for hashPair, same as _computeRoot",
+        "Oracle signatures bind a specific blockNumber, limiting the temporal window of oracle authorization"
+      ],
+      "external_calls": [
+        "ecrecover (via _recover in BlurExchange) — signature verification"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-158.1",
+      "title": "StandardPolicyERC1155 returns hardcoded amount=1 instead of order.amount causing buyer to overpay",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "StandardPolicyERC1155.sol's canMatchMakerAsk and canMatchMakerBid both return hardcoded `1` as the amount (line 34 and line 59) instead of `makerAsk.amount` / `makerBid.amount`. When a seller creates an order for amount > 1 (e.g., amount=10), the price is set for all 10 tokens. A buyer who matches that order pays the full price but only receives 1 token. The overpayment is lost to the seller.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/matchingPolicies/StandardPolicyERC1155.sol:34",
+        "c4_data/contracts/2022-10-blur/src/contracts/matchingPolicies/StandardPolicyERC1155.sol:59"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-01 (dipp + 30+ wardens). Sponsor acknowledged: 'This was an oversight on my part for not putting this contract as out-of-scope. Our marketplace does not handle ERC1155 yet.' Recommended fix: In both canMatchMakerAsk and canMatchMakerBid, change `1` to `makerAsk.amount` / `makerBid.amount` respectively."
+    },
+    {
+      "id": "F-158.2",
+      "title": "Owner can rugpull users by approving malicious contract in ExecutionDelegate",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The ExecutionDelegate's approvedContract modifier only checks if msg.sender is in the `contracts` mapping (set by owner via approveContract). The owner can call approveContract with any address at any time. Since users must approve ExecutionDelegate to handle their tokens, a malicious or compromised owner can approve a contract that transfers all approved tokens. Users' revokeApproval() is ineffective as a defense because the owner can frontrun or deploy a new contract address. This is an inherent centralization risk: all user funds approved to ExecutionDelegate are at the owner's mercy.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/ExecutionDelegate.sol:36-38",
+        "c4_data/contracts/2022-10-blur/src/contracts/ExecutionDelegate.sol:21-24",
+        "c4_data/contracts/2022-10-blur/src/contracts/ExecutionDelegate.sol:119-126"
+      ],
+      "cwe": "CWE-269",
+      "owasp": "SCW-002",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-01 (Soosh + 14 others). Judge rated Medium. Recommended fix: Redesign ExecutionDelegate so BlurExchange itself is the only approved contract (immutable), and remove the owner's ability to approve arbitrary contracts. Alternatively, use a timelock for approveContract/denyContract changes."
+    },
+    {
+      "id": "F-158.3",
+      "title": "Oracle address(0) allows bypassing signature validation entirely",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "The oracle address is set via setOracle(_oracle) with only a zero-address check (BlurExchange.sol L237). If the oracle is set to address(0), then _recover(oracleHash, v, r, s) at line 392 will return address(0) when the signature is invalid (ecrecover returns 0 for invalid signatures), causing the oracle validation to pass for any caller. This enables an attacker to match oracle-cancellable orders (expirationTime==0) without a valid oracle signature, as long as they craft the extraSignature to produce a zero ecrecover result.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:392",
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:233-240",
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:401-409"
+      ],
+      "cwe": "CWE-347",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Part of 0x4non's Low report (revert if ecrecover is address(0)). Recommended fix: In _recover, add a check that the returned address is not address(0). Alternatively, remove the zero-address check from setOracle and require that setOracle can never set oracle to address(0) in the first place (already partially done but the check is on the input, not the result)."
+    },
+    {
+      "id": "F-158.4",
+      "title": "blockRange=0 causes oracle authorization to always fail for expirationTime==0 orders",
+      "severity": "Low",
+      "category": "Block Manipulation",
+      "summary": "setBlockRange(uint256 _blockRange) at line 242 accepts any uint256 including 0. When blockRange==0, the condition `block.number - order.blockNumber < blockRange` (line 318) becomes `block.number - order.blockNumber < 0`, which is always false since the left side is always >= 0. This means oracle signatures can never be valid for expirationTime==0 orders, effectively disabling the oracle cancellation mechanism entirely. An order with expirationTime==0 that depends on oracle cancellation can never be executed if the oracle signature is required.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:318",
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:242-248",
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:316-329"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SCW-000",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non Low finding. Recommended fix: Either use `<=` instead of `<` (so blockRange==1 means the current block is acceptable), or add a require that blockRange >= 1."
+    },
+    {
+      "id": "F-158.5",
+      "title": "execute() violates checks-effects-interactions by marking orders filled after external calls",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "In BlurExchange.execute() (lines 164-165), `cancelledOrFilled[sellHash] = true` and `cancelledOrFilled[buyHash] = true` are set AFTER _executeFundsTransfer (L147-153) and _executeTokenTransfer (L154-161). While the contract-global reentrancy lock (reentrancyGuard modifier at L131) prevents direct reentrancy into execute(), the CEI violation is still a code quality issue. If the reentrancy guard were ever removed or bypassed, the orders could be re-executed before being marked filled. Additionally, CEI violations make code audits harder and can lead to subtle bugs when combined with proxy patterns.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:144-175"
+      ],
+      "cwe": "CWE-663",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non refactoring suggestion. Recommended fix: Move cancelledOrFilled[sellHash] = true and cancelledOrFilled[buyHash] = true to immediately after _canMatchOrders returns successfully, before any external calls."
+    },
+    {
+      "id": "F-158.6",
+      "title": "Upgradeable contracts BlurExchange, EIP712, and ReentrancyGuarded lack storage gap",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "BlurExchange inherits from OwnableUpgradeable and UUPSUpgradeable but does not include a `uint256[50] private __gap` variable. EIP712 and ReentrancyGuarded are also used by upgradeable contracts but lack gaps. In Solidity upgradeable contracts, storage gaps are essential to prevent storage collision when adding new variables in future upgrades. Without a gap, new storage variables in a future implementation could overwrite existing storage slots.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:30",
+        "c4_data/contracts/2022-10-blur/src/contracts/lib/EIP712.sol:10",
+        "c4_data/contracts/2022-10-blur/src/contracts/lib/ReentrancyGuarded.sol:8"
+      ],
+      "cwe": "CWE-1311",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non Low finding. Recommended fix: Add `uint256[50] private __gap;` to BlurExchange, EIP712, and ReentrancyGuarded contracts."
+    },
+    {
+      "id": "F-158.7",
+      "title": "ETH transfers use .transfer() with 2300 gas stipend causing potential DOS for fee recipients",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "In _transferTo (BlurExchange.sol L508), ETH transfers use `payable(to).transfer(amount)`. The transfer function forwards only 2300 gas, which is insufficient for contracts that have non-trivial receive() or fallback() functions (e.g., multisig wallets, smart contract wallets, certain DeFi contracts). If the fee recipient is a contract that requires >2300 gas in its receive function, the entire execute() transaction will revert, causing a denial of service. This can be exploited to block trading if a malicious party sets their address as a fee recipient.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:508"
+      ],
+      "cwe": "CWE-400",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non Low finding (Possible DOS out of gas on _transferFees). Recommended fix: Use a low-level call with explicit gas forwarding instead of .transfer(), e.g., (bool success, ) = to.call{value: amount}(\"\"); require(success);"
+    },
+    {
+      "id": "F-158.8",
+      "title": "Fee iteration loop can revert due to excessive gas causing transaction DOS",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "The _transferFees function iterates over the `fees` array (BlurExchange.sol L476-480). For each fee, it calls _transferTo which may involve state-changing ERC20 transfers. An attacker could create an order with an extremely large fees array, causing the loop to exceed the block gas limit. Since _transferFees is called inside execute() which is the only way to match orders, this could prevent all trading. The fee array size is unbounded and not validated.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:476-480"
+      ],
+      "cwe": "CWE-400",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non Low finding. Recommended fix: Add a maximum limit on the number of fees (e.g., require(fees.length <= 10))."
+    },
+    {
+      "id": "F-158.9",
+      "title": "No maximum bound on fee rates allows total fees to exceed order price",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In _transferFees (BlurExchange.sol L476-480), each fee's rate is used directly in `fee = (price * fees[i].rate) / INVERSE_BASIS_POINT` without any validation that the rate is within a reasonable range. While there is a check at line 482 that `totalFee <= price`, the individual fees can have any rate up to INVERSE_BASIS_POINT (10000 = 100%). A malicious order could specify fees with very high individual rates. The total-fee check at L482 prevents exceeding price, but this means the buyer overpays (pays price, receives nothing, fees go to recipients).",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:477",
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:482"
+      ],
+      "cwe": "CWE-1284",
+      "owasp": "SCW-001",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non Low finding. Recommended fix: Add validation that each fee rate is below a maximum threshold (e.g., require(fees[i].rate <= 100) for 1% max fee)."
+    },
+    {
+      "id": "F-158.10",
+      "title": "Unused import ERC20.sol in BlurExchange increases contract size and compilation overhead",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "BlurExchange imports ERC20.sol at line 8 but never uses any ERC20 functions directly — all ERC20 transfers are delegated to ExecutionDelegate. This unused import increases bytecode size and may confuse auditors about which contracts handle token logic. The import is redundant because the contract only interfaces with ERC20 tokens through the IExecutionDelegate interface.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:8"
+      ],
+      "cwe": "CWE-1035",
+      "owasp": "SCW-000",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of 0x4non non-critical finding. Recommended fix: Remove the unused `import \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";` import."
+    },
+    {
+      "id": "F-158.11",
+      "title": "blockRange type mismatch: setBlockRange takes uint256 but comparisons use uint256 with block.number subtraction",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "At line 318: `require(block.number - order.blockNumber < blockRange, \"Signed block number out of range\")`. When blockRange is 0, the subtraction `block.number - order.blockNumber` can underflow if order.blockNumber > block.number. However, since blockNumber comes from the order input and block.number is always >= the order's blockNumber in normal execution, this underflow is practically unreachable. But the check `blockRange == 0` at line 318 makes oracle authorization always fail (see F-158.4), which is the actual vulnerability.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:318"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SCW-000",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Related to F-158.4. The subtraction `block.number - order.blockNumber` is in the context of a require check; Solidity 0.8.13 would revert on underflow here. The real issue is blockRange == 0 makes the condition always false."
+    },
+    {
+      "id": "F-158.12",
+      "title": "cancelOrder lacks access control beyond msg.sender == order.trader",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "cancelOrder (BlurExchange.sol L181-192) only checks `msg.sender == order.trader`. There is no check that the order's current nonce matches the nonce used when the order was signed. If a user's nonce has been incremented since they signed the order, the order hash computed at line 185 will differ from the originally-signed hash, so the order was already effectively cancelled by the nonce increment. However, this means a trader cannot cancel a specific old order after incrementing their nonce — they must increment the nonce which cancels ALL orders. This is a UX limitation rather than a security issue, but it means a trader who wants to keep some orders active while cancelling others cannot do so.",
+      "files": [
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:181-192",
+        "c4_data/contracts/2022-10-blur/src/contracts/BlurExchange.sol:185"
+      ],
+      "cwe": "CWE-285",
+      "owasp": "SCW-002",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Noted as an observation in audit report. The cancelOrder function is not exploitable since the nonce is incorporated in the hash. The nonce mechanism is an alternative cancellation mechanism with different trade-offs."
+    }
+  ],
+  "links": [
+    {"src": "S-158.1", "dst": "S-158.2", "kind": "in-project", "note": "BlurExchange.execute() calls ExecutionDelegate.transferERC721/ERC1155/ERC20 to move tokens, and validates that executionDelegate is set via setExecutionDelegate(). The whole token transfer logic is delegated to ExecutionDelegate."},
+    {"src": "S-158.1", "dst": "S-158.3", "kind": "in-project", "note": "BlurExchange._canMatchOrders() calls policyManager.isPolicyWhitelisted(sell.matchingPolicy) and policyManager.isPolicyWhitelisted(buy.matchingPolicy) before allowing order matching. PolicyManager controls which matching policies can be used."},
+    {"src": "S-158.1", "dst": "S-158.4", "kind": "in-project", "note": "BlurExchange._canMatchOrders() calls the matching policy's canMatchMakerAsk or canMatchMakerBid functions (IMatchingPolicy interface) to determine price, tokenId, amount, and assetType for the trade. The matching policy is the core price/amount negotiation logic."},
+    {"src": "S-158.1", "dst": "S-158.5", "kind": "in-project", "note": "BlurExchange uses EIP712._hashOrder to compute order hashes (incorporating nonces), _hashToSign for user signatures, _hashToSignOracle for oracle co-signatures, and _hashToSignRoot for bulk Merkle listings. The MerkleVerifier._computeRoot is called during bulk signature validation in _validateUserAuthorization."},
+    {"src": "F-158.1", "dst": "S-158.4", "kind": "in-project", "note": "H-01 is directly about StandardPolicyERC1155: both canMatchMakerAsk and canMatchMakerBid hardcode amount=1 (lines 34 and 59) instead of returning the order amount. This causes buyers to overpay since they pay the full price but only receive 1 token out of an amount-N order."},
+    {"src": "F-158.1", "dst": "S-158.1", "kind": "in-project", "note": "The hardcoded amount=1 from StandardPolicyERC1155 is passed to _executeTokenTransfer in BlurExchange.execute() at line 154-161, which forwards it to executionDelegate.transferERC1155. The function receives amount=1 and transfers only 1 token despite the buyer paying for amount > 1."},
+    {"src": "F-158.2", "dst": "S-158.2", "kind": "in-project", "note": "M-01 is entirely about ExecutionDelegate: the owner's ability to call approveContract() (line 36-38) on any address means they can approve a malicious contract that will then be able to transfer all tokens from users who have not called revokeApproval(). The revokedApproval check is insufficient as a defense because it can be frontrun."},
+    {"src": "F-158.2", "dst": "S-158.1", "kind": "in-project", "note": "BlurExchange is one of the contracts that would be approved via ExecutionDelegate.approveContract(). The owner sets executionDelegate via setExecutionDelegate() in BlurExchange (line 215-222). The vulnerability is that the owner can also approve other arbitrary contracts to ExecutionDelegate, which BlurExchange has no control over."},
+    {"src": "F-158.3", "dst": "S-158.5", "kind": "in-project", "note": "The oracle address(0) vulnerability exploits _validateOracleAuthorization in BlurExchange which uses ecrecover via _recover(). If oracle == address(0), ecrecover with an invalid signature returns address(0), causing _recover(oracleHash, v, r, s) == oracle to be true even with fake signatures. The _recover function (line 401-409) only checks v==27||28 but does not check the returned address is not 0."},
+    {"src": "F-158.3", "dst": "S-158.1", "kind": "in-project", "note": "The oracle address is set via setOracle() (line 233-240) with only a zero-address check on input, not on the ecrecover result. The oracle is used in _validateOracleAuthorization called from _validateSignatures, which is called from execute() for expirationTime==0 orders."},
+    {"src": "F-158.4", "dst": "S-158.5", "kind": "in-project", "note": "The blockRange check at line 318 (`block.number - order.blockNumber < blockRange`) governs how stale an oracle signature can be. When blockRange==0, the oracle authorization (part of the EIP712 signing flow) always fails because the subtraction result is always >= 0. This disables oracle-signed orders entirely."},
+    {"src": "F-158.5", "dst": "S-158.1", "kind": "in-project", "note": "The CEI violation is in BlurExchange.execute() where cancelledOrFilled is set at lines 164-165 after _executeFundsTransfer and _executeTokenTransfer. While reentrancyGuard (line 131) mitigates this, the CEI violation is a code quality issue that could become a vulnerability if the guard logic changes."},
+    {"src": "F-158.6", "dst": "S-158.1", "kind": "in-project", "note": "BlurExchange is UUPS-upgradeable (inherits OwnableUpgradeable and UUPSUpgradeable) but has no storage gap. EIP712 and ReentrancyGuarded are also used by upgradeable contracts without gaps. Future upgrades could collide storage with existing variables."},
+    {"src": "F-158.7", "dst": "S-158.1", "kind": "in-project", "note": "_transferTo (line 508) uses .transfer() for ETH payments, which forwards only 2300 gas. This is called from _executeFundsTransfer which distributes fees to fee recipients (line 478) and the remainder to the seller (line 459). If any fee recipient or seller is a contract requiring >2300 gas, execute() reverts."},
+    {"src": "F-158.8", "dst": "S-158.1", "kind": "in-project", "note": "_transferFees iterates the fees array (line 476-480) calling _transferTo for each fee. An unbounded fees array could cause the loop to exceed block gas limits, DOSing execute() and preventing all trades in that block."}
+  ]
+}

@@ -1,0 +1,213 @@
+{
+  "semantics": [
+    {
+      "id": "S-141.1",
+      "name": "Axelar Gateway with Cross-Chain Message Passing",
+      "category": "Cross Chain",
+      "definition": "A cross-chain gateway that relays messages and tokens between Axelar-connected chains. Validators sign commands; the gateway on each chain verifies signatures and executes the corresponding action.",
+      "description": "AxelarGateway.sol is the main gateway. It maintains a set of validators and their signing threshold (e.g., 2/3). Users on chain A submit a cross-chain call; gateway emits an event; validators sign the command; gateway on chain B executes it. Token transfers are handled via AxelarGateway.sendToken / receiveToken (via BurnerMintable or similar).",
+      "files": [
+        "src/src/AxelarGateway.sol",
+        "src/src/AxelarGatewayMultisig.sol"
+      ],
+      "purpose": "Provide cross-chain message passing and token transfers between EVM and non-EVM chains",
+      "key_functions": [
+        "sendToken()",
+        "execute()",
+        "validateContractCall()",
+        "validateContractCallAndMint()",
+        "setChainName()"
+      ],
+      "invariants": [
+        "Each command has unique commandId",
+        "Total supply on chain A == total supply on chain B (after bridge)",
+        "Signatures meet the threshold for the current epoch"
+      ],
+      "external_calls": ["Validators (signature aggregation)", "AxelarGasReceiver", "Token contracts", "Destination gateway"]
+    },
+    {
+      "id": "S-141.2",
+      "name": "Axelar Gateway Multisig with Validator Threshold",
+      "category": "Services",
+      "definition": "A multi-signature scheme where a threshold of validators must sign a command before it is executed. The set of validators can be rotated via rotateSigners.",
+      "description": "AxelarGatewayMultisig maintains a sorted list of current signers and a rotation hash for the next epoch. _execute recovers signer addresses from signatures, checks they are in the current signer set, and verifies the threshold is met. rotateSigners finalizes the rotation after a delay.",
+      "files": ["src/src/AxelarGatewayMultisig.sol"],
+      "purpose": "Provide multi-signature command execution with validator rotation",
+      "key_functions": [
+        "_execute()",
+        "rotateSigners()",
+        "rotateKey()",
+        "validateProof()"
+      ],
+      "invariants": [
+        "Signers are sorted ascending and unique",
+        "Signatures from the same epoch are rejected"
+      ],
+      "external_calls": ["ECDSA library", "Gateway (call)"]
+    },
+    {
+      "id": "S-141.3",
+      "name": "Burner-Mintable Token Wrapper",
+      "category": "Cross Chain",
+      "definition": "A token wrapper that allows tokens to be burned on chain A and minted on chain B (or vice versa). The mint authority is the gateway on the destination chain.",
+      "description": "BurnerMintable or MintableBurnable token contracts allow the gateway on the source chain to call burnFrom to destroy tokens, and the gateway on the destination chain to call mint to issue new tokens. The token's total supply is conserved across chains.",
+      "files": ["src/src/AxelarGateway.sol (via token integration)"],
+      "purpose": "Provide burn-mint token transfers between Axelar-connected chains",
+      "key_functions": ["burnFrom()", "mint()"],
+      "invariants": [
+        "Sum of supply across chains is conserved"
+      ],
+      "external_calls": ["AxelarGateway (burnFrom / mint)"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-141.1",
+      "title": "_execute can be abused to replay previous batches of commands and execute failed ones again",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AxelarGateway._execute (called by AxelarGatewayMultisig._execute) processes a batch of commands with commandIds. If the gateway's command execution fails midway (e.g., one command reverts), the batch is partially executed but the entire batch's commandIds are still marked as 'completed' (or worse, none are marked, allowing replay). The next time the same batch is submitted, it executes again, potentially duplicating token transfers or other side effects. Recommend: mark each commandId atomically before executing the next, or revert the entire batch on partial failure.",
+      "files": [
+        "src/src/AxelarGateway.sol",
+        "src/src/AxelarGatewayMultisig.sol"
+      ],
+      "cwe": "CWE-294",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-16. Recommended fix: use executeAtomically or mark commandIds before execution."
+    },
+    {
+      "id": "F-141.2",
+      "title": "Tokens will be forever burned if contract call never succeeds — no recovery path",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "AxelarGateway's sendToken burns the source-chain tokens before initiating the cross-chain transfer. If the destination chain contract call (via gateway or relayer) never succeeds (e.g., destination contract is paused, or the user-supplied payload reverts), the tokens are burned on the source but never minted on the destination. The user loses funds. Recommend: implement a refund path that re-mints on the source chain after a timeout.",
+      "files": ["src/src/AxelarGateway.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-24, M-12. Recommended fix: implement refund or timeout-recovery."
+    },
+    {
+      "id": "F-141.3",
+      "title": "Reentrancy modifier is not initialized correctly — reentrancy protection bypassed",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "AxelarGatewayMultisig uses a reentrancy guard. If the contract is upgradeable and the modifier's state variable (e.g., _status) is not initialized via __ReentrancyGuard_init, the _status defaults to 0 (not entered) for every call, and reentrancy is never blocked. An attacker can re-enter functions via callbacks. Recommend: ensure __ReentrancyGuard_init is called in the initializer.",
+      "files": ["src/src/AxelarGatewayMultisig.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-1. Recommended fix: call __ReentrancyGuard_init in initialize."
+    },
+    {
+      "id": "F-141.4",
+      "title": "AxelarGateway does not support fee-on-transfer tokens — supply mismatch across chains",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AxelarGateway.sendToken processes a fixed transferAmount. For fee-on-transfer tokens (e.g., PAXG, USDT with fee), the source-chain gateway receives less than transferAmount. The destination-chain gateway mints the full transferAmount, breaking the supply-conservation invariant. The destination chain's supply exceeds the source chain's locked supply over time. Recommend: reject fee-on-transfer tokens, or use balance-delta accounting.",
+      "files": ["src/src/AxelarGateway.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-5. Recommended fix: reject fee-on-transfer tokens."
+    },
+    {
+      "id": "F-141.5",
+      "title": "Low-level call returns true if the address doesn't exist — successful call on non-contract",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AxelarGateway uses low-level call to invoke destination contracts. If the destination address has no contract code (or is EOA), the call returns success=true (because the call did not fail, just hit the fallback). The gateway then treats the cross-chain call as successful and may mint tokens or update state. Recommend: check extcodesize(destination) != 0 before calling.",
+      "files": ["src/src/AxelarGateway.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-11. Recommended fix: require(address(destination).code.length > 0)."
+    },
+    {
+      "id": "F-141.6",
+      "title": "TokenType.External tokens can be minted infinitely on other chains if the token is ever-evil",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "When an External token (one whose source chain is not the gateway's chain) is bridged, the destination gateway mints a wrapped version. If the source chain's External token has a malicious minter (or the gateway mis-verifies the mint), the attacker can mint unlimited tokens on the source chain, then bridge them to the destination chain, which mints wrapped versions. The wrapped supply grows unboundedly. Recommend: validate the source token's minter address and supply cap.",
+      "files": ["src/src/AxelarGateway.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-37. Recommended fix: validate source token minter."
+    },
+    {
+      "id": "F-141.7",
+      "title": "Last admin gets advantage over others in multisig rotation — front-run rotateKey",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AxelarGatewayMultisig.rotateKey transitions to a new signer set after a delay. The last admin to call rotateKey (during the rotation period) effectively determines the final set, front-running other admins. Recommend: use a commit-reveal scheme for rotateKey, or require all admins to confirm.",
+      "files": ["src/src/AxelarGatewayMultisig.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-7, M-8. Recommended fix: use commit-reveal for rotateKey."
+    },
+    {
+      "id": "F-141.8",
+      "title": "transferOwnership potentially locks contract — no two-step accept",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "AxelarGatewayMultisig.transferOwnership(address newOwner) is single-step. If newOwner is a typo or address without owner capability, the contract loses admin. Recommend: use two-step pendingOwner + acceptOwnership pattern.",
+      "files": ["src/src/AxelarGatewayMultisig.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-36. Recommended fix: two-step pendingOwner + acceptOwnership."
+    },
+    {
+      "id": "F-141.9",
+      "title": "AxelarGateway.execute does not validate chainId — replay across chains",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AxelarGatewayMultisig._execute checks chainId == block.chainid. However, the chainId is part of the signed data, so cross-chain replay (same chainId on a fork) is possible. If a hardfork retains the chainId, an attacker can replay commands from the old chain. Recommend: include chainId in the digest and reject duplicates via a nonce.",
+      "files": ["src/src/AxelarGatewayMultisig.sol"],
+      "cwe": "CWE-294",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: include chainId in digest; reject duplicate (chainId, commandId) pairs."
+    },
+    {
+      "id": "F-141.10",
+      "title": "Waste of gas due to inefficient batched storage updates — front-running incentive",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "AxelarGateway's batched storage updates (e.g., setting a large array of new signers) cost significant gas. If an attacker can front-run with their own batch, the legitimate batcher pays higher gas. Recommend: optimize storage layout (use mapping or packed structs), or rate-limit batches.",
+      "files": [
+        "src/src/AxelarGateway.sol",
+        "src/src/AxelarGatewayMultisig.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-25. Recommended fix: optimize storage; rate-limit batches."
+    }
+  ],
+  "links": [
+    {"src": "S-141.1", "dst": "F-141.1", "kind": "in-project", "note": "_execute allows replaying batches with commandIds that previously failed, enabling duplicate cross-chain effects."},
+    {"src": "S-141.1", "dst": "F-141.2", "kind": "in-project", "note": "sendToken burns source-chain tokens before the destination call succeeds; if it never succeeds, funds are lost."},
+    {"src": "S-141.2", "dst": "F-141.3", "kind": "in-project", "note": "ReentrancyGuard is not initialized in upgradeable AxelarGatewayMultisig, bypassing reentrancy protection."},
+    {"src": "S-141.1", "dst": "F-141.4", "kind": "in-project", "note": "AxelarGateway does not support fee-on-transfer tokens, breaking supply-conservation across chains."},
+    {"src": "S-141.1", "dst": "F-141.5", "kind": "in-project", "note": "AxelarGateway treats low-level calls to non-contract addresses as successful, minting tokens or updating state incorrectly."},
+    {"src": "S-141.1", "dst": "F-141.6", "kind": "in-project", "note": "AxelarGateway allows infinite minting of External tokens on the destination chain if the source token's minter is compromised."},
+    {"src": "S-141.2", "dst": "F-141.7", "kind": "in-project", "note": "Last admin to call rotateKey can front-run the final signer set, gaining advantage."},
+    {"src": "S-141.2", "dst": "F-141.8", "kind": "in-project", "note": "transferOwnership is single-step, allowing irreversible lockup if newOwner is invalid."},
+    {"src": "S-141.2", "dst": "F-141.9", "kind": "in-project", "note": "_execute's chainId check does not prevent replay on a chainId-preserving hardfork."},
+    {"src": "S-141.1", "dst": "F-141.10", "kind": "in-project", "note": "AxelarGateway's batched storage updates waste gas and create a front-running incentive."}
+  ]
+}

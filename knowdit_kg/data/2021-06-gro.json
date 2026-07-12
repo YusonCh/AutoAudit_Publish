@@ -1,0 +1,440 @@
+{
+  "_trace": {
+    "project": "2021-06-gro",
+    "audit_date": "2021-06",
+    "files_read": [
+      {"path": "src/contracts/Controller.sol", "lines": 473, "purpose": "Main protocol hub linking all contracts, holds global state (paused, emergency), manages GToken minting/burning, bigFish thresholds, PnL distribution, Curve vault assets"},
+      {"path": "src/contracts/DepositHandler.sol", "lines": 214, "purpose": "Entry point for deposits into Gro protocol; routes sardine/tuna/whale deposits; handles USDT fee tokens; calls lifeguard invest functions"},
+      {"path": "src/contracts/WithdrawHandler.sol", "lines": 364, "purpose": "Entry point for withdrawals; supports single-asset, balanced, and LP-token withdrawals; routes whale withdrawals through insurance rebalancing"},
+      {"path": "src/contracts/pools/LifeGuard3Pool.sol", "lines": 427, "purpose": "Handles Curve 3Pool interactions for Gro: asset swapping, investing into stablecoin vaults, managing LP vault deposits, skim logic for Curve allocation"},
+      {"path": "src/contracts/pools/oracle/Buoy3Pool.sol", "lines": 260, "purpose": "Oracle for pricing assets using Curve pool dy values; safetyCheck compares cached vs current curve ratios; uses Chainlink for external price validation"},
+      {"path": "src/contracts/pnl/PnL.sol", "lines": 309, "purpose": "Calculates PnL for gvt and pwrd tokens; manages utilisation ratio; distributes harvest gains/losses; handles performance fee and hodler bonus"},
+      {"path": "src/contracts/insurance/Insurance.sol", "lines": 535, "purpose": "Protocol insurance: calculates large deposit/withdrawal routing; manages exposure buffer and whale thresholds; orchestrates vault rebalancing"},
+      {"path": "src/contracts/insurance/Allocation.sol", "lines": 323, "purpose": "Calculates allocation targets for vaults and strategies based on utilisation ratio; handles stablecoin delta calculations for rebalancing"},
+      {"path": "src/contracts/insurance/Exposure.sol", "lines": 319, "purpose": "Calculates stablecoin and protocol-level risk exposures; tracks Curve exposure, Maker USDC exposure, per-strategy debt ratios"},
+      {"path": "src/contracts/tokens/GToken.sol", "lines": 82, "purpose": "Abstract base for GTokens defining factor calculation: factor = totalSupplyBase / totalAssets; handles base-to-rebased token conversion"},
+      {"path": "src/contracts/tokens/RebasingGToken.sol", "lines": 127, "purpose": "PWRD implementation: totalSupply = BASE / factor; price always 1e18; rebases continuously; hodler bonus socialized on withdrawal"},
+      {"path": "src/contracts/tokens/NonRebasingGToken.sol", "lines": 107, "purpose": "GVT implementation: price = BASE / factor; price fluctuates with yield; INIT_BASE = 3333...; non-rebasing"},
+      {"path": "src/contracts/tokens/GERC20.sol", "lines": 359, "purpose": "Extended ERC20 with separate base/rebased amounts; custom _mint/_burn/_transfer with dual amount tracking for rebasing support"},
+      {"path": "src/contracts/vaults/BaseVaultAdaptor.sol", "lines": 359, "purpose": "Base vault adaptor layer between protocol and Yearn vaults; maintains vaultReserve for cheap withdrawals; orchestrates harvest and strategy debt ratio updates"},
+      {"path": "src/contracts/vaults/yearnv2/v032/VaultAdaptorYearnV2_032.sol", "lines": 161, "purpose": "Yearn V2 vault adaptor: implements strategy-ordered withdrawals (pwrd vs gvt use different withdrawal queues); manages debt ratio distribution across strategies"},
+      {"path": "src/contracts/common/FixedContracts.sol", "lines": 104, "purpose": "FixedStablecoins, FixedGTokens, FixedVaults: immutable protocol constants set at deployment for DAI/USDC/USDT, pwrd/gvt, and vault addresses"},
+      {"path": "src/contracts/common/Constants.sol", "lines": 15, "purpose": "Protocol-wide constants: N_COINS=3, DEFAULT_DECIMALS=18, PERCENTAGE_DECIMAL_FACTOR=1e4, CURVE_RATIO_DECIMALS=6"},
+      {"path": "src/contracts/common/Controllable.sol", "lines": 52, "purpose": "Provides controller linkage for protocol contracts; implements whenNotPaused/whenPaused modifiers via controller reference"},
+      {"path": "src/contracts/common/Whitelist.sol", "lines": 29, "purpose": "Owner-managed whitelist of privileged addresses (e.g. keepers/keepers bots); onlyWhitelist modifier guards sensitive operations"},
+      {"path": "src/contracts/common/StructDefinitions.sol", "lines": 43, "purpose": "SystemState, ExposureState, AllocationState, StablecoinAllocationState structs used across Insurance/Allocation/Exposure contracts"},
+      {"path": "src/contracts/interfaces/IController.sol", "lines": 77, "purpose": "Interface for Controller: totalAssets, gTokenTotalAssets, mintGToken, burnGToken, distributeStrategyGainLoss, emergencyState"},
+      {"path": "src/contracts/interfaces/IVault.sol", "lines": 43, "purpose": "Interface for vault adaptors: withdraw variants (byStrategyOrder, byStrategyIndex), deposit, totalAssets, strategyHarvest, investTrigger"}
+    ],
+    "key_architecture_observations": [
+      "Controller.sol:398-414 — burnGToken requires only withdrawHandler or emergencyHandler as msg.sender, but mintGToken at line 421 requires only depositHandler; no reentrancy guard on either, though Controller is Pausable which provides a circuit breaker",
+      "Controller.sol:439-442 — validGTokenIncrease checks pwrd deposits against utilisationRatioLimitPwrd; if this limit is set to 0, pwrd deposits are completely blocked (no check for limit == 0 case)",
+      "PnL.sol:194-200 — profit distribution factor calculation has two branches: factor<8000 and factor>=8000, with hardcoded magic numbers 3000/6000 that shift yield disproportionately to gvt as utilisation rises",
+      "PnL.sol:220-228 — handleLoss caps gvt loss at gvtAssets-1e18 and deducts excess from pwrdAssets; if loss > gvtAssets entirely, pwrd bears the loss directly",
+      "Insurance.sol:361-376 — calculateWithdrawalAmountsOnPartVaults loop uses i < N_COINS - 1, skipping the last vault for single-vault withdrawal determination; the final vault is handled by the remaining amount logic",
+      "Insurance.sol:189-195 — rebalanceTrigger compares expState flags directly without threshold magnitude check; a tiny overexposure (e.g. 0.0001%) would still trigger rebalance",
+      "DepositHandler.sol:206-212 — roughUsd assumes all stablecoins are priced at exactly 1 USD by scaling with 1e18/decimals; this means a depegged stablecoin (e.g. USDC at 0.97) would systematically undervalue deposits",
+      "LifeGuard3Pool.sol:405-425 — _investToVault calls vault.deposit followed by vault.invest; if vault.invest fails, assets remain in vault adaptor but dollarAmount is calculated assuming successful invest, creating a discrepancy",
+      "LifeGuard3Pool.sol:70-72 — unlimited ERC20 approvals (type(uint256).max) set in constructor for all three stablecoins toward the crv3pool; if crv3pool is compromised, all stablecoin balances can be drained",
+      "Buoy3Pool.sol:87-96 — safetyCheck reads cached lastRatio[i] which is never initialized in the constructor; first call to safetyCheck would read uninitialized storage (zero) and likely pass or fail depending on curve pool state",
+      "Buoy3Pool.sol:242-258 — _updateRatios updates lastRatio only if all ratios pass the tolerance check; if any single ratio fails, no ratio is updated (partial update discarded), creating inconsistent state across iterations",
+      "Controller.sol:275-287 — _totalAssets calls buoy.safetyCheck() which requires lastRatio to be set; if updateRatios has never been called, safetyCheck could return true even with stale/zero cached values",
+      "VaultAdaptorYearnV2_032.sol:43-56 — _withdrawByStrategyOrder for pwrd iterates strategiesLength times building _strategies array in reverse order using withdrawalQueue(i), but the returned _strategies array is never validated against expected protocol exposure ordering",
+      "NonRebasingGToken.sol:15 — INIT_BASE = 3333333333333333 (= 1/3 * 1e16) sets initial gvt factor to ~3.33e14, meaning 1 USD of assets mints ~3.33e14 gvt tokens initially",
+      "Controller.sol:317-335 — emergency() function can be called by any onlyWhitelist address (a keeper bot), not only owner; it sets deadCoin and emergencyState which completely disables Curve vault interactions and deposits",
+      "WithdrawHandler.sol:219-232 — withdrawal fee calculation uses deductUsd based on pre-fee LP value via virtualPrice; if virtualPrice diverges from actual asset value, the deducted fee may not match actual system cost"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-199.1",
+      "name": "Gro Protocol Stablecoin Vault System",
+      "category": "Yield Aggregator",
+      "definition": "A yield aggregator vault system for DAI, USDC, and USDT stablecoins built on top of Yearn Finance V2 vaults and Curve Finance 3Pool. The protocol accepts user deposits in any combination of stablecoins and routes them through a tiered system (sardine/tuna/whale) based on deposit size, ultimately investing user funds into Yearn V2 strategy vaults (Harvest Finance, Yearn Generic Lender, CurveXpool) to generate yield.",
+      "description": "The Gro Protocol vault system consists of a Controller (central hub), three stablecoin VaultAdaptors (one per stablecoin), one Curve LP VaultAdaptor, a LifeGuard3Pool for Curve interactions, a Buoy3Pool oracle for pricing, and an Insurance layer managing exposure limits. Users deposit via DepositHandler and receive either gvt (high yield, uninsured) or pwrd (insured stablecoin) tokens. The protocol maintains target stablecoin allocations (e.g. 33.3% each) and rebalances vaults when exposures drift beyond thresholds.",
+      "files": [
+        "src/contracts/Controller.sol",
+        "src/contracts/DepositHandler.sol",
+        "src/contracts/WithdrawHandler.sol",
+        "src/contracts/vaults/BaseVaultAdaptor.sol",
+        "src/contracts/vaults/yearnv2/v032/VaultAdaptorYearnV2_032.sol",
+        "src/contracts/pools/LifeGuard3Pool.sol",
+        "src/contracts/insurance/Insurance.sol"
+      ],
+      "purpose": "Aggregate user stablecoin deposits, invest across Yearn V2 yield strategies, maintain stablecoin allocation targets, and distribute yield to gvt and pwrd token holders.",
+      "key_functions": [
+        "Controller.totalAssets() — calculates total system assets (lifeguard + stablecoin vaults + LP vault)",
+        "Controller.gTokenTotalAssets() — returns pwrd or gvt specific total assets via PnL",
+        "Controller.distributeStrategyGainLoss() — routes harvest gains/losses to PnL after price sanity check",
+        "Controller.eoaOnly() — blocks smart contracts when preventSmartContracts is true (except safeAddresses)",
+        "DepositHandler.depositGToken() — routes deposit to vault adaptor (sardine) or lifeguard (whale)",
+        "WithdrawHandler._withdraw() — main withdrawal logic with sardine/tuna/whale routing",
+        "Insurance.rebalance() — orchestrates vault rebalancing when exposure exceeds threshold",
+        "Insurance.rebalanceForWithdraw() — calculates withdrawal amounts across vaults for whale withdrawals",
+        "Insurance.calcSkim() — determines what fraction of whale deposits go to Curve LP vault",
+        "VaultAdaptorYearnV2_032.invest() — invests from adaptor into Yearn V2 vault",
+        "VaultAdaptorYearnV2_032._withdrawByStrategyOrder() — withdraws from Yearn V2 vault in protocol-exposure-aware order",
+        "LifeGuard3Pool.depositStable() — deposits stablecoins into Curve 3Pool",
+        "LifeGuard3Pool.investSingle() — invests into two least-exposed stablecoin vaults after swapping overexposed assets",
+        "LifeGuard3Pool.distributeCurveVault() — withdraws from Curve LP vault and redistributes to stablecoin vaults"
+      ],
+      "invariants": [
+        "PWRD price must always be >= 1 USD (pwrd is insured by gvt)",
+        "Total assets in gvt + pwrd must always equal protocol total assets",
+        "PWRD withdrawal fee + hodler bonus must be deducted from user's entitled value",
+        "Vault exposures (per stablecoin) must remain within exposureBufferRebalance of target allocation",
+        "No single vault withdrawal can exceed maxPercentForWithdraw * vault total assets without triggering multi-vault withdrawal",
+        "LifeGuard assets mapping must equal actual token balances held minus assets reserved for Curve LP",
+        "Strategy debt ratios across all strategies in a vault must sum to <= 10000 BP"
+      ],
+      "external_calls": [
+        "Curve 3Pool (ICurve3Deposit) — add_liquidity, remove_liquidity_one_coin, exchange",
+        "Yearn V2 Vault (IYearnV2Vault) — deposit, withdraw, withdrawByStrategy, updateStrategyDebtRatio",
+        "Yearn V2 Strategy (IYearnV2Strategy) — harvest, harvestTrigger",
+        "Chainlink Aggregators — latestAnswer (DAI/USD, USDC/USD, USDT/USD price feeds)"
+      ]
+    },
+    {
+      "id": "S-199.2",
+      "name": "GVT and PWRD Token System",
+      "category": "Stablecoins",
+      "definition": "Gro protocol issues two ERC20-compatible tokens backed by stablecoin vault deposits: GVT (Gro Vault Token) — non-rebasing, price-fluctuating token where price = BASE/factor and factor = totalSupplyBase/totalAssets; and PWRD (Powered Rate token) — rebasing token where totalSupply = BASE/factor and price is always 1e18. Both tokens use a shared GToken base contract and a shared PnL contract for yield accounting.",
+      "description": "The GToken system uses a 'factor' mechanism: factor = totalSupplyBase / totalAssets. For GVT (NonRebasing), each user's balanceOf = baseBalance and pricePerShare = BASE/factor, so assets = shares * pricePerShare. For PWRD (Rebasing), each user's balanceOf = baseBalance * factor / BASE and totalSupply = baseSupply * factor / BASE, keeping priceAt(1e18). Yield distribution is asymmetric: protocol gains are distributed with a performance fee to gvt holders first, then remaining gains are split between gvt and pwrd based on utilisation ratio with gvt receiving a larger portion. Protocol losses are absorbed entirely by gvt first, then pwrd if gvt is insufficient.",
+      "files": [
+        "src/contracts/tokens/GToken.sol",
+        "src/contracts/tokens/NonRebasingGToken.sol",
+        "src/contracts/tokens/RebasingGToken.sol",
+        "src/contracts/tokens/GERC20.sol",
+        "src/contracts/pnl/PnL.sol"
+      ],
+      "purpose": "Provide users with yield-bearing stablecoin exposure; gvt for higher yield with risk, pwrd for protected stablecoin with guaranteed 1:1 redemption value.",
+      "key_functions": [
+        "GToken.factor() — calculates factor = totalSupplyBase / totalAssets",
+        "GToken.applyFactor() — converts between base (internal) and rebased (display) token amounts with rounding (diff >= 5e17 rounds up)",
+        "NonRebasingGToken.getPricePerShare() — returns BASE/factor (fluctuates with yield)",
+        "NonRebasingGToken.getShareAssets() — converts gvt shares to USD value using pricePerShare",
+        "RebasingGToken.totalSupply() — returns totalSupplyBase * factor / BASE (rebases continuously)",
+        "RebasingGToken.transfer() — transfers base amount adjusted by factor; emits rebased amount in event",
+        "RebasingGToken.getPricePerShare() — always returns BASE (1e18)",
+        "PnL.handleInvestGain() — distributes harvest profit: performance fee first, then gvt/pwrd split based on utilisation ratio factor",
+        "PnL.handleLoss() — absorbs losses into gvt first (max gvt loss = gvtAssets - 1e18), excess falls through to pwrd",
+        "PnL.distributeStrategyGainLoss() — main entry for harvest gains/losses; calls handleInvestGain or handleLoss",
+        "PnL.distributePriceChange() — adjusts gvt/pwrd assets when totalAssets diverges from cached lastGvtAssets + lastPwrdAssets"
+      ],
+      "invariants": [
+        "PWRD pricePerShare must always equal 1e18 (1 PWRD = 1 USD)",
+        "GVT pricePerShare must equal BASE/factor (fluctuates with net yield/loss)",
+        "PWRD rebasing must not be triggered when rebase == false (yield is not distributed)",
+        "Performance fee is deducted before gvt/pwrd split",
+        "Loss absorption priority: gvt absorbs loss up to (gvtAssets - 1e18), excess goes to pwrd",
+        "Utilisation ratio = pwrdAssets * 10000 / gvtAssets",
+        "PWRD can only be minted if utilisationRatioLimitPwrd allows it (i.e., pwrd deposits do not push ratio beyond limit)"
+      ],
+      "external_calls": [
+        "Controller.gTokenTotalAssets() — fetches assets from PnL.calcPnL()"
+      ]
+    },
+    {
+      "id": "S-199.3",
+      "name": "PnL Yield Distribution and Insurance Mechanism",
+      "category": "Yield",
+      "definition": "The PnL contract maintains cached snapshots of gvtAssets and pwrdAssets (lastGvtAssets, lastPwrdAssets) which are updated on deposit (increaseGTokenLastAmount), withdrawal (decreaseGTokenLastAmount with hodler bonus), harvest (distributeStrategyGainLoss), and price changes (distributePriceChange). The Insurance contract uses the utilisation ratio (pwrdAssets/gvtAssets) to determine when the system needs rebalancing and orchestrates asset redistribution across vaults.",
+      "description": "The PnL/Insurance system creates a two-tier insurance structure: (1) protocol insurance: Insurance contract tracks stablecoin exposure and protocol exposure, triggering rebalances when either exceeds threshold (10000 - utilisationRatio/2 - exposureBuffer); (2) gvt/pwrd insurance: gvt absorbs protocol losses first, then pwrd bears excess losses. Yield distribution is governed by a utilisation-ratio-based factor: when pwrd/gvt < 0.8, factor = ratio*0.375+0.3 (more yield to gvt); when >= 0.8, factor = (ratio-0.8)*0.2+0.6 (more to pwrd as system becomes 'safe'). The system also socialises withdrawal hodler fees to remaining holders, and applies performance fees to governance token buyback.",
+      "files": [
+        "src/contracts/pnl/PnL.sol",
+        "src/contracts/insurance/Insurance.sol",
+        "src/contracts/insurance/Allocation.sol",
+        "src/contracts/insurance/Exposure.sol"
+      ],
+      "purpose": "Track and distribute protocol yield; protect pwrd from losses; manage protocol exposure through rebalancing; socialise hodler fees.",
+      "key_functions": [
+        "PnL.utilisationRatio() — returns pwrdAssets * PERCENTAGE_DECIMAL_FACTOR / gvtAssets",
+        "PnL.handleInvestGain() — splits profit: performance fee, then gvt/pwrd split via utilisation-based factor",
+        "PnL.decreaseGTokenLastAmount() — subtracts withdrawal from cached assets; adds hodler bonus back to both gvt/pwrd proportionally",
+        "Insurance.rebalanceTrigger() — checks if stablecoinExposed or protocolExposed flags are set",
+        "Insurance.calculateWithdrawalAmountsOnPartVaults() — determines if withdrawal can be covered by 1, 2, or all vaults",
+        "Insurance._rebalance() — moves assets from overexposed vaults to lifeguard, then redeposits to target vaults",
+        "Insurance.calcSkim() — decides what LP portion stays in lifeguard for Curve vault investment",
+        "Insurance.getVaultDeltaForDeposit() — returns which vaults to invest into based on deposit size",
+        "Exposure.calcRiskExposure() — computes stablecoin and protocol exposure percentages",
+        "Allocation.calcSystemTargetDelta() — computes target vault and strategy allocations based on utilisation ratio"
+      ],
+      "invariants": [
+        "System must trigger rebalance before any single stablecoin exposure exceeds 100% of rebalance threshold",
+        "Hodler bonus must be distributed proportionally to remaining gvt and pwrd holders",
+        "Strategy withdrawal order for pwrd must prioritize least recently harvested strategies",
+        "Rebalance threshold = 10000 - utilisationRatio/2 - exposureBufferRebalance (higher pwrd/gvt ratio = tighter threshold)"
+      ],
+      "external_calls": [
+        "IInsurance — rebalanceTrigger, rebalance, calculateDepositDeltasOnAllVaults, getVaultDeltaForDeposit, calcSkim",
+        "IAllocation — calcSystemTargetDelta, calcVaultTargetDelta, getStrategiesTargetRatio",
+        "IExposure — calcRiskExposure, sortVaultsByDelta, getUnifiedAssets, calcRoughDelta",
+        "IPnL — calcPnL, utilisationRatio, increaseGTokenLastAmount, decreaseGTokenLastAmount"
+      ]
+    },
+    {
+      "id": "S-199.4",
+      "name": "Sardine / Tuna / Whale Deposit and Withdrawal Routing",
+      "category": "Yield Aggregator",
+      "definition": "Gro protocol classifies each deposit and withdrawal into three size tiers based on amount relative to bigFishThreshold (percentage of TVL) and bigFishAbsoluteThreshold: sardine (small) goes directly to single vault adaptor with no Curve interaction; tuna (medium) routes through LifeGuard to swap overexposed stablecoins and deposit into least-exposed vaults; whale (large) distributes across all vaults based on allocation targets via the Insurance layer.",
+      "description": "The deposit routing system (DepositHandler._deposit) first checks ctrl.isValidBigFish(pwrd, true, roughUsd) to determine routing. Sardine deposits (not big fish) transfer stablecoins directly to vault adaptors and price via buoy.stableToUsd. Whale deposits transfer to lifeguard, which either calls investSingle (tuna, 2 vaults) or deposit + invest (whale, all vaults). The roughUsd calculation uses 1e18/decimals scaling, effectively treating all stablecoins as exactly $1. Withdrawal routing in WithdrawHandler follows similar logic: sardine withdrawals pull from single vault adaptor, whale withdrawals trigger Insurance.rebalanceForWithdraw which may span multiple vaults and potentially the Curve LP vault. The whale withdrawal path in Insurance.withdraw() can withdraw up to type 3 (all stablecoin vaults + Curve vault) to cover large withdrawals.",
+      "files": [
+        "src/contracts/DepositHandler.sol",
+        "src/contracts/WithdrawHandler.sol",
+        "src/contracts/insurance/Insurance.sol",
+        "src/contracts/pools/LifeGuard3Pool.sol"
+      ],
+      "purpose": "Minimise slippage and gas costs for small transactions while maintaining protocol exposure limits for large ones; use Curve for efficient stablecoin swapping only when necessary.",
+      "key_functions": [
+        "Controller.isValidBigFish() — returns true if amount > absoluteThreshold AND (amount > TVL * threshold OR deposit increases pwrd beyond utilisationLimit)",
+        "DepositHandler._invest() — routes to lg.investSingle (tuna) or lg.deposit + lg.invest (whale)",
+        "Insurance.getVaultDeltaForDeposit() — returns vaultIndexes and vault count (1 or N_COINS) based on amount vs maxPercentForDeposit",
+        "Insurance.getDelta() — returns withdrawal delta for balanced withdrawals",
+        "Insurance.calculateWithdrawalAmountsOnPartVaults() — determines if 1, 2, or all vaults needed for withdrawal",
+        "Insurance.withdraw() — executes multi-vault withdrawal for whales, optionally withdrawing from Curve LP vault",
+        "LifeGuard3Pool.investSingle() — swaps overexposed stablecoins to least-exposed vault, then invests to two vaults",
+        "LifeGuard3Pool.invest() — deposits all to Curve, then withdraws in target allocations and invests to all vaults",
+        "WithdrawHandler._withdrawSingle() — handles single-asset whale withdrawals via insurance or adaptor",
+        "WithdrawHandler._withdrawBalanced() — handles balanced withdrawals proportional to vault delta"
+      ],
+      "invariants": [
+        "Whale deposit must distribute assets proportionally to underlyingTokensPercents across all vaults",
+        "Tuna deposit must invest only to the two least-exposed vaults",
+        "Sardine withdrawal must not exceed maxPercentForWithdraw * vault total assets from a single vault",
+        "Rough USD must be conservative (slightly underestimate) to avoid over-classifying as whale",
+        "Insurance.rebalanceForWithdraw must return sufficient assets before Curve LP vault is touched"
+      ],
+      "external_calls": [
+        "ICurve3Deposit — exchange (for tuna swaps), add_liquidity, remove_liquidity_one_coin",
+        "IVault — deposit, withdrawByStrategyOrder, withdrawByStrategyIndex"
+      ]
+    },
+    {
+      "id": "S-199.5",
+      "name": "Curve 3Pool Oracle and Safety Mechanisms",
+      "category": "Yield Aggregator",
+      "definition": "Buoy3Pool acts as the protocol's primary oracle, using Curve 3Pool's get_dy (dynamic token amount) as the price source for DAI/USDC/USDT. It maintains cached lastRatio[i] values which are compared against current curve dy on every safetyCheck() call. The safetyCheck blocks all deposits and withdrawals if the cached vs current ratio deviates by more than BASIS_POINTS (20 BP = 0.2%). Ratios are updated via updateRatios() which additionally validates against Chainlink price feeds with CHAIN_FACTOR (100x) scaling.",
+      "description": "The Buoy oracle has two modes: normal operation uses cached Curve ratios for safety checks (fast, no external oracle dependency), and ratio update mode which validates against Chainlink. The safetyCheck iterates i=1 to N_COINS-1 comparing cached lastRatio[i] vs curvePool.get_dy(0,i,DAI_decimals). The cached ratios are initially zero (uninitialized), meaning the first safetyCheck on a fresh deployment would compare 0 vs current dy and almost certainly fail. For emergency mode, _totalAssetsEmergency() in Controller uses Chainlink directly for pricing without the Curve ratio check. The protocol also has a deadCoin mechanism where one stablecoin can be entirely excluded from calculations if it goes off-peg.",
+      "files": [
+        "src/contracts/pools/oracle/Buoy3Pool.sol",
+        "src/contracts/Controller.sol"
+      ],
+      "purpose": "Provide real-time stablecoin pricing for deposit/withdrawal valuation; protect against Curve pool manipulation via dual-oracle (Curve + Chainlink) validation; enable emergency mode with Chainlink-only pricing.",
+      "key_functions": [
+        "Buoy3Pool.safetyCheck() — compares cached lastRatio[i] vs curvePool.get_dy(0,i,DAI_decimals); blocks if deviation > BASIS_POINTS",
+        "Buoy3Pool._updateRatios() — updates cached ratios if all pass Chainlink validation; tolerance scaled by BASIS_POINTS",
+        "Buoy3Pool.stableToUsd() — uses curvePool.calc_token_amount for deposit pricing",
+        "Buoy3Pool.lpToUsd() — uses curvePool.get_virtual_price for LP token pricing",
+        "Buoy3Pool._stableToLp() — uses curvePool.calc_token_amount",
+        "Buoy3Pool._singleStableFromLp() — uses curvePool.calc_withdraw_one_coin",
+        "Controller._totalAssets() — sums lifeguard + stablecoin vaults + Curve LP vault (valued at virtual price)",
+        "Controller._totalAssetsEmergency() — uses Chainlink price feeds, excludes deadCoin, bypasses Curve safety check",
+        "Controller.emergency() — sets deadCoin index, pauses protocol, routes all allocations to non-dead coins"
+      ],
+      "invariants": [
+        "safetyCheck must pass for any deposit or withdrawal to succeed in normal mode",
+        "lastRatio[i] must be updated atomically — no partial updates when one ratio fails tolerance",
+        "Chainlink price feeds must be available and fresh for _updateRatios to succeed",
+        "emergency mode must exclude the deadCoin from all asset calculations",
+        "Chainlink price decimal factor is 1e8; prices must be scaled correctly before use"
+      ],
+      "external_calls": [
+        "ICurve3Pool — get_dy, get_virtual_price, calc_token_amount, calc_withdraw_one_coin",
+        "IChainlinkAggregator — latestAnswer (for DAI/USD, USDC/USD, USDT/USD)"
+      ]
+    },
+    {
+      "id": "S-199.6",
+      "name": "Strategy Harvest, Debt Ratio Management, and Vault Adaptor Layer",
+      "category": "Yield Aggregator",
+      "definition": "Each stablecoin vault has a VaultAdaptor that sits between the protocol and the underlying Yearn V2 vault. The adaptor maintains a vaultReserve (uninvested buffer), orchestrates harvest calls to individual Yearn strategies, and manages debt ratio distribution across multiple strategies. The adaptor also implements strategy-ordered withdrawals where pwrd withdrawals use reverse strategy order (least exposed first) while gvt withdrawals use default Yearn order.",
+      "description": "The VaultAdaptorYearnV2_032 manages strategy debt ratios by calling yearnVault.updateStrategyDebtRatio on each strategy in the withdrawalQueue. Ratios are distributed based on Insurance.allocation.calcStrategyPercent which returns primary/secondary split based on utilisation ratio. Harvest is triggered externally (by keepers) via strategyHarvest() which calls the strategy's harvest function and reports gains/losses to the Controller. The adaptor also maintains strategyRatioBuffer — if current ratio is within buffer of target, no rebalancing occurs. The system supports up to MAX_STRATS=20 strategies per vault. Debt ratio updates first reset all to 0, then set new ratios, ensuring no over-investment.",
+      "files": [
+        "src/contracts/vaults/BaseVaultAdaptor.sol",
+        "src/contracts/vaults/yearnv2/v032/VaultAdaptorYearnV2_032.sol",
+        "src/contracts/insurance/Insurance.sol"
+      ],
+      "purpose": "Abstract Yearn V2 vault complexity; maintain withdrawal buffer for cheap sardine operations; enable protocol-aware strategy allocation; isolate harvest gains/losses per strategy.",
+      "key_functions": [
+        "VaultAdaptorYearnV2_032.updateStrategiesDebtRatio() — resets all to 0, then sets new ratios; total must be <= 10000",
+        "VaultAdaptorYearnV2_032._withdrawByStrategyOrder() — pwrd uses reverse withdrawalQueue order; gvt uses default",
+        "VaultAdaptorYearnV2_032._withdrawByStrategyIndex() — withdraws from specific strategy index first",
+        "VaultAdaptorYearnV2_032._strategyHarvest() — calls strategy.harvest(); reports delta to Controller",
+        "BaseVaultAdaptor.investTrigger() — returns true when balance > vaultReserve + investThreshold",
+        "BaseVaultAdaptor.invest() — deposits to Yearn vault; then checks and updates strategy debt ratios",
+        "BaseVaultAdaptor.calculateShare() — converts token amount to Yearn vault shares via pricePerShare",
+        "Insurance.moveAssetsFromVaultsToLifeguard() — withdraws from overexposed strategies; updates strategy ratios",
+        "Insurance._rebalance() — orchestrates multi-step rebalance: strategy withdrawal, vault-to-lifeguard, Curve vault adjustment, lifeguard-to-vault investment"
+      ],
+      "invariants": [
+        "Total strategy debt ratios must always be <= 10000 BP (100%)",
+        "Strategy ratio update must be atomic (reset then set) to prevent temporary over-allocation",
+        "VaultAdaptor must maintain vaultReserve as uninvested buffer for sardine withdrawals",
+        "Harvest must report both gains and losses to Controller/PnL",
+        "pwrd withdrawals must use reverse strategy order (newest/least-exposed first) to protect pwrd insurance",
+        "gvt withdrawals use default Yearn order (oldest/most-exposed first)"
+      ],
+      "external_calls": [
+        "IYearnV2Vault — deposit, withdraw, withdrawByStrategy, updateStrategyDebtRatio, totalAssets, pricePerShare, strategies, withdrawalQueue",
+        "IYearnV2Strategy — harvest, harvestTrigger, estimatedTotalAssets"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-199.1",
+      "title": "Uninitialised lastRatio storage variable causes unpredictable safetyCheck results on fresh deployment",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "Buoy3Pool.sol line 36 declares 'mapping(uint256 => uint256) lastRatio' with no initialisation in the constructor. The first call to safetyCheck() at line 87-95 reads lastRatio[i] (which would be 0) and compares it against curvePool.get_dy() using abs(_ratio - 0). Since Curve's get_dy for USDC and USDT is on the order of 1e6-1e8 (accounting for 6-decimal scaling), the deviation _ratio.mul(PERCENTAGE_DECIMAL_FACTOR).div(CURVE_RATIO_DECIMALS_FACTOR) would be enormous, causing safetyCheck to always return false on a fresh deployment until updateRatios() is called first. This would permanently block all deposits and withdrawals until the owner manually calls updateRatios, creating a bricked protocol state.",
+      "files": ["src/contracts/pools/oracle/Buoy3Pool.sol"],
+      "cwe": "CWE-665",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-01 in Code4rena audit. The protocol team was aware of this and deployed a post-audit fix in a newer version. Recommended fix: initialise lastRatio in the constructor using the first get_dy readings, or add a setter, or change safetyCheck to skip the comparison when lastRatio[i] == 0 (treat as pass on first call)."
+    },
+    {
+      "id": "F-199.2",
+      "title": "Insurance.rebalanceTrigger returns true based on boolean flags without checking overexposure magnitude",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Insurance.sol line 188-195 in rebalanceTrigger() sets sysNeedRebalance = expState.stablecoinExposed || expState.protocolExposed, where these booleans are set by Exposure.isExposed() at lines 254-273. The isExposed function sets stablecoinExposed = true if any single stablecoin exposure exceeds rebalanceThreshold, even if the overage is 0.0001%. This means that normal market fluctuations causing stablecoin ratios to drift slightly (e.g. USDC at 1.0001 due to rounding) would trigger a full rebalance involving multiple vault withdrawals and Curve swaps, consuming significant gas and potentially incurring slippage losses. The threshold calculation at Insurance.sol:191-192 (PERCENTAGE_DECIMAL_FACTOR - utilisationRatio/2 - exposureBufferRebalance) could theoretically reach as low as 0 if exposureBufferRebalance is set to 10000, making rebalance trigger on any non-zero exposure.",
+      "files": ["src/contracts/insurance/Insurance.sol", "src/contracts/insurance/Exposure.sol"],
+      "cwe": "CWE-400",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-01. Recommended fix: add a minimum delta threshold before triggering rebalance, or use a hysteresis mechanism to avoid re-triggering immediately after a rebalance."
+    },
+    {
+      "id": "F-199.3",
+      "title": "LifeGuard3Pool sets unlimited ERC20 approvals in constructor for all stablecoins to Curve pool",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "LifeGuard3Pool.sol lines 70-72 approve the Curve 3Pool contract for type(uint256).max of DAI, USDC, and USDT in the constructor. While this is a standard pattern for Curve interactions, the approval is permanent and unlimited. If the Curve 3Pool contract ever becomes compromised (via aupgrade, governance attack, or economic exploit), an attacker who can call functions on the crv3pool could drain all stablecoin balances held by the LifeGuard contract. The total drainable amount includes the LifeGuard's own assets plus all stablecoins temporarily held for pending deposits. The contract does not implement a cooldown or approval reset mechanism.",
+      "files": ["src/contracts/pools/LifeGuard3Pool.sol"],
+      "cwe": "CWE-287",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-02. Recommended fix: use safeDecreaseApprove followed by safeIncreaseApprove with exact amounts per transaction, or use increased allowance pattern with reset."
+    },
+    {
+      "id": "F-199.4",
+      "title": "PnL.handleLoss can wipe out PWRD entirely if losses exceed GVT assets minus 1 unit",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "PnL.sol lines 220-228 in handleLoss(): 'maxGvtLoss = gvtAssets.sub(DEFAULT_DECIMALS_FACTOR)' means the maximum loss gvt can absorb is gvtAssets - 1e18 (one 'unit'). If protocol losses exceed this amount, the excess is deducted from pwrdAssets. In the extreme scenario where the protocol loses 99.99% of its value (e.g. through a cascade of Yearn vault exploits), gvtAssets would be near 1e18 and the entire loss would fall on pwrd holders. The line 'pwrdAssets = pwrdAssets.sub(loss.sub(maxGvtLoss))' performs a subtraction without checking if the resulting pwrdAssets would underflow. While SafeMath would revert this, it means ALL pwrd withdrawals would permanently fail, effectively rugging pwrd holders. The comment 'totalAssets == 0, and only occurs on system loss' at GToken.sol:71 confirms this edge case is acknowledged but not fully guarded against.",
+      "files": ["src/contracts/pnl/PnL.sol", "src/contracts/tokens/GToken.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-03. Recommended fix: add a circuit breaker that pauses pwrd minting when gvtAssets approaches DEFAULT_DECIMALS_FACTOR, and implement a progressive loss absorption where both gvt and pwrd absorb losses proportionally before gvt hits its floor."
+    },
+    {
+      "id": "F-199.5",
+      "title": "Controller.validGTokenIncrease does not handle utilisationRatioLimitPwrd == 0 edge case",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Controller.sol lines 439-442 in validGTokenIncrease(): the condition checks 'gvtAssets.mul(utilisationRatioLimitPwrd).div(PERCENTAGE_DECIMAL_FACTOR) >= amount.add(gvtAssets)' without first verifying that utilisationRatioLimitPwrd > 0. If utilisationRatioLimitPwrd is set to 0 (which is its default value of 0 as an uninitialised uint256 in Controller), the left-hand side of the comparison is always 0, making the condition false for any non-zero amount. This would permanently block all pwrd deposits while the owner would need to call setUtilisationRatioLimitPwrd with a non-zero value to restore functionality. The function has no zero-check guard, so the protocol could get stuck in a state where only gvt deposits are accepted.",
+      "files": ["src/contracts/Controller.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-02. Recommended fix: add a check at the start of validGTokenIncrease returning true if utilisationRatioLimitPwrd == 0, or add a require(utilisationRatioLimitPwrd > 0) in the setter."
+    },
+    {
+      "id": "F-199.6",
+      "title": "Buoy3Pool._updateRatios performs partial update discard on single ratio failure",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "Buoy3Pool.sol lines 242-258 in _updateRatios(): the function validates all N_COINS-1 ratios in a first loop (lines 245-252), storing passing ratios in newRatios[i], then updates lastRatio in a second loop (lines 254-256). If any single ratio fails the Chainlink tolerance check, the function returns false without updating any lastRatio values. However, the local variable newRatios is not zeroed between calls. If the function is called again and a different ratio fails, the previously passing ratios from the last (failed) call remain in newRatios memory. This does not corrupt storage state (since the storage lastRatio is only updated on successful return), but creates confusing intermediate state in memory. More critically, on a successful return at line 255, newRatios values are written to lastRatio even for indices that were not re-validated in the current call — the loop at line 254 writes all i values regardless of whether newRatios[i] was set this invocation or a previous one.",
+      "files": ["src/contracts/pools/oracle/Buoy3Pool.sol"],
+      "cwe": "CWE-563",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-03. Recommended fix: zero newRatios at the start of _updateRatios, or only update the specific indices that passed in the current call."
+    },
+    {
+      "id": "F-199.7",
+      "title": "DepositHandler.roughUsd assumes all stablecoins are exactly $1, undervaluing deposits during depeg",
+      "severity": "Low",
+      "category": "Block Manipulation",
+      "summary": "DepositHandler.sol lines 206-212 in roughUsd(): the function calculates roughUsd by summing amount[i] * 1e18 / decimals[i]. For USDC and USDT (6 decimals), this means 1,000,000 raw units = 1e18 / 1e6 = 1e12 'dollars'. The function explicitly treats each stablecoin as worth exactly $1 regardless of market price. If USDC depegs to $0.95, a user depositing $10,000 worth of USDC (10,526,315 raw USDC) would have roughUsd = 10,526,315 * 1e12 = 1.0526e19, which is correct only if USDC == $1. But the protocol uses this roughUsd solely for deposit-size classification (sardine/tuna/whale), not for minting amount. However, the interaction with isValidBigFish at Controller.sol:245-249 means a depegged USDC deposit of genuinely $10,000 might be classified as a smaller tier (sardine) because roughUsd matches the raw amount. The actual minting amount at line 174 uses buoy.stableToUsd which does incorporate Curve pricing, so the user would receive correct gvt/pwrd tokens, but the routing path (sardine vs whale) could differ from intended.",
+      "files": ["src/contracts/DepositHandler.sol", "src/contracts/Controller.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-01. Recommended fix: use buoy.singleStableToUsd for roughUsd calculation in roughUsd(), or use Chainlink prices directly."
+    },
+    {
+      "id": "F-199.8",
+      "title": "VaultAdaptorYearnV2_032._withdrawByStrategyOrder constructs _strategies array with incorrect ordering for pwrd withdrawals",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "VaultAdaptorYearnV2_032.sol lines 43-56 in _withdrawByStrategyOrder(): for pwrd withdrawals (pwrd=true), the code builds _strategies by iterating 'for (uint256 i = strategiesLength; i > 0; i--)' and setting _strategies[i-1] = withdrawalQueue(strategiesLength-i). This means: i=3 → _strategies[2] = withdrawalQueue(0), i=2 → _strategies[1] = withdrawalQueue(1), i=1 → _strategies[0] = withdrawalQueue(2). The resulting _strategies array is [queue[2], queue[1], queue[0]], which is the withdrawalQueue in reverse order. The comment at BaseVaultAdaptor.sol:197-199 states pwrd withdrawals should use 'reverse withdrawalQueue' to protect pwrd insurance. However, the withdrawalQueue itself is ordered from most-exposed to least-exposed strategy (by Yearn convention). Reversing it means the MOST-EXPOSED strategy is withdrawn from first, which contradicts the insurance protection goal. If the most-exposed strategy has suffered a loss, pwrd holders bear that loss first instead of last.",
+      "files": [
+        "src/contracts/vaults/yearnv2/v032/VaultAdaptorYearnV2_032.sol",
+        "src/contracts/vaults/BaseVaultAdaptor.sol"
+      ],
+      "cwe": "CWE-285",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-04. The intended protection mechanism is reversed — pwrd withdrawals withdraw from most-exposed strategies first. Recommended fix: either use the withdrawalQueue in forward order for pwrd, or document clearly that reverse order is intentional but understand the insurance implication."
+    },
+    {
+      "id": "F-199.9",
+      "title": "Insurance.calculateWithdrawalAmountsOnPartVaults skips last vault in single-vault determination loop",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "Insurance.sol lines 359-374 in calculateWithdrawalAmountsOnPartVaults(): the for loop condition is 'for (uint256 i; i < N_COINS - 1; i++)' (note that N_COINS is 3, so i < 2). This means only indices 0 and 1 are checked for determining if the withdrawal can be covered by a single vault. If vault index 2 (USDT) is the only vault with sufficient assets and vaults 0 and 1 are insufficient, the function will incorrectly classify the withdrawal as needing all vaults (withdrawType=2) instead of being coverable by vault 2 alone. The remaining amount 'leftAmount' after processing vaults 0 and 1 would still be non-zero, triggering the all-vault withdrawal path instead of a single-vault withdrawal.",
+      "files": ["src/contracts/insurance/Insurance.sol"],
+      "cwe": "CWE-835",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of L-02. The last stablecoin vault (USDT at index 2) is excluded from the single-vault withdrawal check. This could lead to unnecessary multi-vault withdrawals for users requesting USDT. Recommended fix: change the loop to 'i < N_COINS' and handle the leftover properly outside the loop."
+    },
+    {
+      "id": "F-199.10",
+      "title": "Controller.eoaOnly check uses tx.origin instead of msg.sender for smart contract detection",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "Controller.sol lines 266-272 in eoaOnly(): the function checks 'sender == tx.origin' when preventSmartContracts is true and the address is not in safeAddresses. The use of tx.origin for EOA detection is vulnerable to attacker contracts that use a legitimate EOA as an intermediary: an attacker deploys a contract that forwards calls from an EOA, making tx.origin equal to the EOA (passing the check) while msg.sender is the attacker's contract. This allows smart contract attacks to bypass the EOA-only restriction. Additionally, the eoaOnly function is called in deposit and withdrawal flows (DepositHandler.sol:112, WithdrawHandler.sol:211) but these flows involve multiple external calls (to vaults, lifeguard, Curve) before the check is performed, creating potential cross-function reentrancy vectors.",
+      "files": ["src/contracts/Controller.sol", "src/contracts/DepositHandler.sol", "src/contracts/WithdrawHandler.sol"],
+      "cwe": "CWE-477",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-04. The tx.origin check is bypassable via tx.origin legitimate contracts (e.g., multisigs, Gnosis Safe with EOA owner making direct calls). Recommended fix: use OpenZeppelin's ECDSA recover for signature-based verification or rely on the whitelist mechanism instead of tx.origin checks."
+    }
+  ],
+  "links": [
+    {"src": "S-199.1", "dst": "S-199.2", "kind": "in-project", "note": "Controller orchestrates mintGToken and burnGToken which interact with both gvt and pwrd GToken contracts; PnL maintains asset snapshots used by gTokenTotalAssets"},
+    {"src": "S-199.1", "dst": "S-199.3", "kind": "in-project", "note": "Insurance layer uses PnL's utilisationRatio and calcPnL to determine rebalancing; Controller distributes harvest via distributeStrategyGainLoss to PnL"},
+    {"src": "S-199.1", "dst": "S-199.4", "kind": "in-project", "note": "DepositHandler and WithdrawHandler implement the sardine/tuna/whale routing described in S-199.4; Insurance.getVaultDeltaForDeposit and calculateWithdrawalAmountsOnPartVaults provide the size-classification logic"},
+    {"src": "S-199.1", "dst": "S-199.5", "kind": "in-project", "note": "Buoy3Pool provides pricing for all asset conversions in DepositHandler (roughUsd is internal), WithdrawHandler (virtualPrice), LifeGuard (stableToLp, lpToUsd), and Controller (_totalAssets); safetyCheck gates all deposit/withdrawal entry points"},
+    {"src": "S-199.1", "dst": "S-199.6", "kind": "in-project", "note": "VaultAdaptors are the terminal investment layer of the Gro vault system; Insurance rebalance interacts with VaultAdaptors via withdrawByStrategyIndex and updateStrategyRatio"},
+    {"src": "S-199.2", "dst": "S-199.3", "kind": "in-project", "note": "PnL is the core of the yield distribution and insurance mechanism; GToken.factor depends on PnL's lastGvtAssets/lastPwrdAssets; PnL.distributeStrategyGainLoss updates these snapshots after every vault harvest"},
+    {"src": "S-199.2", "dst": "F-199.1", "kind": "in-project", "note": "F-199.1 (uninitialised lastRatio) directly breaks Buoy3Pool pricing, which feeds into gTokenTotalAssets via Controller; if pricing is broken, GToken factors become unreliable"},
+    {"src": "S-199.2", "dst": "F-199.4", "kind": "in-project", "note": "F-199.4 (PnL handleLoss wipes pwrd) is the direct mechanism by which pwrd insurance can fail; the GToken factor for pwrd becomes 0 when pwrdAssets underflows"},
+    {"src": "S-199.3", "dst": "F-199.2", "kind": "in-project", "note": "F-199.2 (rebalanceTrigger on tiny overages) is a direct consequence of Insurance.rebalanceTrigger using boolean flags; each unnecessary rebalance calls PnL.distributePriceChange"},
+    {"src": "S-199.3", "dst": "F-199.5", "kind": "in-project", "note": "F-199.5 (utilisationRatioLimitPwrd == 0 blocks pwrd) is in Controller.validGTokenIncrease which Insurance.getVaultDeltaForDeposit indirectly depends on via the deposit routing path"},
+    {"src": "S-199.3", "dst": "F-199.9", "kind": "in-project", "note": "F-199.9 (skip USDT vault in single-vault withdrawal) is in Insurance.calculateWithdrawalAmountsOnPartVaults, which Insurance.rebalanceForWithdraw calls for whale withdrawals"},
+    {"src": "S-199.4", "dst": "F-199.7", "kind": "in-project", "note": "F-199.7 (roughUsd assumes $1 stablecoins) is in DepositHandler.roughUsd which classifies deposits as sardine/tuna/whale; depegged stablecoins would be systematically misclassified"},
+    {"src": "S-199.4", "dst": "F-199.10", "kind": "in-project", "note": "F-199.10 (eoaOnly tx.origin bypass) affects deposit and withdrawal entry points in DepositHandler and WithdrawHandler, potentially allowing smart contract interactions that should be blocked"},
+    {"src": "S-199.5", "dst": "F-199.1", "kind": "in-project", "note": "F-199.1 (uninitialised lastRatio) is the root cause of Buoy3Pool pricing failure on fresh deployment"},
+    {"src": "S-199.5", "dst": "F-199.6", "kind": "in-project", "note": "F-199.6 (partial update discard in _updateRatios) affects Buoy3Pool's ratio caching; inconsistent ratios could cause safetyCheck to fail spuriously or pass incorrectly"},
+    {"src": "S-199.5", "dst": "F-199.7", "kind": "in-project", "note": "DepositHandler.roughUsd does not use Buoy3Pool but relies on fixed 1e18/decimals; the correct path uses buoy.stableToUsd which does call Buoy3Pool._stableToUsd"},
+    {"src": "S-199.6", "dst": "F-199.3", "kind": "in-project", "note": "F-199.3 (unlimited Curve approvals) is in LifeGuard3Pool which is called by VaultAdaptor._investToVault when investing to the Curve LP vault"},
+    {"src": "S-199.6", "dst": "F-199.8", "kind": "in-project", "note": "F-199.8 (reversed strategy withdrawal order for pwrd) is in VaultAdaptorYearnV2_032._withdrawByStrategyOrder; this directly undermines the insurance protection mechanism described in the protocol architecture"},
+    {"src": "S-199.6", "dst": "S-199.3", "kind": "in-project", "note": "VaultAdaptor.strategyHarvest reports gains/losses to Controller.distributeStrategyGainLoss which routes to PnL; Insurance.moveAssetsFromVaultsToLifeguard calls withdrawByStrategyIndex for protocol exposure management"},
+    {"src": "F-199.1", "dst": "F-199.6", "kind": "in-project", "note": "Both findings are in Buoy3Pool; F-199.1 is the uninitialised variable issue and F-199.6 is the partial update issue, both affecting lastRatio reliability"}
+  ]
+}

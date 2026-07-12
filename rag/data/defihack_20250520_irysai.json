@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250520_irysai",
+  "slug": "irysai_rugpull",
+  "vuln_type": "Rug-Pull",
+  "protocol_name": "IRYSAI",
+  "attack_date": "2025-05-20",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "rug pull",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

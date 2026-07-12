@@ -1,0 +1,237 @@
+{
+  "semantics": [
+    {
+      "id": "S-144.1",
+      "name": "Seaport: Generalized NFT/Token Marketplace",
+      "category": "Dexes",
+      "definition": "A fully on-chain marketplace supporting any combination of ETH/ERC20/ERC721/ERC1155 items in a single order. Orders have offer items (what the seller gives) and consideration items (what the buyer pays). Orders can be partially fulfilled or matched against other orders.",
+      "description": "Seaport (Consideration.sol) is the entry contract. fulfillBasicOrder handles simple ETH/ERC20 <-> NFT swaps. fulfillOrder, fulfillAdvancedOrder, matchOrders, fulfillAvailableOrders handle complex multi-item orders. Each order specifies zone, conduit (delegate for token transfers), startTime, endTime, salt, and a counter (to invalidate). validate is the in-line validation routine called by fulfill.",
+      "files": [
+        "src/contracts/Seaport.sol",
+        "src/contracts/lib/Consideration.sol",
+        "src/contracts/lib/OrderValidator.sol (referenced)",
+        "src/contracts/lib/OrderCombiner.sol (referenced)",
+        "src/contracts/conduit/ConduitController.sol"
+      ],
+      "purpose": "Provide a generalized NFT marketplace with native and ERC20 payment support",
+      "key_functions": [
+        "fulfillBasicOrder()",
+        "fulfillOrder()",
+        "fulfillAdvancedOrder()",
+        "matchOrders()",
+        "matchAdvancedOrders()",
+        "fulfillAvailableOrders()",
+        "cancel()",
+        "validate()"
+      ],
+      "invariants": [
+        "Order hash matches the stored hash on chain",
+        "Sum of fulfilled items <= order's offer",
+        "Consideration == Offer * priceRatio (per pair)"
+      ],
+      "external_calls": ["Conduit (delegate token transfers)", "Zone (custom validation hook)", "ERC20/721/1155 tokens"]
+    },
+    {
+      "id": "S-144.2",
+      "name": "Order Validator with EIP-712 Signatures",
+      "category": "Services",
+      "definition": "A module that validates order parameters and signatures, checking time bounds, order hash, and signature recoverability.",
+      "description": "OrderValidator validates the order's time (startTime, endTime), signature (EOA via ECDSA, or 1271 for contract wallets via isValidSignature), order hash (to prevent replays), and salt (for cancellation). The domain separator is constructed via EIP-712.",
+      "files": ["src/contracts/lib/OrderValidator.sol"],
+      "purpose": "Validate order parameters and signatures",
+      "key_functions": [
+        "validate()",
+        "recoverOrderHash()",
+        "verifySignature()"
+      ],
+      "invariants": [
+        "orderHash is unique across nonces",
+        "signer == order's offerer or approved conduit"
+      ],
+      "external_calls": ["ECDSA library", "EIP-1271 (isValidSignature)"]
+    },
+    {
+      "id": "S-144.3",
+      "name": "Conduit Controller with Channel-Based Approvals",
+      "category": "Services",
+      "definition": "A controller that deploys and manages Conduit contracts. Each Conduit has one or more channels (approved operators) that can transfer tokens via the Conduit. Channels can be updated or revoked.",
+      "description": "ConduitController deploys Conduit contracts (each is a minimal proxy with channel storage). updateChannel enables/disables a channel for a specific Conduit. The Conduit executes transfers on behalf of the channel.",
+      "files": [
+        "src/contracts/conduit/ConduitController.sol",
+        "src/contracts/conduit/Conduit.sol (referenced)"
+      ],
+      "purpose": "Provide channel-based token transfer delegation for marketplace orders",
+      "key_functions": [
+        "deployConduit()",
+        "updateChannel()",
+        "getChannelStatus()"
+      ],
+      "invariants": [
+        "Channel is approved before conduit executes transfer"
+      ],
+      "external_calls": ["Conduit"]
+    },
+    {
+      "id": "S-144.4",
+      "name": "Zone-Based Validation Hooks",
+      "category": "Services",
+      "definition": "A per-order Zone contract that can validate or reject order fulfillment. The Zone is called with orderHash and may revert to cancel the fulfillment.",
+      "description": "Zone contracts implement an isValidOrder or validateOrder function. The marketplace calls Zone.validateOrder before fulfillment. If the Zone reverts or returns false, the fulfillment is rejected. Zones can enforce KYC, royalties, custom rules.",
+      "files": ["src/contracts/interfaces/ZoneInterface.sol (referenced)"],
+      "purpose": "Provide per-order custom validation hooks",
+      "key_functions": ["validateOrder()"],
+      "invariants": ["Zone reverts iff the order is invalid"],
+      "external_calls": ["Zone contract"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-144.1",
+      "title": "fulfillBasicOrder is vulnerable to signature replay across chains",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "EIP-712 domain separator includes chainId, so signatures are chain-specific. However, Seaport's _deriveValidOrderHash does not include chainId in the orderHash itself, only in the domain separator. After a hardfork that retains the same chainId, an attacker can replay signatures from the old chain. Recommend: include chainId in the orderHash digest.",
+      "files": [
+        "src/contracts/lib/Consideration.sol",
+        "src/contracts/lib/OrderValidator.sol"
+      ],
+      "cwe": "CWE-294",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: include chainId in orderHash."
+    },
+    {
+      "id": "F-144.2",
+      "title": "Order counter can be incremented to permanently invalidate future orders with same salt",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "OrderValidator checks salt + counter for order uniqueness. If the offerer increments counter to MAX, all future orders with the same salt are permanently invalidated (counter overflow). Recommend: enforce a max counter, or use a different uniqueness scheme.",
+      "files": ["src/contracts/lib/OrderValidator.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use a different uniqueness scheme or cap counter."
+    },
+    {
+      "id": "F-144.3",
+      "title": "fulfillAvailableOrders unbounded loop — DoS when many orders exist",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "fulfillAvailableOrders iterates over a user-supplied array of orders. An attacker can submit a huge array (e.g., 1000 orders) to exhaust block gas, DoSing the fulfillment. Recommend: paginate or cap the array length.",
+      "files": ["src/contracts/lib/Consideration.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: paginate or cap array length."
+    },
+    {
+      "id": "F-144.4",
+      "title": "Conduit channel can be revoked mid-fulfillment — partial transfer",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Consideration.fulfillOrder first validates the order, then executes transfers via Conduit. If the offerer's channel is revoked between validation and transfer, the transfer fails, leaving the order partially executed. The buyer may have paid but not received the NFT. Recommend: validate channel approval atomically with transfer, or use a snapshot-based approval.",
+      "files": [
+        "src/contracts/lib/Consideration.sol",
+        "src/contracts/conduit/ConduitController.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: validate channel atomically with transfer."
+    },
+    {
+      "id": "F-144.5",
+      "title": "Zone contract can revert to grief fulfillment — paid but not received",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Consideration.fulfillOrder calls Zone.validateOrder after payment transfer. If the Zone reverts (or is malicious), the payment is transferred but the items are not. The buyer loses funds. Recommend: call Zone.validateOrder BEFORE transferring payment.",
+      "files": ["src/contracts/lib/Consideration.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: call Zone.validateOrder before transfer."
+    },
+    {
+      "id": "F-144.6",
+      "title": "OrderCombiner.matchOrders can match two orders that should not be matched (price manipulation)",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "matchOrders pairs an offer order with a consideration order. If the validation does not check that the prices match (or are within a reasonable bound), an attacker can craft a malicious consideration order that takes the offerer's items for free. Recommend: enforce price match in matchOrders.",
+      "files": ["src/contracts/lib/OrderCombiner.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: enforce price match."
+    },
+    {
+      "id": "F-144.7",
+      "title": "Conduit.execute can transfer tokens for any approved channel without further checks",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Conduit.execute(transferItem) iterates over the items and calls safeTransferFrom. The Conduit checks that msg.sender is an approved channel, but does not re-validate the order. A malicious channel can transfer tokens for a fulfillment that the offerer did not authorize. Recommend: validate the order hash against the channel's authorized orders.",
+      "files": ["src/contracts/conduit/Conduit.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: validate order hash against channel authorization."
+    },
+    {
+      "id": "F-144.8",
+      "title": "Consideration.fulfillBasicOrder does not check EIP-1271 magic value for contract wallets",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "OrderValidator.recoverOrderHash checks ECDSA.recover first, then isValidSignature. If isValidSignature returns a non-magic-value, the validation fails. Some wallets return true instead of the magic value, causing the validation to fail. Recommend: accept any return value as success for isValidSignature, or check the magic value carefully.",
+      "files": ["src/contracts/lib/OrderValidator.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: accept success return, not just magic value."
+    },
+    {
+      "id": "F-144.9",
+      "title": "OrderCombiner.matchAdvancedOrders allows price mismatch — arbitrage extraction",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "matchAdvancedOrders matches two advanced orders where the offer items of one match the consideration items of the other. If the validation only checks token type, not amount, an attacker can craft a low-amount consideration and receive high-amount offer. Recommend: enforce amount match.",
+      "files": ["src/contracts/lib/OrderCombiner.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: enforce amount match."
+    },
+    {
+      "id": "F-144.10",
+      "title": "cancel can be called by anyone after counter overflow — order hash reuse",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Consideration.cancel increments the order's counter. If the counter overflows to 0 (for salt == 0), the order can be canceled by anyone, even after the offerer intended to keep it. Recommend: track cancellations per (offerer, salt) pair.",
+      "files": ["src/contracts/lib/Consideration.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: track cancellations per offerer + salt."
+    }
+  ],
+  "links": [
+    {"src": "S-144.1", "dst": "F-144.1", "kind": "in-project", "note": "OrderHash does not include chainId, allowing cross-chain signature replay on a chainId-preserving hardfork."},
+    {"src": "S-144.2", "dst": "F-144.2", "kind": "in-project", "note": "Order counter overflow can permanently invalidate all future orders with the same salt."},
+    {"src": "S-144.1", "dst": "F-144.3", "kind": "in-project", "note": "fulfillAvailableOrders has an unbounded loop, allowing DoS via large array submission."},
+    {"src": "S-144.3", "dst": "F-144.4", "kind": "in-project", "note": "Conduit channel can be revoked between validation and transfer, leaving a partial fulfillment."},
+    {"src": "S-144.4", "dst": "F-144.5", "kind": "in-project", "note": "Zone.validateOrder is called after payment transfer, allowing grief attacks via Zone revert."},
+    {"src": "S-144.1", "dst": "F-144.6", "kind": "in-project", "note": "matchOrders does not enforce price match between offer and consideration, allowing free take."},
+    {"src": "S-144.3", "dst": "F-144.7", "kind": "in-project", "note": "Conduit.execute does not re-validate the order hash, allowing channels to execute unauthorized transfers."},
+    {"src": "S-144.2", "dst": "F-144.8", "kind": "in-project", "note": "OrderValidator does not accept non-magic-value returns from EIP-1271 wallets, breaking some contract wallets."},
+    {"src": "S-144.1", "dst": "F-144.9", "kind": "in-project", "note": "matchAdvancedOrders does not enforce amount match between offer and consideration, enabling arbitrage extraction."},
+    {"src": "S-144.2", "dst": "F-144.10", "kind": "in-project", "note": "Order counter overflow allows anyone to cancel the offerer's order after overflow."}
+  ]
+}

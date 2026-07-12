@@ -1,0 +1,485 @@
+{
+  "_trace": {
+    "project": "2022-11-stakehouse",
+    "audit_date": "2022-11",
+    "files_read": [
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol", "lines": 955, "purpose": "Core protocol orchestrator — manages node runner registration, KNOT lifecycle (registration → staking → derivatives minting), smart wallet creation, DAO permissions, syndicate deployment, ETH withdrawals, and rewards claiming. All staking flows (32 ETH assembly from 3 sources: node runner 4 ETH + SavETHVault 24 ETH + StakingFundsVault 4 ETH) are coordinated here."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/Syndicate.sol", "lines": 681, "purpose": "EIP1559 execution-layer reward distribution hub — splits half of each KNOT's beacon rewards to free-floating sETH stakers and half to collateralized SLOT owners. Tracks accumulatedETHPerFreeFloatingShare, accumulatedETHPerCollateralizedSlotPerKnot, and maintains per-KNOT snapshots on deregistration. Core of the fee/rewards sharing economics."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SavETHVault.sol", "lines": 249, "purpose": "Per-LSDN vault accepting 24 ETH deposits from users (per KNOT), issuing LP tokens redeemable for dETH once derivatives are minted. Manages the savETH index, dETH redemption flow, and ETH withdrawal path for pre-staking depositors."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol", "lines": 382, "purpose": "Per-LSDN vault accepting 4 ETH deposits from users (per KNOT) for DAO coverage, issuing LP tokens. Claims MEV/fees rewards from the Syndicate via claimRewards(), distributes to LP holders via SyndicateRewardsProcessor. Integrates transfer hooks for LP token transfer accounting."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol", "lines": 99, "purpose": "Abstract base for MEV/fees rewards distribution. Tracks accumulatedETHPerLPShare and per-user claimed amounts. The _distributeETHRewardsToUserForToken() function is the central mechanism for ETH reward accounting and distribution, used by StakingFundsVault and GiantMevAndFeesPool."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantSavETHVaultPool.sol", "lines": 158, "purpose": "Cross-LSDN pool aggregating idle ETH from many depositors and routing it as 24 ETH-per-KNOT funding into individual SavETHVault instances. Issues GiantLP (gETH) tokens. Can rotate LP tokens, withdraw unused ETH, and burn GiantLP for dETH redemption."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol", "lines": 205, "purpose": "Cross-LSDN pool routing idle ETH as 4 ETH-per-KNOT funding into individual StakingFundsVault instances. Issues GiantLP (gMevETH) tokens with transfer hooks to SyndicateRewardsProcessor. Main source of idleETH tracking bug (totalRewardsReceived() override)."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantPoolBase.sol", "lines": 104, "purpose": "Base contract for both giant pools — manages idleETH tracking, GiantLP minting/burning, ETH deposit/withdrawal, and LP token withdrawal. _assertUserHasEnoughGiantLPToClaimVaultLP() enforces 1-day cooldown on GiantLP.lastInteractedTimestamp."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantLP.sol", "lines": 48, "purpose": "ERC20 LP token for giant pools. Triggers transferHookProcessor.beforeTokenTransfer and afterTokenTransfer on every mint/burn/transfer. The _burn→_beforeTokenTransfer→hook flow is central to the DOS vulnerability when hook processor requires non-zero recipient."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LPToken.sol", "lines": 71, "purpose": "ERC20Permit LP token for per-KNOT vault deposits (SavETHVault or StakingFundsVault). Enforces onlyDeployer mint/burn. Integrates optional ITransferHookProcessor for before/after transfer hooks. lastInteractedTimestamp tracks per-address last interaction for 30-minute withdrawal delay."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/ETHPoolLPFactory.sol", "lines": 155, "purpose": "Abstract vault base managing LP token issuance and rotation. _depositETHForStaking() creates/mints LP tokens per BLS key. rotateLPTokens() allows reassigning deposits from one KNOT to another (30-min cooldown). Critical bug: rotateLPTokens hardcodes 24 ETH cap instead of using maxStakingAmountPerValidator."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LPTokenFactory.sol", "lines": 49, "purpose": "Clones LPToken implementation via ERC1167 minimal proxy for each new KNOT-vault pair. Part of the factory infrastructure."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LSDNFactory.sol", "lines": 103, "purpose": "Deploys new LSDNs by cloning LiquidStakingManager implementation and all sub-component deployers. Tracks which manager addresses were deployed by this factory."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/SyndicateFactory.sol", "lines": 65, "purpose": "CREATE2-based factory for deploying Syndicate instances. Uses keccak256(deployer, contractOwner, numberOfInitialKnots) as salt, enabling deterministic address prediction for the syndicate fee recipient before deployment."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/SyndicateErrors.sol", "lines": 24, "purpose": "Custom error definitions for Syndicate. All 20 errors cover registration, staking, claiming, and deregistration edge cases."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/smart-wallet/OwnableSmartWallet.sol", "lines": 151, "purpose": "ERC1167-cloneable smart wallet owned by LiquidStakingManager. Allows owner to execute arbitrary calls and transferOwnership (requires pre-existing transfer approval). rawExecute() forwards all call data/value with low-level CALL. Core execution primitive for all stakehouse interactions."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/smart-wallet/OwnableSmartWalletFactory.sol", "lines": 45, "purpose": "Creates OwnableSmartWallet clones via ERC1167. Stores walletExists mapping for verification. Part of the node runner smart wallet infrastructure."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/OptionalHouseGatekeeper.sol", "lines": 22, "purpose": "Optional gatekeeper controlling which BLS keys may join the LSDN's stakehouse. isMemberPermitted() returns true iff the BLS key is registered with the LiquidStakingManager."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/interfaces/ILiquidStakingManager.sol", "lines": 37, "purpose": "Core interface exposing stakehouse(), isBLSPublicKeyPartOfLSDNetwork(), and isBLSPublicKeyBanned(). Used throughout the protocol for access control."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/interfaces/ISyndicateFactory.sol", "lines": 41, "purpose": "Interface for CREATE2 syndicate deployment. calculateSyndicateDeploymentAddress() enables fee recipient pre-configuration by node runners."},
+      {"path": "c4_data/contracts/2022-11-stakehouse/src/contracts/interfaces/ITransferHookProcessor.sol", "lines": 8, "purpose": "Hook interface: beforeTokenTransfer() and afterTokenTransfer(). Implemented by StakingFundsVault, GiantMevAndFeesPool, and called by LPToken and GiantLP on every transfer."},
+      {"path": "c4_data/reports/2022-11-stakehouse.md", "lines": 53673, "purpose": "Full audit report — 451 findings (128 High, 141 Medium, 89 QA, 83 Gas). Primary high-severity clusters: SyndicateRewardsProcessor._distributeETHRewardsToUserForToken() claimed[] assignment bug; GiantPools idleETH accounting; reentrancy in withdrawETHForKnot(); BLS key whitelist bypass in giant pool batchDepositETHForStaking()."}
+    ],
+    "key_architecture_observations": [
+      "LiquidStakingManager.registerBLSPublicKeys (LSM L426-492): Node runner deposits exactly 4 ETH per BLS key, creating one shared smart wallet per node runner (not per KNOT). This means multiple KNOTs share one wallet's ETH, enabling griefing and theft vectors.",
+      "LiquidStakingManager._assertEtherIsReadyForValidatorStaking (LSM L934-945): Staking requires EXACT equality checks — StakingFundsVault LP totalSupply must be 4 ether exactly and SavETHVault LP totalSupply must be 24 ether exactly. These strict equalities make the protocol vulnerable to LP rotation exploits that mint excess tokens.",
+      "SyndicateRewardsProcessor._distributeETHRewardsToUserForToken (SRP L51-73): The claimed[_user][_token] is set to `due` (absolute) instead of being incremented by `due` (additive). This single-line bug allows LP holders to drain vault rewards through repeated claiming. Multiple independent wardens identified this as the root cause of ~20 high-severity findings.",
+      "SyndicateRewardsProcessor._distributeETHRewardsToUserForToken (SRP L57): First line requires `_recipient != address(0)`. When GiantLP._burn() calls _beforeTokenTransfer(address(0), ..., ...), this check reverts, DOS-ing all burn paths for GiantLP with a transferHookProcessor. This makes GiantMevAndFeesPool withdrawETH() and withdrawLPTokens() permanently non-functional.",
+      "GiantMevAndFeesPool.totalRewardsReceived (GMFP L176-178): Overrides base SyndicateRewardsProcessor.totalRewardsReceived() to subtract idleETH. However, idleETH is decremented before LP burn triggers _updateAccumulatedETHPerLP, causing accumulatedETHPerLPShare to be inflated by idleETH's already-subtracted value. Combined with withdrawETH() not calling _onWithdraw(), this creates a theft vector.",
+      "ETHPoolLPFactory.rotateLPTokens (EPLPF L83): Uses hardcoded `24 ether` cap instead of `maxStakingAmountPerValidator`. Since StakingFundsVault sets maxStakingAmountPerValidator=4 ether, rotating SavETH LP (24 ETH cap) into StakingFunds LP (should be 4 ETH cap) allows minting >4 ETH StakingFunds LP, permanently blocking staking for that KNOT.",
+      "GiantSavETHVaultPool/GiantMevAndFeesPool batchDepositETHForStaking: Both verify vault address via `liquidStakingDerivativeFactory.isLiquidStakingManager()` (GMFP L43-45, GSVP L49-52), but do NOT verify the vault is the correct type (SavETHVault vs StakingFundsVault). An attacker can pass a spoofed vault implementing the same interface, drain idleETH, and leave real deposits stranded.",
+      "Syndicate.updateAccruedETHPerShares (Syn L174-197): When numberOfRegisteredKnots reaches 0, the else branch contains only a TODO comment. ETH received during this window is permanently tracked in contract balance but never distributed, creating a fund-locking vector.",
+      "LiquidStakingManager.withdrawETHForKnot (LSM L326-350): External call via rawExecute (L340-344) happens BEFORE bannedBLSPublicKeys update (L347). Violates check-effect-interaction pattern. Reentrancy is possible if _recipient is a contract that re-enters withdrawETHForKnot, draining 4 ETH per re-entry.",
+      "LPToken/GiantLP lastInteractedTimestamp (LP L67-69, GLP L43-46): Updated on EVERY mint/burn/transfer, including burns. An attacker can grief a victim by sending 1 wei of LP token, resetting their withdrawal cooldown. The 30-minute delay in burnLPToken and 1-day delay in _assertUserHasEnoughGiantLPToClaimVaultLP become permanent DOS vectors."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-184.1",
+      "name": "Liquid Staking Derivative Network (LSDN)",
+      "category": "Yield",
+      "definition": "A liquid staking protocol where node runners deposit 4 ETH per BLS validator key and receive a smart wallet. Other participants fund the remaining 28 ETH (24 via SavETHVault, 4 via StakingFundsVault) to enable 32 ETH validator staking on Ethereum. Upon staking, derivatives (sETH, dETH, SLOT) are minted, and EIP1559 execution-layer rewards are distributed via a Syndicate contract.",
+      "description": "Stakehouse is a meta-LSDN framework built on top of the existing Stakehouse protocol (which provides the underlying derivative tokens sETH, dETH, SLOT, and the StakehouseRegistry). Each LSDN deploys a LiquidStakingManager that orchestrates KNOT registration, coordinates ETH assembly from three sources, triggers beacon chain staking, mints derivatives, and manages the Syndicate for fee distribution. The protocol uses ERC1167 minimal proxies (clones) throughout for cost efficiency: OwnableSmartWalletFactory, SyndicateFactory, LPTokenFactory, and LSDNFactory all deploy clone instances.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LSDNFactory.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SavETHVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/Syndicate.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/SyndicateFactory.sol"
+      ],
+      "purpose": "Enable permissionless ETH staking with liquid derivatives. Node runners provide 4 ETH + BLS key; the protocol crowdsources 28 ETH; all participants receive fee/reward exposure.",
+      "key_functions": [
+        "LiquidStakingManager.registerBLSPublicKeys: Node runner registers BLS keys, deposits 4 ETH each, creates/uses smart wallet, registers initials via TransactionRouter",
+        "LiquidStakingManager.stake: Assembles 32 ETH (4 from smart wallet + 24 from SavETHVault + 4 from StakingFundsVault), calls registerValidator on TransactionRouter",
+        "LiquidStakingManager.mintDerivatives: First KNOT creates the stakehouse; subsequent KNOTs join it. Each mints sETH, dETH, and SLOT derivatives",
+        "LiquidStakingManager.claimRewardsAsNodeRunner: Node runner claims ETH rewards via smart wallet's Syndicate.claimAsCollateralizedSLOTOwner, split with DAO per commission",
+        "Syndicate.updateAccruedETHPerShares: Reaccumulates ETH per SLOT share type, splitting new ETH 50/50 between free-floating and collateralized holders",
+        "Syndicate.stake: Free-floating sETH holders stake up to 12 ETH per KNOT to earn syndicate rewards",
+        "Syndicate.claimAsCollateralizedSLOTOwner: Smart wallet (collateralized SLOT owner) claims ETH share from Syndicate"
+      ],
+      "invariants": [
+        "Exactly 32 ETH per KNOT: smart wallet 4 ETH + SavETHVault 24 ETH + StakingFundsVault 4 ETH",
+        "StakingFundsVault LP totalSupply == 4 ether per KNOT before staking; SavETHVault LP totalSupply == 24 ether per KNOT",
+        "BLS public key lifecycle: UNBEGUN -> INITIALS_REGISTERED -> DEPOSIT_COMPLETED -> TOKENS_MINTED",
+        "DAO commission percentage stored as integer to 5 decimal places (MODULO=100_00000), capped at 100%",
+        "Syndicate only processes rewards for registered, active (non-deregistered) KNOTs",
+        "One smart wallet per node runner, potentially covering multiple KNOTs"
+      ],
+      "external_calls": [
+        "ITransactionRouter.registerValidatorInitials: Smart wallet calls to register BLS initials with Stakehouse",
+        "ITransactionRouter.registerValidator: Smart wallet calls to deposit 32 ETH to Ethereum deposit contract",
+        "ITransactionRouter.joinStakehouse: Smart wallet calls to join an existing stakehouse",
+        "ITransactionRouter.createStakehouse: Smart wallet calls to create a new stakehouse",
+        "ITransactionRouter.authorizeRepresentative: Smart wallet calls to set/unset EOA representative on Stakehouse",
+        "IERC20.transferFrom: Syndicate pulls sETH from callers during staking",
+        "IERC20.transfer: Syndicate returns sETH on unstaking; vaults return ETH on LP burn"
+      ]
+    },
+    {
+      "id": "S-184.2",
+      "name": "Syndicate Reward Distribution",
+      "category": "Yield",
+      "definition": "The Syndicate contract receives all EIP1559 execution-layer rewards (EL rewards) for a set of registered KNOTs, splits them 50/50 between free-floating sETH stakers and collateralized SLOT owners, and uses an accumulator-based accounting model to enable permissionless claiming. The 50% for collateralized SLOT owners is divided equally per registered KNOT regardless of the number of SLOT tokens per KNOT.",
+      "description": "Each LSDN deploys one Syndicate via SyndicateFactory using CREATE2. The LiquidStakingManager is the owner. On KNOT registration, the syndicate records numberOfRegisteredKnots. ETH received (via receive()) increases accumulatedETHPerFreeFloatingShare and accumulatedETHPerCollateralizedSlotPerKnot. Free-floating stakers call stake() to deposit sETH (up to 12 ETH per KNOT) and later claimAsStaker(). Collateralized SLOT owners (the smart wallet holds 4 SLOT per KNOT) call claimAsCollateralizedSLOTOwner() via the smart wallet. Priority stakers get preferential access to staking before a configurable block number.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/Syndicate.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/SyndicateFactory.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/SyndicateErrors.sol"
+      ],
+      "purpose": "Permissionlessly distribute EIP1559 rewards to both sETH stakers and collateralized SLOT owners without a central intermediary holding user funds.",
+      "key_functions": [
+        "Syndicate.updateAccruedETHPerShares: Calculates unprocessed ETH per share type, updates accumulatedETHPerFreeFloatingShare and accumulatedETHPerCollateralizedSlotPerKnot",
+        "Syndicate.stake: Deposits sETH (1 gwei minimum, 12 ETH max per KNOT), records per-user stake balance and historical claim snapshot",
+        "Syndicate.claimAsStaker: Calculates unclaimed free-floating ETH share using accumulatedETHPerFreeFloatingShare, updates sETHUserClaimForKnot, sends ETH",
+        "Syndicate.claimAsCollateralizedSLOTOwner: Allocates ETH per registered KNOT to collateralized owners using _updateCollateralizedSlotOwnersLiabilitySnapshot, sends ETH",
+        "Syndicate.deRegisterKnots: Snapshots accumulatedETHPerFreeFloatingShare for the KNOT, reduces totalFreeFloatingShares, decrements numberOfRegisteredKnots",
+        "Syndicate._updateCollateralizedSlotOwnersLiabilitySnapshot: Distributes unprocessed ETH to collateralized owners proportionally, handles 1-owner and multi-owner cases, handles slashed KNOTs"
+      ],
+      "invariants": [
+        "Total ETH per KNOT for distribution = totalETHReceived() / 2 (always 50% to each pool)",
+        "Per KNOT collateralized share = accumulatedETHPerCollateralizedSlotPerKnot (same accumulator for all KNOTs)",
+        "Free-floating accumulation uses PRECISION=1e24 scaling to avoid precision loss",
+        "De-registered KNOTs snapshot their accumulatedETHPerFreeFloatingShare so future rewards cannot accrue to them",
+        "One collateralized SLOT owner per KNOT at launch (the smart wallet), receiving all 4 SLOT tokens"
+      ],
+      "external_calls": [
+        "IERC20.transferFrom: Pulls sETH from msg.sender during stake()",
+        "IERC20.transfer: Returns sETH during unstake()",
+        "Raw ETH send: Sends ETH to _recipient in claimAsStaker() and claimAsCollateralizedSLOTOwner()",
+        "getSlotRegistry() (StakehouseAPI): Queries SLOT balances, slashed amounts, collateralized owner lists",
+        "getStakeHouseUniverse() (StakehouseAPI): Queries stakehouse info, active status"
+      ]
+    },
+    {
+      "id": "S-184.3",
+      "name": "Giant LP Pools (GiantSavETHVaultPool & GiantMevAndFeesPool)",
+      "category": "Yield Aggregator",
+      "definition": "Cross-LSDN liquidity pools that aggregate idle ETH from many depositors into a single giant LP token (gETH for SavETH, gMevETH for MEV/fees). Deposited ETH is deployed as 24 ETH batches to individual SavETHVault instances or 4 ETH batches to StakingFundsVault instances across any LSDN. LP token holders can burn giant LP to recover idle ETH, exchange for vault-specific LP tokens, or (SavETH) redeem for dETH.",
+      "description": "Both GiantSavETHVaultPool and GiantMevAndFeesPool inherit from GiantPoolBase which tracks idleETH as the pool's available balance. GiantMevAndFeesPool additionally inherits SyndicateRewardsProcessor, enabling gMevETH holders to claim MEV/fees rewards proportionally. The key accounting tension is that idleETH tracks ETH available for withdrawal/deployment, while totalRewardsReceived() in GiantMevAndFeesPool attempts to exclude idleETH from the reward base — but this creates a timing mismatch when idleETH is decremented before _updateAccumulatedETHPerLP runs.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantPoolBase.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantSavETHVaultPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantLP.sol"
+      ],
+      "purpose": "Enable large liquidity providers to supply ETH across multiple LSDNs simultaneously, receiving a unified giant LP token that abstracts away per-network complexity. Also enables dETH redemption without needing to interact with individual SavETHVault instances.",
+      "key_functions": [
+        "GiantPoolBase.depositETH: Mints GiantLP 1:1 for ETH deposited, increases idleETH",
+        "GiantPoolBase.withdrawETH: Burns GiantLP, decreases idleETH, returns ETH (only if idleETH sufficient)",
+        "GiantPoolBase.withdrawLPTokens: Burns GiantLP, transfers vault-specific LP tokens to user, calls _onWithdraw hook",
+        "GiantSavETHVaultPool.batchDepositETHForStaking: Routes idleETH to multiple SavETHVault instances in batch",
+        "GiantSavETHVaultPool.withdrawDETH: Burns GiantLP, calls SavETHVault.burnLPTokens, aggregates dETH from all vaults and sends to caller",
+        "GiantMevAndFeesPool.batchDepositETHForStaking: Routes idleETH to multiple StakingFundsVault instances in batch",
+        "GiantMevAndFeesPool.claimRewards: Claims from all specified StakingFundsVaults, aggregates rewards, distributes to giant LP holders",
+        "GiantMevAndFeesPool.totalRewardsReceived: Override returning balance+totalClaimed-idleETH to exclude idle deposits from reward base"
+      ],
+      "invariants": [
+        "idleETH == total deposited ETH not yet deployed to any LSDN vault",
+        "GiantLP totalSupply == total ETH deposited (1:1 mint/burn)",
+        "Vault LP tokens held by giant pool are always 1:1 exchangeable with giant LP",
+        "GiantSavETHVaultPool only accepts SavETHVault addresses verified via LSDNFactory.isLiquidStakingManager()",
+        "GiantMevAndFeesPool only accepts StakingFundsVault addresses verified via LSDNFactory.isLiquidStakingManager()"
+      ],
+      "external_calls": [
+        "SavETHVault.batchDepositETHForStaking: Sends ETH and records LP tokens for BLS keys",
+        "StakingFundsVault.batchDepositETHForStaking: Sends ETH and records LP tokens for BLS keys",
+        "SavETHVault.burnLPTokens: Burns LP tokens and transfers dETH",
+        "IERC20.transfer: Transfers dETH to giant LP holders in withdrawDETH"
+      ]
+    },
+    {
+      "id": "S-184.4",
+      "name": "LP Token Reward Accounting (SyndicateRewardsProcessor)",
+      "category": "Yield",
+      "definition": "An accumulator-based reward distribution system where ETH received by a vault is divided per LP share. The accumulatedETHPerLPShare increases by (unprocessedETH * PRECISION) / totalShares for each distribution event. Users accumulate claims as (balance * accumulatedETHPerLPShare / PRECISION) - claimed[user][token]. The claimed[] mapping tracks how much ETH each user has already received to prevent double-claiming.",
+      "description": "SyndicateRewardsProcessor is the abstract base for both StakingFundsVault and GiantMevAndFeesPool. It receives ETH from the Syndicate (for MEV/fees), updates accumulatedETHPerLPShare, and enables users to claim proportional rewards. The critical bug is in _distributeETHRewardsToUserForToken(): it sets claimed[_user][_token] = due (absolute assignment) instead of claimed[_user][_token] += due (additive). This means subsequent claims only credit the delta to the new accumulatedETHPerLPShare, not the cumulative total, allowing repeated draining of the vault. Additionally, beforeTokenTransfer calls _distributeETHRewardsToUserForToken with _recipient=address(0) when burning, triggering a require revert.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LPToken.sol"
+      ],
+      "purpose": "Automatically distribute MEV/fees rewards proportionally to LP holders without requiring active management. Rewards are automatically claimed on LP token transfer to prevent orphaned earnings.",
+      "key_functions": [
+        "SyndicateRewardsProcessor._updateAccumulatedETHPerLP: Calculates unprocessed rewards = totalRewardsReceived() - totalETHSeen; inflates accumulatedETHPerLPShare by (unprocessed * PRECISION) / totalShares; updates totalETHSeen",
+        "SyndicateRewardsProcessor._distributeETHRewardsToUserForToken: Calculates due = (accumulatedETHPerLPShare * balance / PRECISION) - claimed[user][token]; sets claimed=due; sends ETH; increments totalClaimed",
+        "SyndicateRewardsProcessor._previewAccumulatedETH: View function projecting unclaimed rewards accounting for in-flight Syndicate claims",
+        "StakingFundsVault.claimRewards: Claims from Syndicate for multiple KNOTs, distributes to LP holders via _distributeETHRewardsToUserForToken",
+        "StakingFundsVault.beforeTokenTransfer: Hook called on LP transfer — claims accrued rewards for both sender and receiver, then afterTokenTransfer resets receiver's claimed[] to max",
+        "StakingFundsVault.afterTokenTransfer: Resets claimed[_to][token] to max after transfer, preventing receiver from claiming historical rewards",
+        "GiantMevAndFeesPool.beforeTokenTransfer: Same hook logic but for GiantLP; calls _setClaimedToMax on deposit",
+        "LPToken.beforeTokenTransfer / _afterTokenTransfer: Triggers transfer hooks, updates lastInteractedTimestamp"
+      ],
+      "invariants": [
+        "totalShares in StakingFundsVault increases by 4 ether per KNOT on updateDerivativesMinted()",
+        "accumulatedETHPerLPShare is scaled by PRECISION=1e24 to avoid division truncation",
+        "claimed[user][token] should always equal cumulative ETH already sent to that user",
+        "totalClaimed always equals sum of all individual claimed[] values across all users",
+        "totalRewardsReceived() = contract balance + totalClaimed (base), or + totalClaimed - idleETH (GiantMevAndFeesPool override)"
+      ],
+      "external_calls": [
+        "Syndicate.claimAsStaker: Pulls free-floating sETH staking rewards from syndicate to vault",
+        "Raw ETH send: Sends accumulated rewards to _recipient in _distributeETHRewardsToUserForToken",
+        "ITransferHookProcessor.beforeTokenTransfer / afterTokenTransfer: Hooks called on every LP transfer"
+      ]
+    },
+    {
+      "id": "S-184.5",
+      "name": "Smart Wallet & Node Runner Identity",
+      "category": "Services",
+      "definition": "OwnableSmartWallet is an ERC1167-cloneable wallet owned by LiquidStakingManager. Each node runner gets one wallet (regardless of how many KNOTs they operate). The wallet executes all blockchain interactions on behalf of the node runner: registering BLS initials, staking ETH to the beacon chain, joining stakehouses, and claiming rewards. Node runners appoint EOA representatives to sign consensus-layer messages; the DAO can rotate these representatives.",
+      "description": "Smart wallets are created via OwnableSmartWalletFactory.clone(). The LiquidStakingManager is the sole owner of all smart wallets. Each wallet can have one active EOA representative at a time, authorized via ITransactionRouter.authorizeRepresentative(). Representatives are set dormant during staking and re-authorized after derivatives are minted. The DAO can execute arbitrary calls through the wallet via executeAsSmartWallet(). However, any ETH sent via executeAsSmartWallet's payable value parameter is NOT forwarded to the wallet, permanently locking it in LiquidStakingManager. The smart wallet's rawExecute() function uses low-level CALL without checking returned data, enabling arbitrary re-entrancy vectors.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/smart-wallet/OwnableSmartWallet.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/smart-wallet/OwnableSmartWalletFactory.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol"
+      ],
+      "purpose": "Abstract node runner's key management into an ownable smart wallet, enabling liquid staking while maintaining EOA-style signing for the beacon chain. Also provides the DAO with emergency execution capabilities for wallet management.",
+      "key_functions": [
+        "OwnableSmartWallet.execute: Owner-only, forwards arbitrary call with optional ETH value. Uses functionCallWithValue.",
+        "OwnableSmartWallet.rawExecute: Owner-only, low-level CALL with arbitrary data/value. No return value check on low-level call.",
+        "OwnableSmartWallet.transferOwnership: Requires pre-existing transfer approval from current owner. Revokes approval after transfer.",
+        "OwnableSmartWalletFactory.createWallet: Clones master wallet, initializes with specified owner, records in walletExists.",
+        "LiquidStakingManager.registerBLSPublicKeys: Creates wallet for new node runner, associates with BLS keys, funds with msg.value.",
+        "LiquidStakingManager.executeAsSmartWallet: DAO-only arbitrary execution through node runner's wallet. Payable but value not forwarded.",
+        "LiquidStakingManager.rotateEOARepresentative: Node runner or DAO can rotate representative (only if no KNOTs staked).",
+        "LiquidStakingManager.rotateNodeRunnerOfSmartWallet: DAO or current node runner can transfer wallet ownership to new runner."
+      ],
+      "invariants": [
+        "One smart wallet per node runner address",
+        "Smart wallet owner is always the LiquidStakingManager",
+        "BLS keys map to smart wallet via smartWalletOfKnot",
+        "Only one EOA representative active per wallet at any time",
+        "rotateEOARepresentative/rotateNodeRunnerOfSmartWallet blocked if stakedKnotsOfSmartWallet > 0"
+      ],
+      "external_calls": [
+        "ITransactionRouter (all methods): Smart wallet is the entry point for all Stakehouse interactions",
+        "IERC20 (sETH): Transfer sETH for syndicate auto-staking",
+        "Raw CALL: Arbitrary external calls via rawExecute and execute"
+      ]
+    },
+    {
+      "id": "S-184.6",
+      "name": "dETH Redemption via SavETHVault",
+      "category": "Yield",
+      "definition": "When a KNOT's derivatives are minted, 24 ETH of staking proceeds become redeemable for dETH through the SavETHVault. Users who deposited ETH into the SavETHVault receive LP tokens (dstETH) that can be burned for dETH at a 1:1 ETH-equivalent ratio. dETH accumulates from beacon chain consensus rewards over time, so the actual dETH per ETH ratio increases as the validator earns rewards.",
+      "description": "SavETHVault manages per-KNOT LP tokens. On derivatives minting (mintDerivatives), the vault's index receives the dETH backing. When a user burns their LP tokens (burnLPToken), the vault calculates the proportional dETH share: (userLPAmount / 24 ether) * dETHBalance. The first LP burner for each KNOT triggers the dETH withdrawal from the savETH registry, setting dETHDetails.withdrawn=true for all subsequent burners. Users who deposited before staking can also burn LP for ETH (not dETH) if 30+ minutes have passed since last LP interaction. GiantSavETHVaultPool adds a cross-network layer: giant LP holders can burn gETH and receive dETH aggregated from multiple vaults simultaneously.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SavETHVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantSavETHVaultPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/ETHPoolLPFactory.sol"
+      ],
+      "purpose": "Provide exit liquidity for SavETH depositors in the form of dETH, the staking derivative. dETH accrues value relative to ETH as beacon chain rewards accumulate. The 30-minute withdrawal delay prevents front-running of the staking process.",
+      "key_functions": [
+        "SavETHVault.batchDepositETHForStaking: Accepts ETH in batches, creates/mints LP tokens per BLS key, reverts if lifecycle != INITIALS_REGISTERED",
+        "SavETHVault.depositETHForStaking: Single-KNOT deposit, creates/mints LP token if new BLS key",
+        "SavETHVault.burnLPToken: Burns LP, returns ETH if pre-staking (requires 30-min stale liquidity), or dETH if derivatives minted",
+        "SavETHVault.burnLPTokensByBLS / burnLPTokens: Batch versions of burnLPToken",
+        "SavETHVault.withdrawETHForStaking: Manager-only withdrawal of 24 ETH per KNOT to smart wallet for assembly",
+        "SavETHVault._init: Creates savETH index owned by vault via getSavETHRegistry().createIndex",
+        "ETHPoolLPFactory.rotateLPTokens: Transfer LP from one KNOT to another if neither has staked. Enforces 30-min cooldown and 24 ETH cap.",
+        "GiantSavETHVaultPool.withdrawDETH: Batch burns GiantLP and SavETH LP tokens, aggregates dETH from multiple vaults, transfers to caller"
+      ],
+      "invariants": [
+        "SavETHVault LP total supply per KNOT = deposited ETH (up to 24 ether max)",
+        "dETH can only be withdrawn after derivatives are minted (lifecycle == TOKENS_MINTED)",
+        "First LP burner per KNOT triggers dETH withdrawal from savETH registry",
+        "LP withdrawal delay: 30 minutes since lastInteractedTimestamp",
+        "GiantSavETHVaultPool burns GiantLP 1:1 with vault LP for dETH redemption"
+      ],
+      "external_calls": [
+        "getSavETHRegistry().createIndex: Creates the vault's savETH index",
+        "getSavETHRegistry().addKnotToOpenIndex: Moves KNOT's dETH to open index for redemption",
+        "getSavETHRegistry().withdraw: Redeems savETH for dETH",
+        "IERC20 (dETH): transfer of dETH to LP burners"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-184.1",
+      "title": "SyndicateRewardsProcessor._distributeETHRewardsToUserForToken sets claimed[] via absolute assignment instead of additive increment, enabling repeated reward draining",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In SyndicateRewardsProcessor._distributeETHRewardsToUserForToken (line 63), the statement `claimed[_user][_token] = due;` overwrites the claimed amount with just the current `due` rather than adding `due` to the existing claimed amount. On subsequent claims, the new `due` is calculated against the inflated accumulatedETHPerLPShare, allowing the same LP balance to claim repeatedly until the vault is drained. This single-line bug is the root cause of approximately 20+ high-severity findings across StakingFundsVault and GiantMevAndFeesPool.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Root cause of H-19, H-28, H-39, H-59, H-86, H-100, H-105, H-114, H-130, H-131, H-134, H-147, H-178, H-179, H-206, H-213, H-219, H-227, H-237, H-255, H-256, H-300, H-348, H-358, H-387, H-425. Fix: change `claimed[_user][_token] = due;` to `claimed[_user][_token] += due;` at SRP L63."
+    },
+    {
+      "id": "F-184.2",
+      "title": "Reentrancy in LiquidStakingManager.withdrawETHForKnot — external call before state update",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "LiquidStakingManager.withdrawETHForKnot (LSM L340-347) sends ETH via smartWallet.rawExecute() before updating bannedBLSPublicKeys[]. If _recipient is a contract, it can re-enter withdrawETHForKnot for the same BLS public key and drain an additional 4 ETH before the ban is recorded. The function lacks a nonReentrant modifier and the check-effect-interaction pattern is violated. The only re-entrancy guard is the banned check, but this check is updated after the external call.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/smart-wallet/OwnableSmartWallet.sol"
+      ],
+      "cwe": "CWE-761",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-110, H-181, H-288. Recommended fix: move `bannedBLSPublicKeys[_blsPublicKeyOfKnot] = associatedSmartWallet;` before the rawExecute call, or add nonReentrant modifier."
+    },
+    {
+      "id": "F-184.3",
+      "title": "GiantLP burn triggers ITransferHookProcessor with _recipient=address(0), causing permanent DOS on GiantMevAndFeesPool withdrawals",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "GiantLP._beforeTokenTransfer is called on every mint, burn, and transfer. When GiantMevAndFeesPool withdrawETH() or withdrawLPTokens() burns GiantLP, _beforeTokenTransfer fires with _from=address(0) (standard ERC20 burn). The hook calls SyndicateRewardsProcessor._distributeETHRewardsToUserForToken which requires _recipient != address(0) on its first line. Since the burn sets _to=address(0), this triggers the revert, permanently DOS-ing all burn paths. The same issue affects any LPToken with a transferHookProcessor when burnt.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantLP.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LPToken.sol"
+      ],
+      "cwe": "CWE-835",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Root cause of H-33, H-116, H-142, H-182, H-191, H-404. Also M-142. Recommended fix: handle address(0) case in _distributeETHRewardsToUserForToken, or modify hook to not fire on burns, or use _moveTokens in ERC20 instead of _burn for hook-compatible token destruction."
+    },
+    {
+      "id": "F-184.4",
+      "title": "GiantPools batchDepositETHForStaking only verifies manager address via LSDNFactory, not vault type — allowing spoofed vaults to drain idleETH",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "GiantSavETHVaultPool.batchDepositETHForStaking (GSVP L49-52) and GiantMevAndFeesPool.batchDepositETHForStaking (GMFP L43-46) only verify that `liquidStakingDerivativeFactory.isLiquidStakingManager(vault.liquidStakingManager())` returns true. They do NOT verify that the vault is the correct type (SavETHVault vs StakingFundsVault). An attacker can deploy a malicious contract implementing the same interface, receive ETH via batchDepositETHForStaking, and permanently drain idleETH from the giant pool. The same vault address check is also insufficient because an attacker could deploy a contract that passes the interface check but redirects funds.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantSavETHVaultPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Root cause of H-36, H-47, H-61, H-87, H-96, H-97, H-112, H-117, H-122, H-128, H-133, H-136, H-139, H-166, H-167, H-195, H-199, H-251, H-258, H-282, H-301, H-307, H-325, H-361, H-362, H-363, H-365, H-366, H-367. Recommended fix: add explicit type checks for SavETHVault and StakingFundsVault, or verify vault addresses against a registry of known vault types."
+    },
+    {
+      "id": "F-184.5",
+      "title": "ETHPoolLPFactory.rotateLPTokens hardcodes 24 ETH cap instead of using maxStakingAmountPerValidator — breaking StakingFundsVault staking invariant",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "ETHPoolLPFactory.rotateLPTokens (EPLPF L83) uses `require(_amount + _newLPToken.totalSupply() <= 24 ether, ...)` hardcoding the 24 ETH ceiling. However, StakingFundsVault sets maxStakingAmountPerValidator=4 ether at initialization (SFV L380). An attacker can rotate SavETH LP (capped at 24 ETH) into a new StakingFunds LP for a KNOT, minting >4 ETH of StakingFunds LP. Since LiquidStakingManager._assertEtherIsReadyForValidatorStaking (LSM L940) requires stakingFundsLP.totalSupply() == 4 ether exactly, this permanently blocks staking for the affected KNOT. All ETH deposited into the blocked KNOT becomes irrecoverably locked.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/ETHPoolLPFactory.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-132. Also M-118. Recommended fix: change L83 from `24 ether` to `maxStakingAmountPerValidator`."
+    },
+    {
+      "id": "F-184.6",
+      "title": "GiantMevAndFeesPool.totalRewardsReceived override excludes idleETH but idleETH is decremented before _updateAccumulatedETHPerLP runs during withdrawal — creating ETH inflation",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "GiantMevAndFeesPool.totalRewardsReceived (GMFP L176-178) returns `address(this).balance + totalClaimed - idleETH`, attempting to exclude idle deposits from the reward base. However, withdrawETH() decrements idleETH BEFORE burning the LP token (GiantPoolBase L57), and the burn triggers beforeTokenTransfer→_updateAccumulatedETHPerLP. Because idleETH was already decremented but the contract's raw balance hasn't changed yet, the function returns an inflated value, causing accumulatedETHPerLPShare to increase. An attacker can exploit this to claim more ETH than deposited. Similarly, bringUnusedETHBackIntoGiantPool returns ETH to the pool without incrementing idleETH, further distorting the accounting.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantPoolBase.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Root cause of H-115, H-129, H-173, H-229, H-239, H-244, H-246, H-287. Also M-12, M-119. Recommended fix: re-architecture the idleETH accounting so it is only decremented after the ETH actually leaves the contract, or use a separate accounting variable."
+    },
+    {
+      "id": "F-184.7",
+      "title": "Syndicate.updateAccruedETHPerShares has no handling for the when numberOfRegisteredKnots=0 — ETH can be permanently lost",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "When DAO calls deRegisterKnotFromSyndicate for the last registered KNOT, numberOfRegisteredKnots becomes 0. Syndicate.updateAccruedETHPerShares (Syn L176-196) enters the else branch which only contains a TODO comment: `// todo - check else case for any ETH lost`. Any ETH received by the Syndicate during this window (before the next KNOT is registered) is tracked in the contract's raw balance but never processed into accumulatedETHPer* accumulators. When a new KNOT eventually registers, its totalETHProcessedPerCollateralizedKnot is initialized to the current accumulatedETHPerCollateralizedSlotPerKnot, meaning it inherits zero for this unprocessed historical ETH. The DAO's node runner can claim half of these 'lost' ETH; the other half remains permanently stuck in the Syndicate.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/Syndicate.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol"
+      ],
+      "cwe": "CWE-401",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "identified",
+      "comments": "Duplicate of H-376. Recommended fix: process accumulated ETH even when numberOfRegisteredKnots=0, or add explicit handling that forwards unprocessed ETH to the DAO."
+    },
+    {
+      "id": "F-184.8",
+      "title": "StakingFundsVault.depositETHForStaking and batchDepositETHForStaking do not check pre-existing LP balance — allowing depositors to receive historical syndicate rewards they did not earn",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "When a user deposits into StakingFundsVault after a KNOT has already minted derivatives, the `updateAccumulatedETHPerLP()` call updates accumulatedETHPerLPShare. The existing user's claimed[] is then reset to `(balance * accumulatedETHPerLPShare) / PRECISION` (SFV L140). However, the user who deposited BEFORE derivatives were minted already has accumulated rewards. The new user's deposit adds to totalShares (via updateDerivativesMinted already having been called), but their claimed[] snapshot is set too high relative to their actual earned share. Combined with the F-184.1 bug (claimed[] absolute assignment), new depositors can claim rewards generated by old depositors' ETH that was already earning.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-114, H-227, H-246, H-255, H-387. Related to F-184.1. Recommended fix: ensure claimed[] is always additive, not absolute."
+    },
+    {
+      "id": "F-184.9",
+      "title": "lastInteractedTimestamp manipulation enables permanent denial of service on LP withdrawals and LP rotations",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "LPToken and GiantLP update lastInteractedTimestamp on EVERY transfer (including burns, per L67-69 of LPToken and L43-46 of GiantLP). An attacker can send 1 wei of LP token to a victim's address, resetting their lastInteractedTimestamp to the current block. Since burnLPToken (SavETHVault L141) and burnLPForETH (StakingFundsVault L184) require `lastInteractedTimestamp + 30 minutes < block.timestamp`, and _assertUserHasEnoughGiantLPToClaimVaultLP (GiantPoolBase L96) requires `+ 1 days`, a griefing attack can permanently prevent a victim from withdrawing or rotating their LP tokens. The minimum transfer amount (0.001 ether for giant pools, dust for LP tokens) makes this economically feasible.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LPToken.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantLP.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SavETHVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/StakingFundsVault.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/GiantPoolBase.sol"
+      ],
+      "cwe": "CWE-400",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Root cause of H-58, H-252, H-395. Recommended fix: track withdrawal eligibility separately from transfer timestamps, or only update lastInteractedTimestamp on actual deposit/withdrawal interactions, not on every transfer."
+    },
+    {
+      "id": "F-184.10",
+      "title": "LiquidStakingManager.executeAsSmartWallet payable parameter locks ETH in manager — DAO and node runner funds lost",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "LiquidStakingManager.executeAsSmartWallet (LSM L202-215) is marked payable and accepts a _value parameter. However, OwnableSmartWallet.execute() forwards ETH via functionCallWithValue which uses msg.value from the inner call context, NOT the _value parameter of executeAsSmartWallet. If DAO calls executeAsSmartWallet{value: X}(nodeRunner, target, data, X), the X ETH stays in LiquidStakingManager and is never sent to the smart wallet. The inner call only uses the internal msg.value (which is X from the outer call), but the smart wallet's balance is only incremented if the call itself transfers ETH — which it does not if target.execute was called with msg.value=0. Additionally, if the smart wallet already had >= X ETH, the target call would spend the wallet's existing ETH, while the DAO's X ETH is permanently stuck in the manager.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/LiquidStakingManager.sol",
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/smart-wallet/OwnableSmartWallet.sol"
+      ],
+      "cwe": "CWE-397",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "identified",
+      "comments": "Duplicate of H-377. Recommended fix: forward ETH to smart wallet explicitly before the execute call, or use rawExecute which properly forwards ETH via low-level CALL."
+    },
+    {
+      "id": "F-184.11",
+      "title": "SyndicateRewardsProcessor._distributeETHRewardsToUserForToken performs ETH send before checking call success for totalClaimed update — state inconsistency on failed transfer",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In SyndicateRewardsProcessor._distributeETHRewardsToUserForToken (SRP L62-68), the code sets `claimed[_user][_token] = due;` and `totalClaimed += due;` BEFORE the raw ETH call. If the call fails (e.g., recipient is a contract that reverts), the state changes (claimed[] and totalClaimed) are NOT reverted due to Solidity's checked arithmetic (the += would need to underflow to revert). However, the ETH is not sent. On retry, the user cannot claim again because claimed[] was already incremented, effectively burning their rewards. This is especially problematic because the function is called in beforeTokenTransfer hooks where the recipient might be a contract in an invalid state.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/liquid-staking/SyndicateRewardsProcessor.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-153. Recommended fix: useChecksEffectsInteractions pattern — store due in a local variable, perform ETH transfer first, and only update state if transfer succeeds."
+    },
+    {
+      "id": "F-184.12",
+      "title": "Syndicate.stake does not update sETHUserClaimForKnot — allowing repeated claims of the same rewards after partial unstaking",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Syndicate.unstake (Syn L245-280) calls _claimAsStaker before updating balances, which is correct. However, _claimAsStaker uses the current accumulatedETHPerFreeFloatingShare to calculate the claim. After unstaking a portion, the user's remaining sETH stake is smaller but their sETHUserClaimForKnot was snapshot at the higher accumulatedETHPerFreeFloatingShare from before the unstaking claim. Wait — examining Syn L664-665, the snapshot uses the accumulatedETHPerShare at the time of claim. The bug is that after partial unstaking, the remaining stake is in a new state but the accumulatedETHPerShare has already been snapshotted. Subsequent ETH arrivals will accrue to all registered stakers but the unstaking user's future claims will be miscalculated.",
+      "files": [
+        "c4_data/contracts/2022-11-stakehouse/src/contracts/syndicate/Syndicate.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-72, H-90, H-180. Recommended fix: re-architect the claim accounting to handle partial unstaking without creating accounting gaps."
+    }
+  ],
+  "links": [
+    {"src": "S-184.1", "dst": "F-184.2", "kind": "in-project", "note": "LiquidStakingManager coordinates the smart wallet ETH withdrawal that is vulnerable to reentrancy; the rawExecute call bypasses the smart wallet's execution guard."},
+    {"src": "S-184.1", "dst": "F-184.5", "kind": "in-project", "note": "The staking readiness check (EXACT equality on LP totalsupply) is the failure point triggered by the LP rotation bug."},
+    {"src": "S-184.1", "dst": "F-184.7", "kind": "in-project", "note": "DAO-initiated deregistration (deRegisterKnotFromSyndicate) is the entry point for the 0-KNOT edge case that causes permanent ETH loss in the Syndicate."},
+    {"src": "S-184.1", "dst": "F-184.10", "kind": "in-project", "note": "The DAO's executeAsSmartWallet function is the attack surface for permanent ETH locking in the LiquidStakingManager."},
+    {"src": "S-184.2", "dst": "F-184.7", "kind": "in-project", "note": "Syndicate.updateAccruedETHPerShares has an explicit TODO for the 0-KNOT case. The 50/50 ETH split logic breaks when numberOfRegisteredKnots=0."},
+    {"src": "S-184.2", "dst": "F-184.12", "kind": "in-project", "note": "Syndicate.unstake's claim-before-update logic is related to the sETHUserClaimForKnot snapshot bug on partial unstaking."},
+    {"src": "S-184.3", "dst": "F-184.4", "kind": "in-project", "note": "GiantPools rely on LSDNFactory.isLiquidStakingManager() for vault validation, but this only proves the manager is deployed by the factory, not that the vault is the correct type."},
+    {"src": "S-184.3", "dst": "F-184.6", "kind": "in-project", "note": "GiantMevAndFeesPool's totalRewardsReceived override is the root cause of idleETH accounting inflation. idleETH tracking in GiantPoolBase is fundamental to the pool's operation."},
+    {"src": "S-184.4", "dst": "F-184.1", "kind": "in-project", "note": "SyndicateRewardsProcessor._distributeETHRewardsToUserForToken is the function with the claimed[] absolute assignment bug — it is the central mechanism of S-184.4 and the source of ~20 high findings."},
+    {"src": "S-184.4", "dst": "F-184.3", "kind": "in-project", "note": "The _recipient != address(0) check in _distributeETHRewardsToUserForToken is what causes the DOS when GiantLP is burnt (which sets _to=address(0) in the beforeTokenTransfer hook)."},
+    {"src": "S-184.4", "dst": "F-184.8", "kind": "in-project", "note": "StakingFundsVault.depositETHForStaking's claimed[] snapshot logic interacts with the accumulatedETHPerLPShare inflation caused by F-184.1 to enable theft of old depositors' rewards."},
+    {"src": "S-184.4", "dst": "F-184.11", "kind": "in-project", "note": "The ETH transfer before state update in _distributeETHRewardsToUserForToken creates the transfer-success vs claimed-update ordering issue."},
+    {"src": "S-184.5", "dst": "F-184.2", "kind": "in-project", "note": "OwnableSmartWallet.rawExecute is the low-level CALL used by withdrawETHForKnot that enables reentrancy — the lack of return value checking is part of the vulnerability chain."},
+    {"src": "S-184.5", "dst": "F-184.10", "kind": "in-project", "note": "executeAsSmartWallet forwards calls through OwnableSmartWallet.execute, but the ETH value forwarding gap is the specific bug causing permanent fund lock."},
+    {"src": "S-184.6", "dst": "F-184.3", "kind": "in-project", "note": "SavETHVault's burnLPToken function and the LPToken transfer hook are what trigger the beforeTokenTransfer call with _to=address(0) during burns."},
+    {"src": "S-184.6", "dst": "F-184.4", "kind": "in-project", "note": "GiantSavETHVaultPool's batchDepositETHForStaking accepts user-supplied SavETHVault addresses that are only verified at the manager level, not the vault type level."},
+    {"src": "S-184.3", "dst": "F-184.9", "kind": "in-project", "note": "GiantLP.lastInteractedTimestamp is the specific timestamp field that can be manipulated via griefing transfers, triggering the 1-day withdrawal delay in _assertUserHasEnoughGiantLPToClaimVaultLP."},
+    {"src": "S-184.6", "dst": "F-184.9", "kind": "in-project", "note": "LPToken.lastInteractedTimestamp manipulation via dust transfers resets the 30-minute withdrawal delay in SavETHVault.burnLPToken and StakingFundsVault.burnLPForETH."}
+  ]
+}

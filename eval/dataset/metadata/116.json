@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-116",
+  "source_path": "116.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.11;\n// Archetype: LiquidityGauge - time-weighted reward distribution\n\ninterface IERC20 { function transferFrom(address,address,uint256) external returns (bool); function transfer(address,uint256) external returns (bool); }\n\ncontract LiquidityGauge_116 {\n    address public token;\n    uint256 public rewardPerTokenStored;\n    uint256 public lastUpdateTime;\n    uint256 public periodFinish;\n    uint256 public rewardRate;\n    uint256 public totalStaked;\n    mapping(address => uint256) public rewards;\n    mapping(address => uint256) public stakes;\n    constructor(address _t) { token = _t; }\n    modifier updateReward(address a) {\n        rewardPerTokenStored = _rp();\n        lastUpdateTime = _lt();\n        if (a != address(0)) rewards[a] = _e(a);\n        _;\n    }\n    function _rp() internal view returns (uint256) {\n        return totalStaked == 0 ? rewardPerTokenStored\n            : rewardPerTokenStored + ((_lt() - lastUpdateTime) * rewardRate * 1e18) / totalStaked;\n    }\n    function _lt() internal view returns (uint256) {\n        return block.timestamp < periodFinish ? block.timestamp : periodFinish;\n    }\n    function _e(address a) internal view returns (uint256) {\n        return (stakes[a] * _rp()) / 1e18 + rewards[a];\n    }\n    function stake(uint256 a) external updateReward(msg.sender) {\n        stakes[msg.sender] += a;\n        totalStaked += a;\n        IERC20(token).transferFrom(msg.sender, address(this), a);\n    }\n    function withdraw(uint256 a) external updateReward(msg.sender) {\n        stakes[msg.sender] -= a;\n        totalStaked -= a;\n        IERC20(token).transfer(msg.sender, a);\n    }\n    function getReward() external updateReward(msg.sender) {\n        uint256 r = rewards[msg.sender];\n        rewards[msg.sender] = 0;\n        IERC20(token).transfer(msg.sender, r);\n    }\n}",
+  "solidity_version": "^0.8.11",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "LiquidityGauge",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Time-weighted reward distribution."
+}

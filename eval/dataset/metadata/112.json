@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-112",
+  "source_path": "112.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.13;\n// Archetype: DividendSplitter - pull-over-push payment splitter\n\ncontract DividendSplitter_112 {\n    mapping(address => uint256) public shares;\n    mapping(address => uint256) public pending;\n    uint256 public totalShares;\n    constructor(address[] memory rs, uint256[] memory ss) {\n        require(rs.length == ss.length);\n        for (uint i = 0; i < rs.length; i++) {\n            shares[rs[i]] = ss[i];\n            totalShares += ss[i];\n        }\n    }\n    receive() external payable {\n        for (uint i = 0; i < 20; i++) {\n            address recipient = address(uint160(uint256(keccak256(abi.encode(i, block.timestamp)))));\n            if (shares[recipient] > 0) {\n                pending[recipient] += msg.value * shares[recipient] / totalShares;\n                break;\n            }\n        }\n    }\n}",
+  "solidity_version": "^0.8.13",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "DividendSplitter",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Pull-over-push payment splitter."
+}

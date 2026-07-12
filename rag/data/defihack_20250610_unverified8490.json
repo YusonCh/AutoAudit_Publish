@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250610_unverified84",
+  "slug": "unverified8490_swc103accesscon",
+  "vuln_type": "SWC-103-ACCESS-CONTROL",
+  "protocol_name": "Unverified_8490",
+  "attack_date": "2025-06-10",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Access Control",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

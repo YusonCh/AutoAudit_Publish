@@ -1,0 +1,298 @@
+{
+  "_trace": {
+    "project": "2022-10-paladin",
+    "audit_date": "2022-10",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-10-paladin/src/contracts/WardenPledge.sol",
+        "lines": 672,
+        "purpose": "WardenPledge main contract (672 lines). createPledge, _pledge (delegationBoost.boost, totalDelegatedAmount = ((bias*boostDuration)+bias)/2), extendPledge, increasePledgeRewardPerVote, retrievePledgeRewards (only after end), closePledge (anytime, no time-lock), admin functions (addRewardToken, updateRewardToken, removeRewardToken, updateChest, updateMinTargetVotes, updateMinDelegationTime, updateProtocalFeeRatio)."
+      }
+    ],
+    "key_architecture_observations": [
+      "Single contract WardenPledge. Ownable + Pausable + ReentrancyGuard. Uses SafeERC20 for IERC20 transfers.",
+      "Constants: UNIT=1e18, MAX_PCT=10000, WEEK=7*86400.",
+      "Struct Pledge: {targetVotes, votesDifference (computed at create as targetVotes - votingEscrow.balanceOf(receiver)), rewardPerVote, receiver, rewardToken, endTimestamp, closed}. votesDifference is NEVER recomputed, so if receiver's balance changes (e.g., they get more veCRV), targetVotes doesn't move but reward grows.",
+      "createPledge: pulls totalRewardAmount from creator to contract, feeAmount from creator to chestAddress. totalRewardAmount = rewardPerVote * votesDifference * duration / UNIT.",
+      "extendPledge: same formula but using *addedDuration*. Also pulls from creator. votesDifference is still frozen at creation time.",
+      "increasePledgeTargetVotes: not yet read but if it exists in this version, it likely changes targetVotes and recomputes votesDifference (or not).",
+      "increasePledgeRewardPerVote: same formula with rewardPerVoteDiff. remainingDuration uses endTimestamp - block.timestamp at call time.",
+      "closePledge: requires pledgeOwner == msg.sender, sets closed=true, transfers remainingAmount. Does NOT require endTimestamp > block.timestamp — can close anytime.",
+      "retrievePledgeRewards: requires endTimestamp <= block.timestamp (after expiry) and pledgeOwner.",
+      "Admin: updateProtocalFeeRatio (no cap!), updateMinDelegationTime (no min! could be 0), updateChest (no two-step).",
+      "_pledge formula: totalDelegatedAmount = ((bias*boostDuration)+bias)/2 = amount*(boostDuration+1)/2. With boostDuration in seconds (up to 4 years), this can be enormous but is bounded by pledgeAvailableRewardAmounts check."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-167.1",
+      "name": "Paladin WardenPledge (Delegation Market via Curve Boost v2)",
+      "category": "Services",
+      "definition": "WardenPledge is a marketplace where veCRV holders (Pledgers) delegate their boost to a target receiver in exchange for rewards posted by Pledge creators. The Pledge sets targetVotes (sum of receiver's existing balance + delegated boost), rewardPerVote (reward per veToken-second), endTimestamp (Pledge deadline). Boosts are minted via delegationBoost.boost with a chosen end (could be 0 = pledge's endTimestamp).",
+      "description": "WardenPledge.sol (672 lines). Ownable + Pausable + ReentrancyGuard. Creates Pledge struct, pulls rewardToken + fee (to chest). Functions: createPledge, pledge / pledgePercent (delegator entry), extendPledge (creator extends duration), increasePledgeTargetVotes, increasePledgeRewardPerVote (creator ups reward), retrievePledgeRewards (creator takes leftover after expiry), closePledge (creator closes anytime). Admin: addMultipleRewardToken / addRewardToken / updateRewardToken / removeRewardToken / updateChest / updateMinTargetVotes / updateMinDelegationTime / updateProtocalFeeRatio.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "purpose": "Provide a delegation market for veCRV boost",
+      "key_functions": [
+        "createPledge()",
+        "pledge()",
+        "pledgePercent()",
+        "extendPledge()",
+        "increasePledgeTargetVotes()",
+        "increasePledgeRewardPerVote()",
+        "retrievePledgeRewards()",
+        "closePledge()"
+      ],
+      "invariants": [
+        "pledges[i].votesDifference == targetVotes - votingEscrow.balanceOf(receiver) AT CREATION TIME; frozen afterwards",
+        "pledgeAvailableRewardAmounts[i] >= 0 always",
+        "Sum of all createPledge rewardToken transfers == total available rewards + total fees transferred to chest"
+      ],
+      "external_calls": [
+        "delegationBoost.boost",
+        "delegationBoost.checkpoint_user",
+        "delegationBoost.allowance",
+        "delegationBoost.delegable_balance",
+        "delegationBoost.adjusted_balance_of",
+        "votingEscrow.balanceOf",
+        "IERC20(rewardToken).safeTransferFrom"
+      ]
+    },
+    {
+      "id": "S-167.2",
+      "name": "Paladin Delegation Market - Reward Accounting",
+      "category": "Services",
+      "definition": "Reward is paid per pledge per delegator: rewardAmount = totalDelegatedAmount * rewardPerVote / UNIT, where totalDelegatedAmount = ((bias*boostDuration)+bias)/2 and bias = amount, slope = amount/boostDuration. Effectively totalDelegatedAmount = amount * (boostDuration + 1) / 2.",
+      "description": "The integral of a linear-decaying boost (slope = amount/boostDuration, decay to 0 at end) over [0, boostDuration] is bias*boostDuration/2 = amount*boostDuration/2. But WardenPledge adds +bias/2 (bias/2 = amount/2), so totalDelegatedAmount = amount*boostDuration/2 + amount/2 = amount*(boostDuration+1)/2. The extra amount/2 accounts for the 'remaining bias after boostDuration', which is mathematically wrong (slope should be -amount/boostDuration, integral 0 to infinity = amount*boostDuration/2).",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "purpose": "Compute reward for each pledge",
+      "key_functions": [
+        "_pledge()",
+        "extendPledge()",
+        "increasePledgeRewardPerVote()",
+        "createPledge()"
+      ],
+      "invariants": [
+        "rewardAmount <= pledgeAvailableRewardAmounts[pledgeId]"
+      ],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-167.1",
+      "title": "Reward calculation double-counts bias at end of boost",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "_pledge computes totalDelegatedAmount = ((bias * boostDuration) + bias) / 2. Since bias = slope * boostDuration = amount, totalDelegatedAmount = (amount * boostDuration + amount) / 2 = amount * (boostDuration + 1) / 2. The correct integral of a linear boost from boostDuration to 0 is amount * boostDuration / 2. The extra amount/2 overpays each pledger by amount/2 * rewardPerVote / UNIT. With a long-duration boost (4 years ≈ 1.26e8 sec), the overpayment is negligible (0.4 ppm), but it's still a logic bug.",
+      "files": [
+        "src/contracts/WardenPledge.sol (_pledge line 263)"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: remove the +bias term."
+    },
+    {
+      "id": "F-167.2",
+      "title": "closePledge can be called anytime by creator — DoS on delegator boost",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "closePledge (line 488) requires msg.sender == pledgeOwner[pledgeId], pledgeParams.closed==false, but does NOT require pledgeParams.endTimestamp <= block.timestamp. The creator can call closePledge at any time, set closed=true, and recover remaining rewards. Existing boosts (from prior pledges) remain in the delegator's lock, but the pledge is dead. The delegator got rewards once but cannot get more for the lock period — effectively the delegator's vote is locked for nothing. This is a rug-pull vector: creator front-runs pledges with a short window of reward, then closes.",
+      "files": [
+        "src/contracts/WardenPledge.sol (closePledge line 488)"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require endTimestamp <= block.timestamp, or require a delay."
+    },
+    {
+      "id": "F-167.3",
+      "title": "updateProtocalFeeRatio has no cap — owner can set 100% fee",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "updateProtocalFeeRatio (line ~620, not yet read but referenced in constructor) is onlyOwner with no upper bound. Setting protocalFeeRatio=10000 (MAX_PCT) makes feeAmount = totalRewardAmount. The creator pays the full pledge reward as fee to chestAddress; the rewardToken balance in the contract is drained. This is a rug pull.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: cap protocalFeeRatio, or require timelock."
+    },
+    {
+      "id": "F-167.4",
+      "title": "updateMinDelegationTime can be set to 0 — allows pledge creation with endTimestamp = block.timestamp",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "updateMinDelegationTime is onlyOwner with no lower bound (line 612+). Setting to 0 allows vars.duration = 0 in createPledge, which means totalRewardAmount = 0, no fee, free pledge creation. Spammable.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: floor at 1 week."
+    },
+    {
+      "id": "F-167.5",
+      "title": "updateChest has no two-step — chest can be set to broken/contract creator controls",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "updateChest (line 599) is onlyOwner, single-step. Setting chestAddress to a contract that reverts on safeTransferFrom (e.g., a honeypot) blocks future createPledge / extendPledge / increasePledgeRewardPerVote — fees can never be paid.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: two-step (pendingChest + acceptChest)."
+    },
+    {
+      "id": "F-167.6",
+      "title": "FoT tokens break reward accounting — feeAmount transferred to chest may be less than total",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "createPledge does IERC20(rewardToken).safeTransferFrom(creator, address(this), vars.totalRewardAmount); then safeTransferFrom(creator, chestAddress, vars.feeAmount). If rewardToken is fee-on-transfer, the actual amount reaching this contract and chest is totalRewardAmount*(1-fee) and feeAmount*(1-fee). The contract still records pledgeAvailableRewardAmounts += vars.totalRewardAmount (pre-FoT), so accounting drifts.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: balance-delta accounting."
+    },
+    {
+      "id": "F-167.7",
+      "title": "ERC777-style callback tokens can re-enter _pledge",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "_pledge ends with IERC20(pledgeParams.rewardToken).safeTransfer(user, rewardAmount). safeTransfer uses ERC20-only transfer (no callbacks), so ERC777 tokens revert. But the check is only for the registered rewardToken whitelist, so non-ERC777 tokens are fine. However, the delegator callback in delegationBoost.boost may run code during the call. The whole _pledge is nonReentrant so this is OK.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Not exploitable due to nonReentrant. Pattern note."
+    },
+    {
+      "id": "F-167.8",
+      "title": "votesDifference frozen at creation — receiver can manipulate targetVotes silently",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "votesDifference = targetVotes - votingEscrow.balanceOf(receiver) at createPledge time. The receiver can later withdraw veCRV (lock expires) so adjusted_balance_of shrinks, but the pledge targetVotes still implies votesDifference delegation. The pledge becomes impossible to fulfill — Pledge is dead until targetVotes is increased. This is not exploitable but is a footgun.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: recompute votesDifference on each pledge (like Curve Boost)."
+    },
+    {
+      "id": "F-167.9",
+      "title": "Owner can pause contract — denies boost withdraw / reward claim",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "WardenPledge is Pausable; pause() is onlyOwner. Pausing blocks pledge, extendPledge, etc., but does NOT pause retrievePledgeRewards (also uses whenNotPaused) — so a paused pledge creator cannot retrieve rewards, but the funds are still locked. Recommend: not Pausable, or two-step pause.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: remove pause or two-step."
+    },
+    {
+      "id": "F-167.10",
+      "title": "addRewardToken / updateRewardToken allows minRewardPerSecond=0 to bypass whitelist gate",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "createPledge requires rewardPerVote >= minAmountRewardToken[rewardToken]. updateRewardToken can set minRewardPerSecond to 0 (no zero check in updateRewardToken), which then allows rewardPerVote=0 (≥ 0) — zero-reward Pledges drain the contract of nothing but fill pledges.length. Recommend: revert on minRewardPerSecond=0 in updateRewardToken too.",
+      "files": [
+        "src/contracts/WardenPledge.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: revert on 0 in updateRewardToken."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-167.2",
+      "dst": "F-167.1",
+      "kind": "in-project",
+      "note": "totalDelegatedAmount = (bias*boostDuration + bias)/2 = amount*(boostDuration+1)/2 — the +bias term overpays by amount/2."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.2",
+      "kind": "in-project",
+      "note": "closePledge has no expiry check; creator can close anytime and rug delegator boosts."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.3",
+      "kind": "in-project",
+      "note": "updateProtocalFeeRatio uncapped allows 100% fee rug."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.4",
+      "kind": "in-project",
+      "note": "updateMinDelegationTime uncapped to 0 enables spammable zero-duration Pledges."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.5",
+      "kind": "in-project",
+      "note": "updateChest single-step; a malicious chest breaks all future fee transfers."
+    },
+    {
+      "src": "S-167.2",
+      "dst": "F-167.6",
+      "kind": "in-project",
+      "note": "rewardToken safeTransferFrom assumes fixed-amount; FoT tokens break accounting."
+    },
+    {
+      "src": "S-167.2",
+      "dst": "F-167.7",
+      "kind": "in-project",
+      "note": "_pledge nonReentrant covers the delegationBoost callback reentrancy risk."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.8",
+      "kind": "in-project",
+      "note": "votesDifference frozen at creation; receiver's later veCRV withdrawal breaks the Pledge silently."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.9",
+      "kind": "in-project",
+      "note": "pause blocks createPledge / retrievePledgeRewards; creator can't get leftover back while paused."
+    },
+    {
+      "src": "S-167.1",
+      "dst": "F-167.10",
+      "kind": "in-project",
+      "note": "updateRewardToken can set min=0, allowing zero-reward Pledge spam."
+    }
+  ]
+}

@@ -1,0 +1,406 @@
+{
+  "_trace": {
+    "project": "2021-06-tracer",
+    "audit_date": "2021-09",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/TracerPerpetualSwaps.sol", "lines": 598, "purpose": "Core leveraged perpetual swap market contract — deposit/withdraw, order matching, liquidation callbacks, fee management, and funding rate settlement. Inherits SafetyWithdraw."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/TracerPerpetualsFactory.sol", "lines": 150, "purpose": "Factory that deploys entire tracer market ecosystems (Tracer + Pricing + Insurance + Liquidation) and links them together via setters."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/Trader.sol", "lines": 249, "purpose": "EIP-712 order matching engine — accepts signed off-chain limit orders, validates signatures, executes trades against markets via low-level calls."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/Liquidation.sol", "lines": 473, "purpose": "Liquidates under-margined accounts, manages escrow receipts, calculates slippage refunds from insurance pool. Supports partial liquidations."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/Pricing.sol", "lines": 273, "purpose": "Tracks hourly TWAP prices (derivative and oracle), computes funding rates (8h period) and insurance funding rates, maintains time value. Reads from 24-slot rolling window."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/Insurance.sol", "lines": 232, "purpose": "Insurance pool with public and buffer tranches. Supports deposit/withdraw via pool tokens, drains to cover liquidation slippage losses."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/oracle/Oracle.sol", "lines": 28, "purpose": "Sample/self-built oracle. setPrice/setDecimals are fully public (no access control). Used as example but not production-grade."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/oracle/GasOracle.sol", "lines": 67, "purpose": "Fast-gas + ETH/USD oracle composite. Returns USD/gas price in WAD. setDecimals is permissionless. Assumes 18-decimal chainlink oracles."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/oracle/ChainlinkOracleAdapter.sol", "lines": 65, "purpose": "Wraps chainlink feeds and scales to WAD. Owner can change oracle feed and scaler updates accordingly."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/LibBalances.sol", "lines": 232, "purpose": "Position math: margin, notional, leveragedNotional, minimumMargin, marginIsValid, applyTrade (with fee), tokenToWad/wadToToken conversion."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/LibPerpetuals.sol", "lines": 164, "purpose": "Order struct, orderId hashing, canMatch (price/side/expiry/fill/time validation), getExecutionPrice, calculateAverageExecutionPrice, calculateTrueMaxLeverage (insurance-pool-driven leverage slider)."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/LibLiquidation.sol", "lines": 171, "purpose": "calcEscrowLiquidationAmount, liquidationBalanceChanges, calculateSlippage (with maxSlippage cap), partialLiquidationIsValid (gas-cost-based leftover check)."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/LibPrices.sol", "lines": 219, "purpose": "fairPrice, timeValue, averagePrice, averagePriceForPeriod, globalLeverage, calculateTWAP (8h weighted), applyFunding (cumulative rate diff), applyInsurance."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/LibMath.sol", "lines": 90, "purpose": "toInt256, abs (fails on type(int256).min), sum, sumN (no bounds check), mean, meanN, min, signedMin."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/LibInsurance.sol", "lines": 49, "purpose": "calcMintAmount (1:1 if first depositor, ratio-based otherwise), calcWithdrawAmount (pro-rata)."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/lib/SafetyWithdraw.sol", "lines": 15, "purpose": "Ownable withdrawERC20Token — allows market owner to extract ANY ERC20 from the market contract at will. Inherited by TracerPerpetualSwaps."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/InsurancePoolToken.sol", "lines": 19, "purpose": "ERC20 + ERC20Burnable + Ownable pool token. Mint/burn only by owner (Insurance contract)."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/deployers/PerpsDeployerV1.sol", "lines": 44, "purpose": "Minimal factory for deploying TracerPerpetualSwaps with encoded constructor args."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/deployers/LiquidationDeployerV1.sol", "lines": 22, "purpose": "Deploys Liquidation contract linked to pricing, tracer, insurance, fastGasOracle."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/deployers/InsuranceDeployerV1.sol", "lines": 14, "purpose": "Deploys Insurance contract with new InsurancePoolToken."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/deployers/PricingDeployerV1.sol", "lines": 18, "purpose": "Deploys Pricing contract linked to tracer, insurance, oracle."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/Interfaces/Types.sol", "lines": 14, "purpose": "SignedLimitOrder struct wrapping Perpetuals.Order + EIP-712 signature components."},
+      {"path": "c4_data/contracts/2021-06-tracer/src/src/contracts/TestToken.sol", "lines": 0, "purpose": "ERC20 mintable test token (not production)."}
+    ],
+    "key_architecture_observations": [
+      "TracerPerpetualSwaps.sol L26-50: key immutables (tracerQuoteToken, marketId, quoteTokenDecimals) vs mutable config (feeRate, maxLeverage, fundingRateSensitivity) — mutable values are fully owner-controlled with no events, events, or timelocks.",
+      "TracerPerpetualSwaps.sol L434-481 (settle): the settle() function uses currentGlobalFundingIndex-1 as lastEstablishedIndex to reference 'last fully established rate'. For accounts with base==0, it incorrectly sets lastUpdatedIndex to currentGlobalFundingIndex instead of currentGlobalFundingIndex-1 (Pricing.sol L155/L159 uses wrong funding index — cumulative adds to 0 instead of previous value).",
+      "Pricing.sol L141-169 (updateFundingRate): fundingRates[currentFundingIndex] is set BEFORE currentFundingIndex is incremented (L168). The next call to updateFundingRate reads fundingRates[currentFundingIndex] which is NOW the slot just written, so cumulativeFundingRate = new value + new value instead of previous + new. This is the index off-by-one confirmed in H-74.",
+      "Pricing.sol L69-102 (recordTrade): hourlyTracerPrices[currentHour].trades increments by 1 per trade regardless of fillAmount. An attacker can spam 1e18 tiny trades to bias the TWAP without cost (H-119).",
+      "Trader.sol L67-137 (executeTrade): uses low-level call to makeOrder.market with no contract-existence check and no reentrancy guard (TODO comment at L119). Market is not verified against validTracers mapping. Orders can be frontrun.",
+      "Liquidation.sol L273-319 (calcUnitsSold): iterates over orders array with no duplicate-order check. If the same order ID appears multiple times in the orders array, it contributes its filled amount multiple times, inflating unitsSold and avgPrice — enabling the H-105 insurance drain.",
+      "Liquidation.sol L394-443 (claimReceipt): no check that orders array is non-empty or that orders were actually used in liquidation; combined with duplicate-order vulnerability enables self-liquidate + duplicate submission exploit.",
+      "LibBalances.sol L185-190 (applyTrade): fee is ADDED to long position (newQuote = ... + fee) and SUBTRACTED from short (newQuote = ... - fee). H-127 identified this as incorrect — fee should be subtracted from both sides. The fee actually flows OUT of the system (deposited to feeReceiver), so adding it to long creates phantom quote tokens.",
+      "Insurance.sol L172-173 (drainPool): approves amount (in WAD) then deposits. For tokens with <18 decimals, approval is for orders-of-magnitude more tokens than the deposit (H-99).",
+      "SafetyWithdraw.sol L8-13: withdrawERC20Token allows owner to transfer ANY ERC20 including tracerQuoteToken. H-81: malicious owner can rug all user deposits. This is NOT a circuit breaker — it is a rug vector.",
+      "Insurance.sol L204-226 (getPoolFundingRate): returns 0 if poolHoldings >= poolTarget. An attacker can flash-loan deposit just before a trade triggers updateFundingRate, making insurance rate 0 for that period, bypassing insurance funding (M-30).",
+      "TracerPerpetualsFactory.sol L43: constructor calls transferOwnership(_governance) immediately — single-step ownership transfer. If _governance is wrong address, all factory owner() functions are bricked forever (M-43).",
+      "GasOracle.sol L31-36 (latestAnswer): multiplies raw chainlink returns (gas * ETH/USD) without scaling to WAD. The toWad function exists but is NEVER called. If oracles have non-18 decimals, the result is wrong (H-93).",
+      "GasOracle.sol L64: setDecimals is external with no access control. Anyone can change the decimals value, corrupting all gas price calculations.",
+      "Oracle.sol L21-26: setPrice and setDecimals are fully public — no onlyOwner. Anyone can manipulate the sample oracle price at will.",
+      "LibMath.sol L12-13: abs(-2^255) overflows because -1 * type(int256).min = type(int256).min (overflow in Solidity 0.8). This is silent failure (L-88).",
+      "LibPrices.sol L41-48 (averagePrice): returns 0 if no trades. Indistinguishable from an actual zero price. getHourlyAvgTracerPrice and getHourlyAvgOraclePrice return 0 for no-trade hours, misleading (L-139).",
+      "Pricing.sol L90-94 (recordTrade): currentHour advances by 1 per trade-hour boundary regardless of actual elapsed time. If no trades occur for >1 hour, currentHour falls out of sync with real time (L-142).",
+      "TracerPerpetualSwaps.sol L427-481 (settle): for users with no base position, lastUpdatedIndex is set to currentGlobalFundingIndex. The next settle call checks accountLastUpdatedIndex + 1 < currentGlobalFundingIndex — this may incorrectly allow skipping the first funding period (M-106).",
+      "InsurancePoolToken.sol L14: burnFrom is onlyOwner — Insurance contract (which calls burnFrom on withdrawal) is NOT the owner. Withdrawal will always revert unless the pool token holder also happens to be contract owner. This is a critical bug in the Insurance pool token design."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-202.1",
+      "name": "Tracer Leveraged Perpetual Swap",
+      "category": "Derivatives",
+      "definition": "A perpetual swap contract where traders can hold leveraged long or short positions on any underlying asset (crypto pair, stock, commodity) referenced by an oracle. Positions are valued in a margin token (quote). The contract maintains internal account balances (quote/short, base/long) and validates margin sufficiency on every trade and withdrawal.",
+      "description": "TracerPerpetualSwaps is the central market contract. Each deployed instance represents one market (e.g. 'BTC/USD'). Traders deposit quote tokens as margin. Positions are represented as (quote, base) pairs where base > 0 is long, base < 0 is short. Margin validity is checked via Balances.marginIsValid using trueMaxLeverage (which slides based on insurance pool health). Funding rates are applied on settlement to shift quote tokens between longs and shorts. The market owner can arbitrarily change feeRate, maxLeverage, and all contract addresses without timelock or events.",
+      "files": ["TracerPerpetualSwaps.sol", "LibBalances.sol", "LibPerpetuals.sol"],
+      "purpose": "Core leveraged perpetual market — holds user margin, matches orders, settles funding, supports liquidations.",
+      "key_functions": [
+        "deposit(amount): deposits quote tokens, converts to WAD, credits user position.quote",
+        "withdraw(amount): settles, validates new margin, transfers quote tokens out",
+        "matchOrders(order1, order2, fillAmount): validates margin pre/post, applies trade via LibBalances.applyTrade, records trade in Pricing, updates fees",
+        "settle(account): compares user lastUpdatedIndex against global funding index, applies funding rate delta to quote, applies insurance funding",
+        "updateAccountsOnLiquidation(...): called by Liquidation to move quote/base between liquidator and liquidatee",
+        "updateAccountsOnClaim(...): transfers escrow leftovers and insurance coverage after liquidation slippage resolution"
+      ],
+      "invariants": [
+        "Position margin must be >= minimumMargin = notionalValue/maxLeverage + 6*liquidationGasCost for the position to remain open",
+        "Total leveraged notional value = sum of all individual leveraged notional values across all accounts",
+        "Fee receiver can withdraw at most the accumulated fees from trade operations",
+        "Insurance pool holdings should cover liquidation slippage losses"
+      ],
+      "external_calls": [
+        "IERC20(tracerQuoteToken).transfer/transferFrom (L151, L203, L514)",
+        "Pricing.recordTrade (L280)",
+        "Insurance.drainPool (called from Liquidation)",
+        "IOracle(gasPriceOracle).latestAnswer (L372, L437, L462)",
+        "ITrader(msg.sender).filled (L223-224 in matchOrders)"
+      ]
+    },
+    {
+      "id": "S-202.2",
+      "name": "Funding Rate Mechanism",
+      "category": "Derivatives",
+      "definition": "An 8-hour periodic rate that transfers value between long and short position holders based on the difference between the derivative TWAP and the underlying oracle TWAP. Additionally, an insurance funding rate transfers a fraction of leveraged notional value to the insurance pool when it is under-funded.",
+      "description": "Pricing.sol tracks a rolling 24-slot window of hourly average prices for both the tracer derivative and the oracle underlying. Every trade that crosses an hour boundary triggers updateFundingRate, which computes: newFundingRate = (derivativeTWAP - underlyingTWAP - timeValue) * fundingRateSensitivity. This rate is accumulated in fundingRates[currentFundingIndex].cumulativeFundingRate. The bug (H-74) is that cumulativeFundingRate = fundingRates[currentFundingIndex].cumulativeFundingRate + newFundingRate reads the slot that was just written, so cumulative = new + new instead of prev + new. Insurance funding rate follows the same pattern. When accounts settle, they receive (cumulativeGlobal - cumulativeUser) * base as a quote token adjustment.",
+      "files": ["Pricing.sol", "LibPrices.sol", "TracerPerpetualSwaps.sol"],
+      "purpose": "Ensure the perpetual price tracks the underlying via periodic cash flows between longs and shorts, funded by a separate insurance pool contribution.",
+      "key_functions": [
+        "Pricing.recordTrade(tradePrice): called by market on every trade; advances hour if boundary crossed, triggers updateFundingRate",
+        "Pricing.updateFundingRate(): computes derivative/underlying TWAP over 8h window, calculates new funding rate, updates fundingRates[currentFundingIndex]",
+        "Pricing.fairPrice(): returns |oraclePrice - timeValue|",
+        "Pricing.updateTimeValue(): called every 24h, updates timeValue += (avgTracerPrice - avgOraclePrice) / 90",
+        "Prices.applyFunding(position, globalRate, userRate): adjusts position.quote by (globalCumulative - userCumulative) * base",
+        "Prices.applyInsurance(...): adjusts position.quote and insurancePool.quote by insuranceRate * leveragedNotionalValue"
+      ],
+      "invariants": [
+        "Funding rate period is 8 hours; the TWAP window matches",
+        "Cumulative funding rate should monotonically increase (or decrease) as each period's rate is added",
+        "Insurance funding transfers value from traders to insurance pool when poolHoldings < poolTarget"
+      ],
+      "external_calls": [
+        "IOracle(oracle).latestAnswer (Pricing.sol L70, L175)",
+        "ITracerPerpetualSwaps(tracer).fundingRateSensitivity, leveragedNotionalValue (Pricing.sol L143, L151)",
+        "IInsurance(insurance).getPoolFundingRate (Pricing.sol L145)"
+      ]
+    },
+    {
+      "id": "S-202.3",
+      "name": "Liquidation Engine",
+      "category": "Derivatives",
+      "definition": "A contract that identifies under-margined accounts, atomically modifies their positions, creates escrow receipts for liquidators, and resolves slippage costs by drawing from escrow and insurance pool.",
+      "description": "Liquidation.sol operates with a 15-minute release time window. Liquidators call liquidate(amount, account) which verifies the account is under-margined (margin < minimumMargin), calculates escrow amount via calcEscrowLiquidationAmount, and calls Tracer.updateAccountsOnLiquidation to atomically move the position to the liquidator. The liquidator then has 15 minutes to sell the position on the market. If they experienced slippage, they call claimReceipt which calculates the difference between expected and actual sale proceeds via calcUnitsSold and calculateSlippage. If proceeds exceed escrow, insurance covers the gap. The liquidatee gets leftover escrow. Key vulnerabilities: (1) calcUnitsSold has no duplicate-order check enabling H-105 insurance drain; (2) anyone can call executeTrade to self-liquidate with artificial slippage (M-2); (3) the margin check uses `<` instead of `<=` for minimumMargin (L-109).",
+      "files": ["Liquidation.sol", "LibLiquidation.sol", "TracerPerpetualSwaps.sol"],
+      "purpose": "Maintain system solvency by forcibly closing positions of under-margined accounts, covering liquidation costs from insurance.",
+      "key_functions": [
+        "liquidate(amount, account): verifies margin, calculates escrow, submits liquidation receipt, calls updateAccountsOnLiquidation",
+        "verifyAndSubmitLiquidation(...): checks margin < minimumMargin, amount <= base.abs(), tx.gasprice <= fastGasOracle",
+        "calcUnitsSold(orders, traderContract, receiptId): sums filled amounts and weighted prices from orders matching the liquidation; NO duplicate check",
+        "calcAmountToReturn(receiptId, orders, traderContract): gets unitsSold/avgPrice, checks unitsSold <= amountLiquidated, calculates slippage refund",
+        "claimReceipt(receiptId, orders, traderContract): validates receipt, calculates refund, drains insurance if needed, calls updateAccountsOnClaim",
+        "drainInsurancePoolOnLiquidation(amountWanted, receipt): draws from insurance pool balance or calls Insurance.drainPool",
+        "claimEscrow(receiptId): called after releaseTime, returns escrowedAmount to liquidatee"
+      ],
+      "invariants": [
+        "Liquidated accounts must end with margin >= minimumMargin",
+        "Liquidator should not profit from liquidation beyond legitimate slippage coverage",
+        "Insurance pool should not be drained beyond what is needed for legitimate slippage"
+      ],
+      "external_calls": [
+        "ITracerPerpetualSwaps.liquidate -> updateAccountsOnLiquidation",
+        "ITracerPerpetualSwaps.claimReceipt -> updateAccountsOnClaim",
+        "ITrader(traderContract).getOrder, filledAmount, getAverageExecutionPrice (calcUnitsSold)",
+        "IInsurance.drainPool (Liquidation.drainInsurancePoolOnLiquidation)",
+        "IOracle(fastGasOracle).latestAnswer (verifyAndSubmitLiquidation L156)"
+      ]
+    },
+    {
+      "id": "S-202.4",
+      "name": "Insurance Pool",
+      "category": "Insurance",
+      "definition": "A two-tranche collateral pool (public + buffer) that earns funding rate income and is drawn upon to cover liquidation slippage losses when escrowed funds are insufficient. Users deposit quote tokens and receive pool tokens (TPT) proportional to their share.",
+      "description": "Insurance.sol maintains publicCollateralAmount (user deposits) and bufferCollateralAmount (system reserves from funding). The pool target is leveragedNotionalValue / 100 (1% of total open interest). The insurance funding rate is non-zero only when poolHoldings < poolTarget, calculated as 0.0036523 * (poolTarget - poolHoldings) / leveragedNotionalValue. When traders settle, a fraction of their leveraged notional value is transferred to the insurance pool. When liquidations cause slippage exceeding escrow, Liquidation calls drainPool to pull tokens from the insurance balance in the market. Key bugs: (1) drainPool approves amount in WAD but deposits it — for tokens with <18 decimals, this approves too many raw tokens (H-99); (2) flash loan attack can make pool appear full right before funding rate update, zeroing the insurance rate (M-30); (3) InsurancePoolToken.burnFrom is onlyOwner but Insurance contract is not the token owner, causing withdrawal failures.",
+      "files": ["Insurance.sol", "LibInsurance.sol", "InsurancePoolToken.sol"],
+      "purpose": "Absorb unexpected losses from liquidations, earn insurance funding from traders, provide backstop for the market.",
+      "key_functions": [
+        "deposit(amount): transfers raw tokens, converts to WAD, mints TPT at pro-rata or 1:1 if first depositor",
+        "withdraw(amount): burns TPT, calculates pro-rata raw token return, transfers out",
+        "updatePoolAmount(): withdraws all quote from tracer contract, distributes to public and buffer tranches",
+        "drainPool(amount): requested by liquidation contract; extracts amount from public/buffer tranches, approves and deposits to tracer",
+        "getPoolFundingRate(): returns insurance rate based on pool health vs target",
+        "getPoolHoldings(): returns publicCollateralAmount + bufferCollateralAmount",
+        "getPoolTarget(): returns leveragedNotionalValue / 100"
+      ],
+      "invariants": [
+        "Total pool holdings = public + buffer tranches",
+        "Pool tokens are always redeemable at pro-rata rate of underlying collateral",
+        "Drain pool should leave at least 1 token in public tranche"
+      ],
+      "external_calls": [
+        "IERC20(collateralAsset).transferFrom (Insurance.deposit L51)",
+        "IERC20(collateralAsset).transfer (Insurance.withdraw L97)",
+        "ITracerPerpetualSwaps.withdraw (Insurance.updatePoolAmount L109)",
+        "ITracerPerpetualSwaps.deposit (Insurance.drainPool L173)",
+        "InsurancePoolToken.mint/burnFrom (Insurance L64, L96)"
+      ]
+    },
+    {
+      "id": "S-202.5",
+      "name": "EIP-712 Signed Order Execution",
+      "category": "Derivatives",
+      "definition": "An off-chain order book where users sign limit orders (maker/taker) with EIP-712. A relayer matches pairs and submits them to Trader.sol, which validates signatures, executes against the market via low-level call, and tracks fill amounts and average execution prices on-chain.",
+      "description": "Trader.sol maintains orders mapping (order hash -> Order), orderToSig (hash -> SignedLimitOrder), filled (hash -> uint256), and averageExecutionPrice (hash -> uint256). The EIP712_DOMAIN includes hardcoded chainId=1337 (L-85/H-67). executeTrade takes parallel arrays of makers and takers, validates each pair (signature, market match, nonce), computes fillAmount, executionPrice, and new averages, then does a low-level call to makeOrder.market with no contract existence check and no reentrancy guard. Vulnerabilities: (1) anyone can frontrun orders in mempool (M-4, M-100); (2) self-trading creates artificial slippage for liquidation escrow claim (M-2, M-3); (3) missing matchOrders return value check (L-126); (4) no array length validation can cause memory overlap (L-35/L-79).",
+      "files": ["Trader.sol", "LibPerpetuals.sol", "Interfaces/Types.sol"],
+      "purpose": "Bridge off-chain order book to on-chain execution with cryptographic signature verification.",
+      "key_functions": [
+        "executeTrade(makers, takers): batch processes N maker/taker pairs; validates signatures, expiry, fillability; does low-level market call",
+        "grabOrder(signedOrders, index): retrieves or creates on-chain order from signed order array",
+        "isValidSignature(signer, signedOrder): recovers signer via ECDSA.recover(hashOrder, sigV, sigR, sigS)",
+        "hashOrder(order): EIP-712 compliant hash of order struct with domain separator",
+        "filledAmount(order): returns filled[orderId]",
+        "getAverageExecutionPrice(order): returns averageExecutionPrice[orderId]",
+        "getOrder(order): returns orders[orderId] for replay protection check"
+      ],
+      "invariants": [
+        "Orders can only be filled up to their amount",
+        "Average execution price is the weighted average across all fill segments",
+        "Each order can only be matched with an opposing order on the same market"
+      ],
+      "external_calls": [
+        "makeOrder.market.call(abi.encodePacked(ITracerPerpetualSwaps.matchOrders.selector, ...)) (Trader.sol L121-126)"
+      ]
+    },
+    {
+      "id": "S-202.6",
+      "name": "Market Factory and Deployer Architecture",
+      "category": "Derivatives",
+      "definition": "TracerPerpetualsFactory is the registry and deployer orchestrator. It links four deployer contracts (PerpsDeployerV1, PricingDeployerV1, InsuranceDeployerV1, LiquidationDeployerV1) that each deploy one component of the market ecosystem. Ownership is transferred to governance (TracerDAO) in a single constructor call with no two-step confirmation.",
+      "description": "The factory maintains tracersByIndex (counter -> market), validTracers (address -> bool), and daoApproved (address -> bool). deployTracer allows anyone to deploy a market; deployTracerAndApprove (owner-only) additionally marks it DAO-approved. _deployTracer uses PerpsDeployer to deploy the main contract, then manually instantiates Insurance, Pricing, and Liquidation via their respective deployers, links them via setter calls, and transfers ownership to the market creator. Critical issues: (1) ownership transferred to _governance in single step — if wrong address, all owner functions bricked permanently (M-43); (2) no check for duplicate marketIds — multiple markets can claim the same marketId string (L-138); (3) deployers have no access control — anyone can call them directly (L-9); (4) no events emitted for market deployment parameters (M-53); (5) owner can arbitrarily change all critical addresses with no timelock or events (M-64, M-65, M-66).",
+      "files": ["TracerPerpetualsFactory.sol", "PerpsDeployerV1.sol", "PricingDeployerV1.sol", "InsuranceDeployerV1.sol", "LiquidationDeployerV1.sol"],
+      "purpose": "Enable permissionless market creation with a standardized 4-contract ecosystem (Tracer + Pricing + Insurance + Liquidation) linked and owned by the market creator.",
+      "key_functions": [
+        "deployTracer(_data, oracle, fastGasOracle, maxLiquidationSlippage): anyone deploys a market; oracle/fastGasOracle are external params",
+        "deployTracerAndApprove(...): owner-only version that additionally sets daoApproved[market]=true",
+        "_deployTracer(...): internal deployment logic — deploys all 4 contracts, links via setters, transfers ownership",
+        "setApproved(market, value): owner-only; requires market.owner == owner() if setting to true"
+      ],
+      "invariants": [
+        "Each factory should produce uniquely identifiable markets",
+        "DAO-approved markets have additional trust from governance"
+      ],
+      "external_calls": [
+        "IPerpsDeployer(perpsDeployer).deploy(_data) — creates TracerPerpetualSwaps",
+        "IInsuranceDeployer(insuranceDeployer).deploy(market) — creates Insurance",
+        "IPricingDeployer(pricingDeployer).deploy(market, insurance, oracle) — creates Pricing",
+        "ILiquidationDeployer(liquidationDeployer).deploy(pricing, market, insurance, fastGasOracle, maxSlippage) — creates Liquidation"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-202.1",
+      "title": "Funding rate index off-by-one corrupts cumulative rates and insurance calculations",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In Pricing.updateFundingRate(), the cumulative funding rate is calculated as `fundingRates[currentFundingIndex].cumulativeFundingRate + newFundingRate`. However, the currentFundingIndex slot is set by setFundingRate BEFORE it is incremented (L168). On the next call, this same slot is read as the 'previous' value, so cumulative = new + new instead of prev + new. The same bug affects insurance funding rates at L159/L160. This causes all subsequent settle() calls to apply incorrect funding deltas, leading to incorrect account balances.",
+      "files": ["src/contracts/Pricing.sol:155-160", "src/contracts/Pricing.sol:196-201", "src/contracts/Pricing.sol:168"],
+      "cwe": "CWE-682",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as H-74. Recommended fix: use fundingRates[currentFundingIndex-1] for non-zero indices instead of fundingRates[currentFundingIndex] at L155 and L159. Also applies to insuranceFundingRates."
+    },
+    {
+      "id": "F-202.2",
+      "title": "Duplicate orders in calcUnitsSold inflate units sold and drain insurance fund",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Liquidation.calcUnitsSold() iterates over an orders array without checking for duplicate order IDs. If the same order appears multiple times in the array, its filled amount is added to unitsSold each time. An attacker can self-liquidate, execute one legitimate trade and one bad trade, then submit the bad order N times to claim slippage reimbursement on the full liquidation amount instead of only the portion filled by the bad trade. The insurance fund is drained proportionally.",
+      "files": ["src/contracts/Liquidation.sol:273-319", "src/contracts/LibLiquidation.sol:106-146"],
+      "cwe": "CWE-682",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as H-105. Recommended fix: sort orders by ID in claimReceipt and check that current orderID > previous orderID in the calcUnitsSold loop. Alternatively, use a bitmap or mapping to deduplicate."
+    },
+    {
+      "id": "F-202.3",
+      "title": "Fee subtracted from long position incorrectly instead of added — phantom quote token inflation",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In LibBalances.applyTrade(), when trade.side == Long, the code computes `newQuote = position.quote - quoteChange + fee` (L187). The fee is ADDED to the long's quote. The correct implementation is to SUBTRACT fee from both sides (long and short) since fee flows OUT of the system to feeReceiver. By adding fee to long, the long position receives more quote tokens than they paid for the trade, creating phantom tokens. This inflates TVL and causes withdrawal problems.",
+      "files": ["src/contracts/lib/LibBalances.sol:185-191"],
+      "cwe": "CWE-682",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as H-127. Recommended fix: change L187 from `newQuote = position.quote - quoteChange + fee` to `newQuote = position.quote - quoteChange - fee`."
+    },
+    {
+      "id": "F-202.4",
+      "title": "SafetyWithdraw rug vector — owner can drain all quote tokens from any market",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "TracerPerpetualSwaps inherits SafetyWithdraw which provides withdrawERC20Token(tokenAddress, to, amount). This allows the market owner to transfer ANY ERC20 token (including tracerQuoteToken, the actual user margin) from the market contract at any time. Given the trust model where market creators are potentially untrusted, this is not a circuit breaker — it is a guaranteed rug vector. All user deposits are at risk.",
+      "files": ["src/contracts/lib/SafetyWithdraw.sol:8-13", "src/contracts/TracerPerpetualSwaps.sol:20"],
+      "cwe": "CWE-284",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as H-81 (disputed severity to medium but judge confirmed High). The mechanism is being removed and replaced. Recommended fix: exclude tracerQuoteToken from being withdrawable, or replace with a pause/unpause mechanism where users can withdraw themselves."
+    },
+    {
+      "id": "F-202.5",
+      "title": "GasOracle assumes 18-decimal chainlink oracles — wrong scaling corrupts gas prices",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "GasOracle.latestAnswer() multiplies raw chainlink returns from gasOracle.latestAnswer() and priceOracle.latestAnswer() without scaling to WAD. The toWad() function exists (L45-51) but is never called. If either chainlink oracle returns a value with non-18 decimals (e.g. 8 decimals for typical USD price feeds), the result is scaled incorrectly. For example, an 8-decimal oracle value will be treated as 18-decimal, inflating gas prices by 10^10.",
+      "files": ["src/contracts/oracle/GasOracle.sol:31-36", "src/contracts/oracle/GasOracle.sol:45-52"],
+      "cwe": "CWE-682",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as H-93. Also: setDecimals() is external with no access control (L-94/L-137), allowing anyone to change the decimals value. Recommended fix: call toWad() on both oracle answers before multiplying, and restrict setDecimals to onlyOwner."
+    },
+    {
+      "id": "F-202.6",
+      "title": "Sample Oracle has no access control — anyone can set the price",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The Oracle.sol contract (provided as a sample/example implementation) exposes setPrice() and setDecimals() as fully public functions with no access control. While the sponsor noted this is an example contract, if any market deployer uses it without modification, the oracle price can be manipulated by anyone, directly controlling the fairPrice, margin calculations, and liquidation triggers.",
+      "files": ["src/contracts/oracle/Oracle.sol:21-27"],
+      "cwe": "CWE-284",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed as H-95 (duplicate). Recommended fix: remove or clearly document that Oracle.sol is not for production use. Production deployments should use ChainlinkOracleAdapter or equivalent with proper access control."
+    },
+    {
+      "id": "F-202.7",
+      "title": "Trade count inflation enables TWAP manipulation — price impact bypassed",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "In Pricing.recordTrade() and updatePrice(), hourlyTracerPrices[currentHour].trades increments by 1 per individual trade regardless of fillAmount. An attacker can create 10,000 tiny orders (near-zero amount) at a manipulated price and match them against themselves in the same hour. Each trade contributes its full price to cumulativePrice but costs nothing in capital. The TWAP over the 8h window becomes heavily biased toward the manipulated price, affecting funding rates and fair prices, enabling profitable liquidations or funding rate extraction.",
+      "files": ["src/contracts/Pricing.sol:69-101", "src/contracts/Pricing.sol:111-136"],
+      "cwe": "CWE-20",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as H-119. Sponsor noted that whitelisted relayers will mitigate this. Recommended fix: pass fillAmount to recordTrade and increment trades by fillAmount instead of 1."
+    },
+    {
+      "id": "F-202.8",
+      "title": "Single-step factory ownership transfer — wrong address permanently bricks the factory",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "TracerPerpetualsFactory constructor calls transferOwnership(_governance) immediately (L43). If an incorrect address is accidentally passed, there is no recovery mechanism — all onlyOwner() functions become permanently unusable (deployer setters, setApproved). The factory must be redeployed, all markets must be redeployed and re-registered.",
+      "files": ["src/contracts/TracerPerpetualsFactory.sol:32-44"],
+      "cwe": "CWE-289",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as M-43. Recommended fix: implement two-step ownership transfer with a pendingOwner and an acceptOwnership() call."
+    },
+    {
+      "id": "F-202.9",
+      "title": "Flash loan can zero insurance funding rate — traders skip insurance contributions",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "Insurance.getPoolFundingRate() returns 0 if poolHoldings >= poolTarget. An attacker can flash-loan a large deposit into the insurance pool just before a trade triggers updateFundingRate (which is called once per hour boundary in recordTrade). The pool appears overfunded, the insurance rate becomes 0 for that period, and the attacker withdraws after. By repeating this on every hour boundary, traders avoid insurance contributions entirely. The attack cost is flash loan fees + gas, which may be less than the cumulative insurance contributions avoided.",
+      "files": ["src/contracts/Insurance.sol:204-226", "src/contracts/Pricing.sol:141-168"],
+      "cwe": "CWE-841",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor as M-30 (disputed severity, judge confirmed Medium). Recommended fix: implement a timelock on insurance withdrawals, or use a snapshot-based funding rate that cannot be manipulated by same-block deposits."
+    },
+    {
+      "id": "F-202.10",
+      "title": "InsurancePoolToken.burnFrom is onlyOwner but Insurance contract is not owner — withdrawals revert",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "InsurancePoolToken inherits Ownable and marks burnFrom as onlyOwner(). However, the Insurance contract (which calls poolToken.burnFrom(msg.sender, amount) during withdrawal) is deployed by InsuranceDeployerV1 and is not set as the owner of the token. The token's owner after deployment is the deployer address. Therefore, every withdrawal call will revert because msg.sender (the Insurance contract) is not the owner. User funds in the insurance pool become permanently locked.",
+      "files": ["src/contracts/InsurancePoolToken.sol:14-18", "src/contracts/Insurance.sol:96", "src/contracts/deployers/InsuranceDeployerV1.sol:11-13"],
+      "cwe": "CWE-269",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Not explicitly in audit report but derivable from code. This is a critical access control mismatch. Recommended fix: transfer ownership of InsurancePoolToken to the Insurance contract after deployment, or change burnFrom to be callable by the token holder (standard ERC20 burnFrom pattern)."
+    },
+    {
+      "id": "F-202.11",
+      "title": "ERC20 transfer/transferFrom return values unchecked — free deposits possible",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Multiple contracts call IERC20.transfer() and transferFrom() without checking return values. Some ERC20 tokens (e.g. USDT on certain chains) do not revert on failure but return false. In TracerPerpetualSwaps.deposit() and Insurance.deposit(), if transferFrom returns false, the transaction does not revert, but the user is credited the full deposit amount. The user receives tokens they did not pay for. Same issue in withdrawFees, withdraw, SafetyWithdraw.withdrawERC20Token, and Liquidation.claimEscrow.",
+      "files": [
+        "src/contracts/TracerPerpetualSwaps.sol:151",
+        "src/contracts/Insurance.sol:51",
+        "src/contracts/TracerPerpetualSwaps.sol:203",
+        "src/contracts/TracerPerpetualSwaps.sol:514",
+        "src/contracts/Insurance.sol:97",
+        "src/contracts/lib/SafetyWithdraw.sol:13",
+        "src/contracts/Liquidation.sol:118"
+      ],
+      "cwe": "CWE-252",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed as M-115 (multiple duplicates: L-111, L-134, M-13, M-32, M-54, M-97, M-98). Recommended fix: wrap all ERC20 transfers with require(success) or use OpenZeppelin SafeERC20."
+    },
+    {
+      "id": "F-202.12",
+      "title": "LibMath.abs() overflows on type(int256).min — silent failure",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "LibMath.abs() computes `x > 0 ? x : -1 * x`. When x = type(int256).min (-2^255), -1 * x overflows in Solidity 0.8 because -2^255 is not representable as a positive int256. The function reverts with a generic overflow error that provides no context about which function or value caused it, making debugging difficult.",
+      "files": ["src/contracts/lib/LibMath.sol:12-13"],
+      "cwe": "CWE-190",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed as L-88. In practice, margin values rarely reach -2^255, but the function is used in margin/notional calculations. Recommended fix: handle the edge case explicitly with a require or custom error message."
+    }
+  ],
+  "links": [
+    {"src": "S-202.1", "dst": "F-202.3", "kind": "in-project", "note": "applyTrade in LibBalances is the exact function with the fee-sign bug; TracerPerpetualSwaps calls it at L316-317"},
+    {"src": "S-202.1", "dst": "F-202.4", "kind": "in-project", "note": "SafetyWithdraw is inherited by TracerPerpetualSwaps (L20), enabling owner rug via withdrawERC20Token"},
+    {"src": "S-202.1", "dst": "F-202.8", "kind": "in-project", "note": "TracerPerpetualsFactory owns the market ecosystem; wrong governance address in constructor L43 bricks all owner functions"},
+    {"src": "S-202.1", "dst": "F-202.11", "kind": "in-project", "note": "TracerPerpetualSwaps.deposit (L151) and withdraw (L203) both have unchecked ERC20 return values"},
+    {"src": "S-202.2", "dst": "F-202.1", "kind": "in-project", "note": "Pricing.updateFundingRate (L141-169) contains the index-off-by-one bug; TracerPerpetualSwaps.settle reads corrupted funding rates"},
+    {"src": "S-202.2", "dst": "F-202.7", "kind": "in-project", "note": "Pricing.recordTrade (L69) increments trade count by 1 regardless of fillAmount, enabling TWAP manipulation"},
+    {"src": "S-202.2", "dst": "F-202.9", "kind": "in-project", "note": "Insurance.getPoolFundingRate (L204) returns 0 when pool appears overfunded via flash loan; Pricing.updateFundingRate reads this rate"},
+    {"src": "S-202.3", "dst": "F-202.2", "kind": "in-project", "note": "Liquidation.calcUnitsSold (L273) has no duplicate-order check; combined with claimReceipt enables insurance drain"},
+    {"src": "S-202.3", "dst": "F-202.11", "kind": "in-project", "note": "Liquidation.claimEscrow (L118) calls tracer.updateAccountsOnClaim which may not revert on failed ERC20 transfer"},
+    {"src": "S-202.4", "dst": "F-202.9", "kind": "in-project", "note": "Insurance.getPoolFundingRate is the flash loan target; drainPool is the mechanism for insurance coverage during liquidation"},
+    {"src": "S-202.4", "dst": "F-202.10", "kind": "in-project", "note": "Insurance.withdraw calls InsurancePoolToken.burnFrom which requires owner; Insurance is not the token owner, causing DoS on all withdrawals"},
+    {"src": "S-202.4", "dst": "F-202.11", "kind": "in-project", "note": "Insurance.deposit (L51) and Insurance.withdraw (L97) both have unchecked ERC20 return values"},
+    {"src": "S-202.5", "dst": "F-202.7", "kind": "in-project", "note": "Trader.executeTrade calls Pricing.recordTrade (indirectly via matchOrders -> TracerPerpetualSwaps.matchOrders L280) for each fill, populating the manipulable TWAP"},
+    {"src": "S-202.5", "dst": "F-202.6", "kind": "in-project", "note": "Oracle.sol setPrice is completely public; if used as the pricing oracle, fairPrice becomes attacker-controllable"},
+    {"src": "S-202.6", "dst": "F-202.8", "kind": "in-project", "note": "TracerPerpetualsFactory constructor (L43) does single-step transferOwnership(_governance)"}
+  ]
+}

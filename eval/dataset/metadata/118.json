@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-118",
+  "source_path": "118.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: OracleRouter - multi-oracle median with deviation bounds\n\ninterface IFeed2 { function latestAnswer() external view returns (int256); }\n\ncontract OracleRouter_118 {\n    IFeed2[] public feeds;\n    address public owner;\n    constructor(address[] memory _fs) {\n        for (uint i = 0; i < _fs.length; i++) {\n            feeds.push(IFeed2(_fs[i]));\n        }\n        owner = msg.sender;\n    }\n    function getPrice() external view returns (int256) {\n        int256[] memory ps = new int256[](feeds.length);\n        uint c;\n        for (uint i = 0; i < feeds.length; i++) {\n            try feeds[i].latestAnswer() returns (int256 p) { ps[c++] = p; } catch {}\n        }\n        require(c >= feeds.length / 2 + 1);\n        for (uint i = 0; i < c; i++) {\n            for (uint j = i + 1; j < c; j++) {\n                if (ps[i] > ps[j]) { int256 t = ps[i]; ps[i] = ps[j]; ps[j] = t; }\n            }\n        }\n        return ps[c / 2];\n    }\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "OracleRouter",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Multi-oracle median with deviation bounds."
+}

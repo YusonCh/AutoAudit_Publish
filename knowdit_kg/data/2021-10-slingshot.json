@@ -1,0 +1,365 @@
+{
+  "_trace": {
+    "project": "2021-10-slingshot",
+    "audit_date": "2021-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/Slingshot.sol", "lines": 181, "purpose": "Main entry-point contract; orchestrates multi-hop DEX trades, slippage validation, token wrapping, fund routing"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/Executioner.sol", "lines": 71, "purpose": "Isolated fund holder and delegatecall executor for module swaps; Ownable gate on all state-changing functions"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/ApprovalHandler.sol", "lines": 43, "purpose": "Access-controlled ERC20 transfer relay for pulling user tokens; uses AccessControl SLINGSHOT_CONTRACT_ROLE"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/ModuleRegistry.sol", "lines": 75, "purpose": "Admin-managed registry of approved DEX modules; verifies module via slingshotPing() call"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/Adminable.sol", "lines": 23, "purpose": "Abstract AccessControl-based admin role mixin; defines SLINGSHOT_ADMIN_ROLE and onlyAdmin modifier"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/interface/SlingshotI.sol", "lines": 10, "purpose": "Core interface defining TradeFormat struct (moduleAddress + encodedCalldata)"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/interface/IWrappedNATIVE.sol", "lines": 10, "purpose": "WETH-style wrapper interface (deposit/withdraw) for native token bridging"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/lib/LibERC20Token.sol", "lines": 34, "purpose": "ERC20 approval utility using safeIncreaseAllowance; used by all DEX modules"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/lib/ConcatStrings.sol", "lines": 34, "purpose": "String/number concatenation for error messages; used in Executioner swap-failure revert"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/ISlingshotModule.sol", "lines": 12, "purpose": "Abstract module base contract with slingshotPing() guard used by ModuleRegistry"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/IUniswapModule.sol", "lines": 48, "purpose": "Uniswap V2 router adapter; base for UniswapModule and SushiSwapModule; implements tradeAll pattern"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/UniswapModule.sol", "lines": 12, "purpose": "Uniswap V2 router wrapper (router: 0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D)"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/SushiSwapModule.sol", "lines": 12, "purpose": "SushiSwap router wrapper (router: 0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F)"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/CurveModule.sol", "lines": 61, "purpose": "Curve Finance pool adapter; slippage param set to 1 (dangerous); supports exchange and exchange_underlying"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/BalancerModule.sol", "lines": 58, "purpose": "Balancer V1 pool adapter; slippage minAmountOut set to 1 (dangerous)"},
+      {"path": "c4_data/contracts/2021-10-slingshot/src/contracts/module/BalancerV2ModuleMatic.sol", "lines": 71, "purpose": "Balancer V2 vault adapter (hardcoded vault 0xBA12222222228d8Ba445958a75a0704d566BF2C8); slippage limit set to 1"}
+    ],
+    "key_architecture_observations": [
+      "Slingshot.sol delegates ALL swap logic to Executioner via Slingshot.executeTrades (line 84), while Executioner delegates again to module contracts via delegatecall (Executioner.sol line 36): address(this) in module context resolves to Executioner, NOT Slingshot. This means msg.sender inside modules is Executioner, enabling IERC20(address(this)).balanceOf to read Executioner's balance.",
+      "Slingshot holds NO token balance during normal operation (Slingshot.sol lines 143-151): for native token it deposits WETH into Executioner immediately; for ERC20 it pulls user tokens directly into Executioner via ApprovalHandler.transferFrom. Executioner therefore holds all funds throughout the trade sequence.",
+      "Slingshot is the sole owner of Executioner (Executioner.sol extends Ownable, constructor onlyOwner sets msg.sender = Slingshot at deployment). No function on Executioner is callable by EOA or other contracts — all require onlyOwner.",
+      "CurveModule, BalancerModule, and BalancerV2ModuleMatic each hardcode min slippage to 1 (CurveModule.sol lines 58-59, BalancerModule.sol line 54, BalancerV2ModuleMatic.sol line 67), making per-hop slippage protection in these modules effectively nonexistent. The only end-to-end slippage check is finalAmountMin in Slingshot.sol line 93.",
+      "BalancerV2ModuleMatic passes block.timestamp as deadline (line 68), meaning trades never expire — MEV/sandwich attacks can be delayed indefinitely with no downside for the attacker."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-211.1",
+      "name": "Slingshot DEX Aggregator",
+      "category": "Dexes",
+      "definition": "A multi-hop DEX aggregation protocol that routes user trades through multiple decentralized exchanges (Uniswap V2, SushiSwap, Curve, Balancer V1/V2) in a single atomic transaction, using a modular architecture where the main contract delegates execution to registered module contracts via delegatecall.",
+      "description": "Slingshot is the primary entry-point contract. It accepts user funds, orchestrates atomic multi-hop trades by delegating swap logic to registered DEX modules via Executioner, validates end-to-end slippage via finalAmountMin, and returns tokens to the user. The backend provides encoded calldata for each hop (module address + encoded params). The protocol supports native token (ETH/MATIC) via WETH wrapping, and uses an ApprovalHandler for pulling ERC20 tokens from users with fine-grained AccessControl roles (SLINGSHOT_CONTRACT_ROLE). Module registration is admin-controlled through ModuleRegistry.",
+      "files": [
+        "src/contracts/Slingshot.sol",
+        "src/contracts/Executioner.sol",
+        "src/contracts/ApprovalHandler.sol",
+        "src/contracts/ModuleRegistry.sol",
+        "src/contracts/Adminable.sol"
+      ],
+      "purpose": "Enables users to perform atomic, slippage-protected cross-DEX trades with multi-hop routing in a single transaction, aggregated through a modular registry pattern.",
+      "key_functions": [
+        "Slingshot.executeTrades(fromToken, toToken, fromAmount, trades[], finalAmountMin) — main entry; validates modules, pulls funds, executes trades via Executioner, checks slippage, returns tokens to user (Slingshot.sol:65-99)",
+        "Executioner.executeTrades(trades[]) — delegates to each module via delegatecall; Ownable-only (Executioner.sol:33-39)",
+        "ApprovalHandler.transferFrom(fromToken, sender, to, amount) — ERC20 pull; onlySlingshot modifier (ApprovalHandler.sol:37-42)",
+        "ModuleRegistry.registerSwapModule(_moduleAddress) — admin-only; verifies slingshotPing() before adding (ModuleRegistry.sol:36-42)",
+        "Slingshot._transferFromOrWrap() — branches on nativeToken vs ERC20 path; deposits WETH and sends to Executioner (Slingshot.sol:143-152)",
+        "Executioner.sendFunds(token, to, amount) — Ownable-only; unwraps WETH for native token; transfers ERC20 (Executioner.sol:60-67)"
+      ],
+      "invariants": [
+        "Executioner holds all user funds during trade execution (no intermediate balances in Slingshot)",
+        "Only admin-designated modules (via ModuleRegistry) can be used in trade execution",
+        "Output amount must meet finalAmountMin or the entire transaction reverts",
+        "Slingshot is the only Owner of Executioner; no external actor can call Executioner state-changing functions",
+        "SLINGSHOT_CONTRACT_ROLE is required to pull user tokens via ApprovalHandler"
+      ],
+      "external_calls": [
+        "IWrappedNATIVE.deposit() — wraps native token into WETH (Slingshot.sol:147)",
+        "IWrappedNATIVE.withdraw() — unwraps WETH back to native token (Executioner.sol:62)",
+        "IUniswapV2Router02.swapExactTokensForTokensSupportingFeeOnTransferTokens() — Uniswap V2 / SushiSwap swaps (IUniswapModule.sol:40-46)",
+        "ICurvePool.exchange() / exchange_underlying() — Curve Finance swaps (CurveModule.sol:58-59)",
+        "IBalancerPool.swapExactAmountIn() — Balancer V1 swaps (BalancerModule.sol:50-56)",
+        "IBalancerVault.swap() — Balancer V2 swaps (BalancerV2ModuleMatic.sol:64-69)"
+      ]
+    },
+    {
+      "id": "S-211.2",
+      "name": "Executioner Fund Isolation Pattern",
+      "category": "Dexes",
+      "definition": "A separate Ownable contract that serves as the isolated vault holding all user funds and executing delegatecall-based module swaps, creating a security boundary between the public-facing Slingshot entry point and the actual swap execution logic.",
+      "description": "Executioner is deployed as a unique contract during Slingshot construction. It holds the immutable nativeToken and wrappedNativeToken addresses. All ERC20 token balances and WETH arrive here before, during, and after swap execution. The onlyOwner modifier gates executeTrades(), sendFunds(), and rescueTokens(). Modules executed via delegatecall operate within Executioner's context (address(this) == Executioner), so token approvals and balance reads work correctly. This design isolates fund custody from Slingshot's more complex logic.",
+      "files": [
+        "src/contracts/Executioner.sol",
+        "src/contracts/Slingshot.sol"
+      ],
+      "purpose": "Provides fund isolation: all funds flow through Executioner, which is Ownable-gated. Slingshot cannot directly access funds but controls Executioner as its sole owner. This limits blast radius of Slingshot vulnerabilities.",
+      "key_functions": [
+        "Executioner.executeTrades(trades[]) — Ownable; loops trades and delegatecalls each module (Executioner.sol:33-39)",
+        "Executioner.sendFunds(token, to, amount) — Ownable; unwraps WETH for native; transfers ERC20 (Executioner.sol:60-67)",
+        "Executioner.rescueTokens(token, to, amount) — Ownable; admin emergency fund recovery (Executioner.sol:47-54)"
+      ],
+      "invariants": [
+        "Executioner.-owner() == address(Slingshot) for the lifetime of the contracts",
+        "Only Executioner can hold ERC20 and native token balances during trade lifecycle",
+        "No function on Executioner is publicly callable without being Slingshot"
+      ],
+      "external_calls": [
+        "IWrappedNATIVE.withdraw() — unwraps WETH (Executioner.sol:62)",
+        "IERC20.transfer() — sends ERC20 out of Executioner (Executioner.sol:52, 66)",
+        "Module delegatecall targets — arbitrary DEX swap logic (Executioner.sol:36)"
+      ]
+    },
+    {
+      "id": "S-211.3",
+      "name": "Module Registry and Modular DEX Adapter Pattern",
+      "category": "Dexes",
+      "definition": "A modular adapter pattern where each DEX (Uniswap V2, SushiSwap, Curve, Balancer V1/V2) has its own module contract implementing a standard swap interface, registered in ModuleRegistry and invoked via delegatecall from Executioner. The slingshotPing() function serves as a module authenticity check.",
+      "description": "Slingshot's module system allows adding new DEX support without modifying core contracts. Each module implements the swap() function signature expected by IUniswapModule or ISlingshotModule. Modules use address(this) inside delegatecall context to reference Executioner's balances. Module registration requires admin privileges and a successful slingshotPing() call. UniswapModule and SushiSwapModule inherit IUniswapModule which implements the full swap logic (using LibERC20Token.approveIfBelow for approvals and IUniswapV2Router02). CurveModule, BalancerModule, and BalancerV2ModuleMatic each implement custom swap logic with fixed slippage values of 1.",
+      "files": [
+        "src/contracts/module/ISlingshotModule.sol",
+        "src/contracts/module/IUniswapModule.sol",
+        "src/contracts/module/UniswapModule.sol",
+        "src/contracts/module/SushiSwapModule.sol",
+        "src/contracts/module/CurveModule.sol",
+        "src/contracts/module/BalancerModule.sol",
+        "src/contracts/module/BalancerV2ModuleMatic.sol",
+        "src/contracts/ModuleRegistry.sol"
+      ],
+      "purpose": "Allows extensible, upgradeable DEX support. Adding a new DEX means deploying a new module and registering it — no changes to Slingshot, Executioner, or ApprovalHandler required.",
+      "key_functions": [
+        "IUniswapModule.swap(amount, path[], tradeAll) — routes through V2 router; supports fee-on-transfer tokens (IUniswapModule.sol:23-47)",
+        "CurveModule.swap(curvePool, iToken, jToken, i, j, dx, tradeAll, underlyingTokens) — Curve exchange with underlying support (CurveModule.sol:41-60)",
+        "BalancerModule.swap(pool, tokenIn, tokenOut, totalAmountIn, tradeAll) — Balancer V1 swapExactAmountIn (BalancerModule.sol:37-57)",
+        "BalancerV2ModuleMatic.swap(poolId, tokenIn, tokenOut, totalAmountIn, tradeAll) — Balancer V2 vault (BalancerV2ModuleMatic.sol:43-70)",
+        "ModuleRegistry.registerSwapModule(_moduleAddress) — admin-only; calls slingshotPing() (ModuleRegistry.sol:36-42)"
+      ],
+      "invariants": [
+        "Only admin-registered modules are usable in trades (ModuleRegistry.isModule check in Slingshot.sol:78)",
+        "All modules must return true from slingshotPing() to be registered",
+        "Module swap operates in Executioner's context via delegatecall"
+      ],
+      "external_calls": [
+        "IUniswapV2Router02 — Uniswap/SushiSwap routers",
+        "ICurvePool.exchange / exchange_underlying — Curve pools",
+        "IBalancerPool.swapExactAmountIn — Balancer V1",
+        "IBalancerVault.swap — Balancer V2"
+      ]
+    },
+    {
+      "id": "S-211.4",
+      "name": "AccessControl Role-Based Permissioning",
+      "category": "Services",
+      "definition": "Slingshot uses OpenZeppelin's AccessControl for two distinct roles: SLINGSHOT_ADMIN_ROLE (full protocol governance) and SLINGSHOT_CONTRACT_ROLE (permissioned contracts allowed to pull user tokens). Adminable provides the admin role; ApprovalHandler enforces the contract role.",
+      "description": "Adminable defines SLINGSHOT_ADMIN_ROLE with _setupAdmin which sets the admin as its own role admin (self-referential role admin). This allows the admin to directly grant/revoke the admin role to others. ApprovalHandler defines SLINGSHOT_CONTRACT_ROLE and grants the Slingshot contract this role, enabling ApprovalHandler.transferFrom() to work. The SLINGSHOT_CONTRACT_ROLE is set up so that SLINGSHOT_ADMIN_ROLE is its own admin, meaning the admin can grant/revoke this role as well.",
+      "files": [
+        "src/contracts/Adminable.sol",
+        "src/contracts/ApprovalHandler.sol"
+      ],
+      "purpose": "Separates protocol administration (deployer/admin can update module registry, rescue funds) from the operational role of pulling user tokens (Slingshot contract only).",
+      "key_functions": [
+        "Adminable._setupAdmin(_admin) — sets self-referential role admin (Adminable.sol:19-22)",
+        "ApprovalHandler.grantSlingshot(_slingshot) — anyone can grant SLINGSHOT_CONTRACT_ROLE (ApprovalHandler.sol:33-35)",
+        "ApprovalHandler.transferFrom(fromToken, sender, to, amount) — onlySlingshot; pulls tokens (ApprovalHandler.sol:37-42)",
+        "Slingshot.setModuleRegistry / setApprovalHandler — onlyAdmin; updates core dependencies (Slingshot.sol:103-114)"
+      ],
+      "invariants": [
+        "Only accounts with SLINGSHOT_ADMIN_ROLE can call onlyAdmin functions",
+        "Only accounts with SLINGSHOT_CONTRACT_ROLE can call ApprovalHandler.transferFrom",
+        "Admin can update moduleRegistry and approvalHandler addresses at any time"
+      ],
+      "external_calls": [
+        "AccessControl.hasRole() — checked by onlyAdmin and onlySlingshot modifiers",
+        "AccessControl.grantRole() / revokeRole() — used by grantSlingshot and set functions"
+      ]
+    },
+    {
+      "id": "S-211.5",
+      "name": "Native Token WETH Wrapping/Unwrapping",
+      "category": "Dexes",
+      "definition": "Slingshot transparently handles native token (ETH/MATIC) by wrapping it into WETH upon deposit and unwrapping back to native token when delivering funds to the user, using IWrappedNATIVE interface.",
+      "description": "Native token handling is a core design concern. Slingshot stores nativeToken (the actual chain native coin address used as a sentinel) and wrappedNativeToken (the WETH/WMATIC contract). When fromToken is nativeToken, _transferFromOrWrap deposits msg.value as WETH and transfers it to Executioner. When toToken is nativeToken, _getTokenBalance reads Executioner's WETH balance and sendFunds unwraps WETH before sending native ETH via .call{value:}(Slingshot.sol:169-178). Executioner also has a receive() function and can hold native tokens for rescue scenarios.",
+      "files": [
+        "src/contracts/Slingshot.sol",
+        "src/contracts/Executioner.sol",
+        "src/contracts/interface/IWrappedNATIVE.sol"
+      ],
+      "purpose": "Provides seamless UX for native token trading: users send ETH/MATIC, the protocol wraps internally, executes trades, then unwraps for the final output — all transparently.",
+      "key_functions": [
+        "Slingshot._transferFromOrWrap() — branches on native vs ERC20; deposits WETH (Slingshot.sol:143-152)",
+        "Executioner.sendFunds() — Ownable; unwraps WETH and sends native (Executioner.sol:60-67)",
+        "Slingshot._sendFunds() — unwraps and .call transfers native to user (Slingshot.sol:169-178)",
+        "IWrappedNATIVE.deposit() / withdraw() — standard WETH interface (IWrappedNATIVE.sol:8-9)"
+      ],
+      "invariants": [
+        "Native token balance of Executioner is always equal to the WETH held (1:1 wrapped)",
+        "When delivering native token output, exactly amount wei is transferred to recipient",
+        "Slingshot._getTokenBalance(nativeToken) returns Executioner's WETH balance, not native balance"
+      ],
+      "external_calls": [
+        "IWrappedNATIVE.deposit() — ETH -> WETH wrapping (Slingshot.sol:147)",
+        "IWrappedNATIVE.withdraw() — WETH -> ETH unwrapping (Slingshot.sol:172, Executioner.sol:62)",
+        "to.call{value: amount}(\"\") — native ETH transfer (Slingshot.sol:173, Executioner.sol:63)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-211.1",
+      "title": "All DEX Modules Bypass Per-Hop Slippage Protection by Hardcoding Minimum Output to 1",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "CurveModule, BalancerModule, and BalancerV2ModuleMatic all pass slippage parameters of 1 (or effectively 1 via uint256.max for maxPrice) directly to their respective DEX contracts. This means MEV attackers can sandwich trade modules with zero economic risk, extracting all slippage from users. The only protection is the finalAmountMin check in Slingshot.sol:93, but for multi-hop routes the slippage accumulates at each hop — an attacker can manipulate prices at intermediate hops.",
+      "files": [
+        "src/contracts/module/CurveModule.sol",
+        "src/contracts/module/BalancerModule.sol",
+        "src/contracts/module/BalancerV2ModuleMatic.sol",
+        "src/contracts/Slingshot.sol"
+      ],
+      "cwe": "CWE-1204",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "CurveModule.sol lines 58-59: min_dy=uint256(1) for both exchange and exchange_underlying. BalancerModule.sol line 54: minAmountOut=1, maxPrice=type(uint256).max. BalancerV2ModuleMatic.sol line 67: limit=1. While Slingshot.sol:93 checks finalOutputAmount >= finalAmountMin, a multi-hop route with manipulated intermediate prices can result in finalAmountMin being met while still suffering significant slippage at each hop."
+    },
+    {
+      "id": "F-211.2",
+      "title": "BalancerV2ModuleMatic Uses block.timestamp as Swap Deadline, Allowing Indefinite MEV Delay",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "BalancerV2ModuleMatic passes block.timestamp as the deadline parameter to IBalancerVault.swap() (line 68). Since block.timestamp is always <= the current block time at execution, the deadline never binds — the transaction can be included in any future block with no revert risk. This means a malicious validator or MEV bot can hold and delay the user's transaction indefinitely, sandwiching it when favorable.",
+      "files": [
+        "src/contracts/module/BalancerV2ModuleMatic.sol",
+        "src/contracts/Slingshot.sol"
+      ],
+      "cwe": "CWE-1204",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "BalancerV2ModuleMatic.sol:68 passes block.timestamp directly. Recommended fix: require(block.timestamp <= deadline, \"deadline passed\") or accept deadline as a parameter from the backend calldata. UniswapModule and SushiSwapModule also pass block.timestamp (IUniswapModule.sol:45), with the same issue."
+    },
+    {
+      "id": "F-211.3",
+      "title": "ApprovalHandler.grantSlingshot() Has No Access Control, Allowing Anyone to Add Malicious Contracts as SLINGSHOT Contract Role",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "ApprovalHandler.grantSlingshot() (line 33-35) has no onlyAdmin or onlySlingshot modifier. While grantRole() internally checks that msg.sender has the admin role for SLINGSHOT_CONTRACT_ROLE (AccessControl default), this means any admin account (e.g., a multi-sig wallet with admin rights) can call this function from any address. More critically, anyone can call it — but it only succeeds if msg.sender is already an admin of SLINGSHOT_CONTRACT_ROLE. The real risk is that the SLINGSHOT_ADMIN_ROLE is its own role admin (Adminable.sol:20), so any admin can grant the SLINGSHOT_CONTRACT_ROLE to a malicious contract, which could then call ApprovalHandler.transferFrom() to drain user approvals.",
+      "files": [
+        "src/contracts/ApprovalHandler.sol",
+        "src/contracts/Adminable.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SCW03",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "ApprovalHandler.sol:33-35: function grantSlingshot(address _slingshot) external { grantRole(SLINGSHOT_CONTRACT_ROLE, _slingshot); }. The external visibility without a modifier means any address can invoke it. If an admin address is compromised or if the role admin setup is misunderstood, a malicious contract could be granted the SLINGSHOT_CONTRACT_ROLE, enabling it to call transferFrom() to move tokens out of any user who has approved ApprovalHandler. Recommended: add onlyAdmin or restrict to Slingshot-only."
+    },
+    {
+      "id": "F-211.4",
+      "title": "Module Contract Selfdestruct Can Bypass ModuleRegistry.isModule Whitelist",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Slingshot.sol:78 checks moduleRegistry.isModule(trades[i].moduleAddress) to whitelist modules. However, if a module contract is deployed, registered, and later self-destructed, its address remains in modulesIndex as true. A new contract deployed to the same address with different (malicious) code would still pass the isModule check, since modulesIndex is just a simple mapping from address to bool with no bytecode verification or EIP-1967 implementation pattern.",
+      "files": [
+        "src/contracts/ModuleRegistry.sol",
+        "src/contracts/Slingshot.sol"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "ModuleRegistry.sol:40: modulesIndex[_moduleAddress] = true — no verification that the code at the address matches the expected module interface. An admin who self-destructs and redeploys a module at a different address is the intended flow, but the old address with true in modulesIndex is not automatically cleared. If the old address is reused, the whitelist becomes unreliable. Recommended: store keccak256 of module code or use EIP-1967 implementation pattern."
+    },
+    {
+      "id": "F-211.5",
+      "title": "Slingshot.executeTrades Allows fromAmount=0 for Non-Native Tokens, Bricking Trades",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "Slingshot.sol:74 requires finalAmountMin > 0 and trades.length > 0, but does NOT require fromAmount > 0. For ERC20 tokens, if fromAmount is 0, ApprovalHandler.transferFrom will attempt to transfer 0 tokens (a no-op), the Executioner executes 0-amount swaps through modules, and finalOutputAmount will be 0. Since finalAmountMin > 0, the transaction will revert at line 93. However, the wasted gas and confusing error message ('result is lower than required min') when fromAmount was intended to be nonzero is a UX and potential griefing issue. The native token path has additional validation: line 146 requires msg.value == amount, so if fromAmount=0 but msg.value > 0, it also reverts.",
+      "files": [
+        "src/contracts/Slingshot.sol"
+      ],
+      "cwe": "CWE-189",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "Slingshot.sol:65-76: missing fromAmount > 0 guard. If fromAmount=0 for ERC20 trades, Executioner does 0-amount swaps (gas wasted) and reverts at line 93 with misleading message. Recommended: require(fromAmount > 0, 'Slingshot: fromAmount is zero')."
+    },
+    {
+      "id": "F-211.6",
+      "title": "BalancerV2ModuleMatic Always Uses GIVEN_IN Swaps, Incompatible with GIVEN_OUT Use Cases",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "BalancerV2ModuleMatic hardcodes SwapKind.GIVEN_IN (line 57), meaning it always specifies the exact input amount. If the backend sends a GIVEN_OUT intent (specifying desired output), this module will fail or produce incorrect results. This is a functional limitation rather than a security issue, but it means Balancer V2 module cannot serve all trade strategies.",
+      "files": [
+        "src/contracts/module/BalancerV2ModuleMatic.sol"
+      ],
+      "cwe": "CWE-703",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "BalancerV2ModuleMatic.sol:57 hardcodes SwapKind.GIVEN_IN. If the trade format intended a GIVEN_OUT swap (common in some routing algorithms), it would be silently misinterpreted as GIVEN_IN with the amount parameter meaning something different."
+    },
+    {
+      "id": "F-211.7",
+      "title": "CurveModule Ignores Return Value of ERC20 approveIfBelow on Some Tokens",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "LibERC20Token.approveIfBelow uses safeIncreaseAllowance (not safeApprove), which means it cannot decrease an existing allowance to a lower value — it can only increase it. If a Curve pool already has a non-zero allowance that is greater than dx, approveIfBelow skips the approve call (line 18: if currentAllowance < amount). But if currentAllowance >= amount, the function does nothing even if the existing allowance is to a different spender (e.g., a previous pool address). This means tokens could be incorrectly routed to the wrong spender if module execution order changes.",
+      "files": [
+        "src/contracts/lib/LibERC20Token.sol",
+        "src/contracts/module/CurveModule.sol",
+        "src/contracts/module/BalancerModule.sol",
+        "src/contracts/module/BalancerV2ModuleMatic.sol"
+      ],
+      "cwe": "CWE-20",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "LibERC20Token.sol:15-32: safeIncreaseAllowance can only increase, not reset, an allowance. In multi-hop scenarios where different pools are used in sequence, if token A has existing allowance to pool B but is now being routed through pool C, the old allowance persists. However, since Executioner holds all tokens and each module call is fresh, this is contained. The comment at line 23 acknowledges the trade-off: 'when we add whitelisting for tokens and revoke super admin option for updating modules we can go for gas and change it to uint256.max'."
+    },
+    {
+      "id": "F-211.8",
+      "title": "Slingshot._getTokenBalance Returns Executioner's WETH Balance for nativeToken, Not Executioner's Native Balance",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "Slingshot._getTokenBalance (line 157-163) returns address(executioner).balance for nativeToken and IERC20(token).balanceOf(address(executioner)) for ERC20. This is correct for the wrap/unwrap flow, but if native tokens are sent directly to Executioner (e.g., via selfdestruct or direct transfer to EOAs that forward ETH), the native balance of Executioner would be non-zero but _getTokenBalance would not count it. The rescueTokensFromExecutioner function can recover these, but they would be invisible to the slippage check.",
+      "files": [
+        "src/contracts/Slingshot.sol",
+        "src/contracts/Executioner.sol"
+      ],
+      "cwe": "CWE-710",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "Slingshot.sol:157-163: if token == nativeToken returns address(executioner).balance, which is the ETH balance. But during normal execution, Executioner holds WETH not ETH. Native tokens sent directly to Executioner (via block rewards, selfdestruct, or other means) are invisible to the slippage check and would effectively be lost unless rescued by admin."
+    },
+    {
+      "id": "F-211.9",
+      "title": "No Reentrancy Guard on Executioner.executeTrades — Modules Could Reenter Slingshot",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "Slingshot.sol has nonReentrant on executeTrades (line 72), but Executioner.executeTrades (line 33) has no such guard. Since modules execute via delegatecall in Executioner's context, if a module's swap function calls back to Executioner.sendFunds (which is also onlyOwner), it would revert since the delegatecall context is still Executioner. However, a malicious module could call a different entry point on Executioner. While Executioner.sendFunds is onlyOwner and Executioner.executeTrades is onlyOwner, the delegatecall target could invoke Executioner.rescueTokens which is also onlyOwner — but msg.sender in that context is Slingshot (not the original user), so it would still revert. The architecture is safe by accident rather than by design.",
+      "files": [
+        "src/contracts/Executioner.sol",
+        "src/contracts/Slingshot.sol"
+      ],
+      "cwe": "CWE-367",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "Executioner.sol:33: no nonReentrant modifier on executeTrades. Module code (delegatecalled) could theoretically re-enter if it found a non-Ownable function on Executioner. Currently all Executioner functions are onlyOwner, so reentrancy risk is contained. But this is a fragile security property that depends on the complete list of Executioner functions remaining Owner-gated. Adding any new function to Executioner without nonReentrant would be dangerous."
+    },
+    {
+      "id": "F-211.10",
+      "title": "Slingshot.executeTrades Allows deprecated Parameter to Be Arbitrary, Creating Calldata Encoding Risk",
+      "severity": "Low",
+      "category": "Storage & Memory",
+      "summary": "Slingshot.executeTrades (line 65-71) has a 'depricated' (misspelled) parameter that is completely unused (line 73: depricated;). Since the function is external and the parameter is in the calldata ABI, an off-by-one encoding error in the backend's ABI serialization of the trades array could shift all parameters, causing trades to be decoded from the wrong calldata positions. The parameter being ignored masks potential encoding bugs in the backend.",
+      "files": [
+        "src/contracts/Slingshot.sol"
+      ],
+      "cwe": "CWE-173",
+      "owasp": "SCW0X",
+      "checker": "manual-review",
+      "status": "undisclosed",
+      "comments": "Slingshot.sol:65-73: the 'depricated' parameter (also misspelled — should be 'deprecated') accepts an address but line 73 simply references it to silence the compiler warning. Having a dead parameter in the middle of a complex multi-parameter external function increases ABI encoding fragility. If the backend misaligns calldata, all subsequent parameters (especially the trades array) could be misparsed."
+    }
+  ],
+  "links": [
+    {"src": "S-211.1", "dst": "F-211.1", "kind": "in-project", "note": "The tradeAll module pattern creates the architecture that F-211.1 exploits: modules individually set min slippage=1, bypassing per-hop protection that S-211.1's finalAmountMin cannot fully compensate for in multi-hop scenarios"},
+    {"src": "S-211.1", "dst": "F-211.2", "kind": "in-project", "note": "BalancerV2ModuleMatic is one of S-211.1's DEX adapters; its use of block.timestamp as deadline (F-211.2) means the atomic trade guarantee in S-211.1 is undermined by MEV extractable timing attacks"},
+    {"src": "S-211.3", "dst": "F-211.1", "kind": "in-project", "note": "The module registry pattern (S-211.3) verifies modules via slingshotPing() but does NOT verify per-hop slippage parameters; CurveModule and BalancerModule each set min output to 1 (F-211.1) despite being registered modules"},
+    {"src": "S-211.4", "dst": "F-211.3", "kind": "in-project", "note": "F-211.3 exploits the SLINGSHOT_CONTRACT_ROLE granted by the AccessControl system defined in S-211.4; ApprovalHandler.grantSlingshot with no access control allows granting the contract role to arbitrary addresses"},
+    {"src": "S-211.3", "dst": "F-211.4", "kind": "in-project", "note": "The ModuleRegistry (S-211.3) stores modulesIndex[bool] with no bytecode verification; F-211.4 shows how a selfdestruct-and-redeploy attack can bypass the whitelist without any admin action"},
+    {"src": "S-211.5", "dst": "F-211.8", "kind": "in-project", "note": "The WETH wrapping/unwrapping mechanism in S-211.5 uses address(executioner).balance for native token balance checks (Slingshot.sol:157-159); F-211.8 identifies the edge case where native tokens sent directly to Executioner are invisible to this balance check"},
+    {"src": "S-211.2", "dst": "F-211.9", "kind": "in-project", "note": "The Executioner isolation pattern (S-211.2) provides fund safety because all functions are onlyOwner; F-211.9 notes that the lack of nonReentrant on Executioner.executeTrades makes this safety property fragile to future code changes"},
+    {"src": "S-211.1", "dst": "F-211.5", "kind": "in-project", "note": "Slingshot.executeTrades is the main entry (S-211.1); F-211.5 shows that fromAmount=0 is not explicitly rejected, causing misleading reverts after gas-wasting 0-amount swap execution"},
+    {"src": "S-211.3", "dst": "F-211.6", "kind": "in-project", "note": "BalancerV2ModuleMatic (S-211.3) hardcodes SwapKind.GIVEN_IN; F-211.6 shows this prevents the Balancer V2 module from handling GIVEN_OUT trade intents that the rest of S-211.1's architecture supports"},
+    {"src": "S-211.3", "dst": "F-211.7", "kind": "in-project", "note": "LibERC20Token used by all module adapters (S-211.3) uses safeIncreaseAllowance which cannot decrease existing allowances; F-211.7 describes edge cases in cross-pool token routing where stale allowances could route tokens to wrong spenders"}
+  ]
+}

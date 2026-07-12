@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-096",
+  "source_path": "096.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.17;\n// Archetype: DiamondProxy\n// Vulnerability: storage_collision - facet upgrade without storage layout check\n\ncontract DiamondProxy_storage_collision_096 {\n    mapping(bytes4 => address) public facets;\n    // [VULN]: no storage layout verification when adding facets\n    function addFacet(bytes4 selector, address facet) external {\n        facets[selector] = facet;\n    }\n    fallback() external payable {\n        address f = facets[msg.sig];\n        require(f != address(0));\n        assembly {\n            calldatacopy(0, 0, calldatasize())\n            let r := delegatecall(gas(), f, 0, calldatasize(), 0, 0)\n            returndatacopy(0, 0, returndatasize())\n            switch r\n            case 0 { revert(0, returndatasize()) }\n            default { return(0, returndatasize()) }\n        }\n    }\n}",
+  "solidity_version": "^0.8.17",
+  "vulnerabilities": [
+    {
+      "vuln_type": "storage_collision",
+      "severity": "critical",
+      "cwe_id": "CWE-841",
+      "description": "Facet upgrade without storage layout check",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "DiamondProxy",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Facet upgrade without storage layout check."
+}

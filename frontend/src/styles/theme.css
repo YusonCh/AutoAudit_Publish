@@ -1,0 +1,42 @@
+:root {
+  --color-primary: #4299e1;
+  --color-primary-dark: #667eea;
+  --color-bg: #f7fafc;
+  --color-card: #ffffff;
+  --color-text: #2d3748;
+  --color-text-muted: #718096;
+
+  /* Variables used by inline styles on Generation/Fix pages. */
+  --brand-light: #4299E1;
+  --brand-dark: #667EEA;
+  --text-primary: #2D3748;
+  --text-secondary: #718096;
+  --bg-secondary: #FFFFFF;
+  --bg-primary: #F7FAFC;
+  --surface: #FFFFFF;
+  --border: #E2E8F0;
+  --danger: #F56565;
+  --danger-bg: rgba(245, 101, 101, 0.1);
+  --warning: #ED8936;
+  --success: #38A169;
+}
+.dark {
+  --color-primary: #667eea;
+  --color-bg: #1a202c;
+  --color-card: #2d3748;
+  --color-text: #e2e8f0;
+  --color-text-muted: #a0aec0;
+
+  --brand-light: #4299E1;
+  --brand-dark: #667EEA;
+  --text-primary: #E2E8F0;
+  --text-secondary: #A0AEC0;
+  --bg-secondary: #2D3748;
+  --bg-primary: #1A202C;
+  --surface: #2D3748;
+  --border: #4A5568;
+  --danger: #F56565;
+  --danger-bg: rgba(245, 101, 101, 0.2);
+  --warning: #ED8936;
+  --success: #38A169;
+}

@@ -1,0 +1,237 @@
+{
+  "semantics": [
+    {
+      "id": "S-133.1",
+      "name": "Insurance Market Pool with iToken Shares",
+      "category": "Insurance",
+      "definition": "A liquidity pool that sells insurance cover. Liquidity providers deposit underlying tokens (USDC) and receive iToken shares. Insurance buyers purchase cover by locking pool liquidity for the duration of the cover period. On an approved claim, locked liquidity is paid out to the insured.",
+      "description": "PoolTemplate.sol extends InsureDAOERC20 to provide iToken share accounting. deposit(_amount) mints iTokens proportional to the pool's total underlying value; withdraw requires a prior requestUnlock and lockup period. The market has two statuses: Trading (normal) and Payingout (during claim settlement). applyCover() pauses trading, sets the merkle root and payoutNumerator/Denominator, and locks each index that has allocated credit. redeem() claims the user's payout from the merkle root.",
+      "files": [
+        "src/contracts/PoolTemplate.sol",
+        "src/contracts/InsureDAOERC20.sol"
+      ],
+      "purpose": "Provide liquidity for insurance cover and pay out claims to insureds",
+      "key_functions": [
+        "deposit()",
+        "requestUnlock()",
+        "withdraw()",
+        "insure()",
+        "applyCover()",
+        "redeem()",
+        "unlock()",
+        "lock()"
+      ],
+      "invariants": [
+        "Total iToken supply tracks total underlying liquidity pro-rata",
+        "marketStatus transitions are linear: Trading -> Payingout -> Trading",
+        "lockedAmount <= vault.balance at all times"
+      ],
+      "external_calls": ["Vault (addValue/withdrawValue)", "Parameters", "IndexTemplate"]
+    },
+    {
+      "id": "S-133.2",
+      "name": "Index Multi-Market Credit Allocation",
+      "category": "Insurance",
+      "definition": "An index contract that allocates credit (liquidity cap) across multiple insurance pools. Index holders earn premium yield proportional to their allocated credit.",
+      "description": "IndexTemplate.sol is the index side of the protocol. It holds allocations[pool] = credit and rewards via MasterChef-style rewardPerCredit / rewardDebt. depositors deposit underlying tokens, then allocate credit to a pool via lockCredit(). The pool's lockedAmount rises; premium flows back to the index via updateReward(). On applyCover, the pool calls index.lock() which sets index.locked = true, freezing reward updates until the next unlockCredit().",
+      "files": ["src/contracts/IndexTemplate.sol"],
+      "purpose": "Allow users to allocate liquidity across multiple insurance pools via a single deposit",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "lockCredit()",
+        "unlockCredit()",
+        "allocateCredit()",
+        "lock()"
+      ],
+      "invariants": [
+        "Sum of (allocPoints[pool] * totalAllocPoint) credit across pools <= total credit",
+        "Index locked flag prevents reward update during claim"
+      ],
+      "external_calls": ["Pool (attributionDebt, totalCredit)", "Vault"]
+    },
+    {
+      "id": "S-133.3",
+      "name": "Vault with Yield Earning (Controller Integration)",
+      "category": "Yield",
+      "definition": "A vault contract that holds the underlying token (USDC) for an insurance pool. It can route idle liquidity to a Controller (yield protocol) via utilize() and recall it via unliquidate().",
+      "description": "Vault.sol holds the actual ERC20 token balance. addValue/withdrawValue manage attribution accounting (MasterChef-style). utilize() transfers all available balance to the controller for yield. unliquidate() requests recall from the controller. The keeper is permissionless if address(0), restricted otherwise. attribution accounting is updated on each utilization.",
+      "files": ["src/contracts/Vault.sol"],
+      "purpose": "Hold underlying token and route idle liquidity to yield protocols",
+      "key_functions": [
+        "addValue()",
+        "addValueBatch()",
+        "withdrawValue()",
+        "utilize()",
+        "unliquidate()",
+        "valueAll()",
+        "available()"
+      ],
+      "invariants": [
+        "balance + controller balance == totalDebt",
+        "Sum of attributions == totalAttributions"
+      ],
+      "external_calls": ["Controller (earn, withdraw, balance)", "Registry (isListed)"]
+    },
+    {
+      "id": "S-133.4",
+      "name": "Factory and Registry for Market Deployment",
+      "category": "Services",
+      "definition": "A factory contract that deploys new PoolTemplate and IndexTemplate instances, registers them in the Registry, and emits events for off-chain indexers.",
+      "description": "Factory.sol deploys new PoolTemplate and IndexTemplate clones with appropriate parameter wiring. Registry.sol tracks which markets and indices are valid. Parameters.sol holds global protocol parameters (lockup duration, withdrawable window per address).",
+      "files": [
+        "src/contracts/Factory.sol",
+        "src/contracts/Registry.sol",
+        "src/contracts/Parameters.sol"
+      ],
+      "purpose": "Deploy and manage the registry of insurance markets",
+      "key_functions": ["createPool()", "createIndex()", "setLockup()"],
+      "invariants": ["Each pool is registered in Registry before use"],
+      "external_calls": ["PoolTemplate", "IndexTemplate", "Vault"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-133.1",
+      "title": "PoolTemplate.applyCover is owner-only but the merkle root and payout ratio are owner-supplied — owner can drain pool",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "PoolTemplate.applyCover (line 655-685) sets incident.payoutNumerator, incident.payoutDenominator, incident.incidentTimestamp, and incident.merkleRoot from caller-supplied parameters, then switches marketStatus to Payingout and locks all indices. The owner can call applyCover with a fake merkle root, payoutNumerator=payoutDenominator (100%), and incidentTimestamp in the past, then claim the entire pool via redeem using a self-generated merkle proof. Since the merkle root is not validated against any external data source, the owner effectively owns the pool's liquidity. Recommend: require multiple signatures, or use an oracle/UMA-style optimistic claim mechanism.",
+      "files": ["src/contracts/PoolTemplate.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of multiple H findings. Recommended fix: use a decentralized oracle (UMA, Chainlink) for incident verification, or require multi-sig."
+    },
+    {
+      "id": "F-133.2",
+      "title": "IndexTemplate.lock() is permanent — any market with non-zero allocPoints can lock the index forever",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "IndexTemplate.lock() (line 476-481) sets locked = true whenever called by a market with allocPoints[msg.sender] > 0. There is no corresponding unlock function (only unlockCredit, which manages per-pool credit, not the global locked flag). Once any market calls lock(), the index is permanently frozen — no more reward updates, no more allocations. A malicious or buggy market can grief the entire index. Recommend: add unlock(), or restrict lock() to owner/governance.",
+      "files": ["src/contracts/IndexTemplate.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: add IndexTemplate.unlock() callable by owner/governance."
+    },
+    {
+      "id": "F-133.3",
+      "title": "Vault.utilize() is permissionless when keeper == address(0) — anyone can drain idle liquidity to controller",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Vault.utilize() (line 342-352) checks `if (keeper != address(0)) require(msg.sender == keeper)`. If keeper is address(0) (default), anyone can call utilize(), which transfers the entire available balance to the controller via controller.earn(). The next withdrawValue() must then wait for unliquidate() to recall funds. A griefer can repeatedly call utilize() and unliquidate() to DoS withdrawals, or call utilize() right before a withdrawal to make it revert. Recommend: require keeper != address(0) at all times, or pause on repeated utilize.",
+      "files": ["src/contracts/Vault.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require keeper != address(0) in constructor, or add access control to utilize()."
+    },
+    {
+      "id": "F-133.4",
+      "title": "Vault.addValueBatch hardcodes [2] beneficiaries — cannot split deposit among 3+ parties",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Vault.addValueBatch (line 89-114) takes address[2] memory _beneficiaries and uint256[2] memory _shares, with line 96 require(_shares[0] + _shares[1] == 1000000). Any attempt to split a deposit among 3 or more parties reverts. This is a functional limitation, not a security bug, but it forces index holders to wrap their deposits in an intermediate contract, adding attack surface. Recommend: use a dynamic array, or accept the limitation in documentation.",
+      "files": ["src/contracts/Vault.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use calldata dynamic array; ensure sum of shares == 1e6."
+    },
+    {
+      "id": "F-133.5",
+      "title": "PoolTemplate.withdraw updates amount but not timestamp — repeated withdraws within lockup window bypass the queue",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "PoolTemplate.withdraw (line 293-328) decrements withdrawalReq[msg.sender].amount (line 327) but does NOT update withdrawalReq[msg.sender].timestamp. The lockup check (line 304-309) compares withdrawalReq[msg.sender].timestamp + lockupDuration to block.timestamp. Since timestamp is only set in requestUnlock(), a user can call withdraw multiple times within the same lockup window without re-requesting. Combined with the getWithdrawable check (line 310-316) which only requires the request to be 'active', the user can drain their entire balance without waiting for the next lockup window. Recommend: update timestamp on each withdraw, or limit withdraw to one call per request.",
+      "files": ["src/contracts/PoolTemplate.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: either zero out withdrawalReq[msg.sender].amount on first withdraw, or update timestamp on each withdraw."
+    },
+    {
+      "id": "F-133.6",
+      "title": "PoolTemplate.applyCover iterates indexList — if any IIndexTemplate.lock() reverts, applyCover DoSes",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "PoolTemplate.applyCover (line 671-675) loops over indexList and calls IIndexTemplate(indexList[i]).lock() for each index with credit > 0. If any of these calls reverts (e.g., due to a bug or malicious index), the entire applyCover reverts, DoSing the claim settlement for all indexes. The malicious or buggy index can grief all pools it is allocated to. Recommend: use try/catch and skip failed indexes, or validate index health before calling lock().",
+      "files": ["src/contracts/PoolTemplate.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: wrap IIndexTemplate.lock() in try/catch and log skipped indexes."
+    },
+    {
+      "id": "F-133.7",
+      "title": "PoolTemplate.redeem uses MerkleProof.verify but does not check payoutDenominator != 0 — divide-by-zero revert DoSes all claims",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "PoolTemplate.redeem (per findings H/M) uses payoutDenominator in the payout calculation (payout = amount * payoutNumerator / payoutDenominator). If the owner calls applyCover with payoutDenominator=0 (or it is unset), redeem reverts on division by zero, DoSing all claim settlements. The owner may set payoutDenominator=0 accidentally or maliciously. Recommend: require payoutDenominator > 0 in applyCover.",
+      "files": ["src/contracts/PoolTemplate.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require(_payoutDenominator != 0) in applyCover."
+    },
+    {
+      "id": "F-133.8",
+      "title": "PoolTemplate.deposit does not check that the deposit does not exceed vault.available() — attacker can mint iTokens with no backing",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "PoolTemplate.deposit (line 232-247) accepts any _amount > 0 and mints iTokens proportional to worth(_amount). worth() returns _amount * totalSupply / liquidity. If the vault has no liquidity (e.g., before any deposits, or after full utilization to controller with broken recall), the first depositor gets _amount * 0 / 0 = 0 iTokens, but vault.addValue is still called — the user's deposit is captured but they get nothing. Or worse, if liquidity is non-zero but controller balance is the only backing, withdrawValue reverts. Recommend: check vault.available() >= _amount and controller balance covers the rest.",
+      "files": ["src/contracts/PoolTemplate.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require vault.available() + vault.utilizedBalance() >= _amount."
+    },
+    {
+      "id": "F-133.9",
+      "title": "Vault.addValue rounds attributions to zero when totalAttributions is small — depositor gets 0 attributions but vault keeps tokens",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Vault.addValue (line 102-103) computes _attributions = (_amount * totalAttributions) / _pool. When totalAttributions is small (e.g., 100) and _amount / _pool ratio yields < 1, the multiplication rounds to zero. The depositor gets 0 attributions and thus cannot withdrawValue anything later, but their tokens remain in the vault. Subsequent depositors benefit from the dilution-free attribution. Recommend: enforce a minimum deposit amount, or use a virtual share pattern.",
+      "files": ["src/contracts/Vault.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require _attributions > 0 (revert if zero), or use OpenZeppelin ERC4626 virtual shares pattern."
+    },
+    {
+      "id": "F-133.10",
+      "title": "IndexTemplate.lock() can be called by a market that has 0 allocPoints — line 477 require can be bypassed if allocPoints is uninitialized",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "IndexTemplate.lock() (line 477) requires `allocPoints[msg.sender] > 0`. If allocPoints is a mapping (default 0), this require should reject unauthorized markets. However, if any market was previously allocated credit and then had its credit unlocked (unlockCredit reduces allocPoints), the require still passes for markets with non-zero leftover allocPoints. The check is necessary but not sufficient — it does not validate that the market currently has live credit. A market with stale allocPoints > 0 can grief the index. Recommend: check that the market has non-zero locked credit, not just allocPoints.",
+      "files": ["src/contracts/IndexTemplate.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require msg.sender's credit > 0 (live allocation), not just allocPoints."
+    }
+  ],
+  "links": [
+    {"src": "S-133.1", "dst": "F-133.1", "kind": "in-project", "note": "PoolTemplate.applyCover is owner-only with owner-supplied merkleRoot and payout ratio, allowing the owner to drain the pool."},
+    {"src": "S-133.2", "dst": "F-133.2", "kind": "in-project", "note": "IndexTemplate.lock() is permanent; any market with non-zero allocPoints can lock the index forever."},
+    {"src": "S-133.3", "dst": "F-133.3", "kind": "in-project", "note": "Vault.utilize() is permissionless when keeper is address(0), allowing anyone to drain idle liquidity to the controller."},
+    {"src": "S-133.3", "dst": "F-133.4", "kind": "in-project", "note": "Vault.addValueBatch hardcodes [2] beneficiaries, preventing splits among 3+ parties."},
+    {"src": "S-133.1", "dst": "F-133.5", "kind": "in-project", "note": "PoolTemplate.withdraw decrements the request amount but does not update the timestamp, allowing repeated withdraws within the same lockup window."},
+    {"src": "S-133.1", "dst": "F-133.6", "kind": "in-project", "note": "PoolTemplate.applyCover iterates indexList and calls lock() without try/catch, DoSing all claims if one index reverts."},
+    {"src": "S-133.1", "dst": "F-133.7", "kind": "in-project", "note": "PoolTemplate.applyCover does not require payoutDenominator > 0, causing divide-by-zero in redeem."},
+    {"src": "S-133.1", "dst": "F-133.8", "kind": "in-project", "note": "PoolTemplate.deposit does not check vault.available() + controller balance >= _amount, allowing deposits with no backing."},
+    {"src": "S-133.3", "dst": "F-133.9", "kind": "in-project", "note": "Vault.addValue rounds attributions to zero on small deposits, capturing the user's tokens but giving 0 attributions."},
+    {"src": "S-133.2", "dst": "F-133.10", "kind": "in-project", "note": "IndexTemplate.lock() only checks allocPoints > 0, allowing markets with stale allocPoints to lock the index."}
+  ]
+}

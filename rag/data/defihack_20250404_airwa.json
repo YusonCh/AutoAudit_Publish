@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250404_airwa",
+  "slug": "airwa_swc103accesscon",
+  "vuln_type": "SWC-103-ACCESS-CONTROL",
+  "protocol_name": "AIRWA",
+  "attack_date": "2025-04-04",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Access Control",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

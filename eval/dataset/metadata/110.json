@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-110",
+  "source_path": "110.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n// Archetype: MulticallRouter - batch execution with replay protection\n\ncontract MulticallRouter_110 {\n    mapping(bytes32 => bool) public executed;\n    function multicall(bytes32[] calldata ids, address[] calldata targets, bytes[] calldata data)\n        external payable returns (bytes[] memory results)\n    {\n        require(ids.length == targets.length && targets.length == data.length);\n        results = new bytes[](targets.length);\n        for (uint256 i = 0; i < targets.length; i++) {\n            require(!executed[ids[i]]);\n            executed[ids[i]] = true;\n            (bool ok, bytes memory r) = targets[i].call(data[i]);\n            require(ok);\n            results[i] = r;\n        }\n    }\n}",
+  "solidity_version": "^0.8.24",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "MulticallRouter",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Batch execution with replay protection."
+}

@@ -1,0 +1,383 @@
+{
+  "semantics": [
+    {
+      "id": "S-95.1",
+      "name": "UniswapV3 TWAP-Indexed Perpetual Market",
+      "category": "Derivatives",
+      "definition": "A perpetual futures market that prices an off-chain asset off a UniswapV3 pool's time-weighted average price, sourcing bid/ask from micro/macro TWAP windows and depth from the active liquidity snapshot of the pool.",
+      "description": "OverlayV1UniswapV3Market extends OverlayV1Market and sources price via UniswapV3OracleLibrary.consult(pool, secondsAgo) for both microWindow and macroWindow. _tickToPrice converts the resulting sqrtPriceX96 to a quote scaled in OVL via FixedPoint. fetchPricePoint returns PricePoint(macroTick, microTick, depth) where depth = marketLiquidity() computed as the liquidity in the current tick range. The market maintains a fee parameter, a position notional, and rolling open interest. macroWindow must be > microWindow (see L-80). Market assumes one of the two tokens is the quote ETH (L-79), so adding a non-ETH base breaks the pricing formula.",
+      "files": [
+        "src/contracts/market/OverlayV1Market.sol",
+        "src/contracts/shims/OverlayV1UniswapV3MarketZeroLambdaShim.sol",
+        "src/contracts/libraries/UniswapV3OracleLibrary/UniswapV3OracleLibrary.sol",
+        "src/contracts/libraries/UniswapV3OracleLibrary/PoolAddress.sol",
+        "src/contracts/UniswapV3Listener.sol"
+      ],
+      "purpose": "Bring perpetual exposure to any asset that has a UniswapV3 pool, by reading on-chain TWAP as the underlying mark price.",
+      "key_functions": [
+        "OverlayV1UniswapV3Market.fetchPricePoint",
+        "OverlayV1UniswapV3Market._tickToPrice",
+        "OverlayV1Market.build",
+        "OverlayV1Market.unwind",
+        "OverlayV1Market.update",
+        "UniswapV3OracleLibrary.consult"
+      ],
+      "invariants": [
+        "macroWindow > microWindow > 0",
+        "marketLiquidity snapshot uses the tick at time of consult, not stale state",
+        "OI (open interest) for a side is non-negative"
+      ],
+      "external_calls": [
+        "IUniswapV3Pool.observe",
+        "ERC20 transfers (collateral + fee token)"
+      ]
+    },
+    {
+      "id": "S-95.2",
+      "name": "Cycloid Pressure-Based Funding Rate",
+      "category": "Derivatives",
+      "definition": "A funding rate derived from a circular buffer of recent trading pressure (impact = traded long size; brrrrd = minted long-side token), recorded at each block and averaged across impactWindow to compute a per-position funding debit.",
+      "description": "OverlayV1Comptroller.sol holds Roller[CHORD] (CHORD=60) for both impact (long/short traded volume) and brrrrd (mint/burn). On every build/unwind/liquidate the controller invokes brrrr(uint _brrrr, uint _antiBrrrr) which writes a new Roller at index impactCycloid/brrrrdCycloid (circular, modulo CHORD), then shifts the cycloid counter. The pressure at a given timestamp is the sum over rollers whose time >= block.timestamp - impactWindow. lmbda (immutable after construction) controls the decay constant. brrrrdAccumulator / brrrrdWindowMicro / brrrrdWindowMacro provide a secondary macro signal. staticCap bounds aggregate OI.",
+      "files": [
+        "src/contracts/market/OverlayV1Comptroller.sol",
+        "src/contracts/market/OverlayV1OI.sol"
+      ],
+      "purpose": "Charge funding between longs and shorts based on observed directional volume over a sliding window.",
+      "key_functions": [
+        "OverlayV1Comptroller.brrrr",
+        "OverlayV1Comptroller._updateImpact",
+        "OverlayV1Comptroller._updateBrrrrd"
+      ],
+      "invariants": [
+        "Roller indices cycle modulo CHORD",
+        "Pressure sum over the window is non-negative"
+      ],
+      "external_calls": []
+    },
+    {
+      "id": "S-95.3",
+      "name": "ERC1155-Backed Position Collateral with OVL Margin",
+      "category": "Derivatives",
+      "definition": "A position NFT system where each position is an ERC1155 token backed by an OVL-collateral pool, with per-market margin parameters (marginMaintenance, marginRewardRate, maxLeverage) and build/unwind/liquidate events emitting OI and debt deltas.",
+      "description": "OverlayV1OVLCollateral inherits ERC1155Supply and maintains Position.Info[] (oi, debt, liquidationPrice, etc). build() mints a position NFT to msg.sender, locks OVL collateral, and calls market.build to record OI and debt on the perpetual side. unwind() closes a position, returning collateral after subtracting fees and unfilled funding. liquidate() is permissionless (called by anyone) and pays a marginRewardRate portion of remaining collateral to the liquidator. MarketInfo per market holds marginMaintenance (min collateral ratio), marginRewardRate (incentive to liquidator), maxLeverage. Access control uses keccak256('GOVERNOR') role check. fee / liquidation counters track protocol revenue.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol",
+        "src/contracts/market/OverlayV1OI.sol",
+        "src/contracts/libraries/Position.sol"
+      ],
+      "purpose": "Hold trader collateral in an ERC1155-NFT form so each position is transferrable and individually liquidatable.",
+      "key_functions": [
+        "OverlayV1OVLCollateral.build",
+        "OverlayV1OVLCollateral.unwind",
+        "OverlayV1OVLCollateral.liquidate",
+        "OverlayV1OVLCollateral.value"
+      ],
+      "invariants": [
+        "Per-position collateral >= debt * marginMaintenance (else liquidatable)",
+        "OI added in build() equals OI removed in unwind/liquidate (M-106 violated)"
+      ],
+      "external_calls": [
+        "OverlayV1Market.build/unwind/update",
+        "OVL ERC20 transferFrom",
+        "Mothership.fees/mothership"
+      ]
+    },
+    {
+      "id": "S-95.4",
+      "name": "Total-Supply Adjustment via ERC1155 Transfer Hooks",
+      "category": "Services",
+      "definition": "An internal accounting pattern where ERC1155 _transferMint / _transferBurn calls are expected to bump OVL._totalSupply but the implementation never does so, breaking the OVL burn() invariant that relies on the cached total.",
+      "description": "OverlayV1OVLCollateral implements IOverlayTokenNew via _transferMint(address to, uint amount) and _transferBurn(address from, uint amount). The intent is to mint/burn the OVL fee token used for protocol revenue distribution. The implementation calls _mint / _burn on the ERC1155 supply tracking but does not increment/decrement a separate _totalSupply field consumed by OverlayToken.burn / OverlayToken.totalSupply. This causes burn() to revert when the cache says 0 supply even though there are live positions (H-87, H-98, H-99, H-12, H-13 cluster together as the same root cause). M-22 adds an orthogonal bug: OverlayToken.burn lacks checkOwner so any address can burn any user's tokens.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol",
+        "src/contracts/ovl/OverlayToken.sol",
+        "src/contracts/ovl/utils/AccessControlEnumerable.sol"
+      ],
+      "purpose": "Provide a hook-based supply adjustment primitive that downstream protocols can rely on for invariant accounting.",
+      "key_functions": [
+        "OverlayV1OVLCollateral._transferMint",
+        "OverlayV1OVLCollateral._transferBurn",
+        "OverlayToken.burn",
+        "OverlayToken.totalSupply"
+      ],
+      "invariants": [
+        "_transferMint amount == _totalSupply increment (currently violated)",
+        "_transferBurn amount == _totalSupply decrement (currently violated)",
+        "burn() requires caller == owner of tokens (M-22 violated)"
+      ],
+      "external_calls": [
+        "ERC1155 _mint/_burn"
+      ]
+    },
+    {
+      "id": "S-95.5",
+      "name": "Governor-Set Market Parameters with Role-Tagged Events",
+      "category": "Services",
+      "definition": "A governance surface that exposes per-market setter functions (fee, marginMaintenance, marginRewardRate, maxLeverage, OVL token) gated by a single GOVERNOR role, without per-parameter bounds or zero-address checks.",
+      "description": "OverlayV1Governance provides setFee(market, fee), setMarginMaintenance, setMarginRewardRate, setMaxLeverage, setOVL(address) for each registered market. There is no bound check on fee / marginMaintenance / marginRewardRate — setFee accepts any uint so a malicious or compromised governor can set fee to MAX_UINT (H-102), set marginMaintenance to 0 making every position instantly liquidatable (H-104), or set marginRewardRate unbounded (M-100). setOVL is unbounded in argument count too: a governor can swap the OVL collateral token mid-flight breaking accounting (H-135). No timelock wraps these setters.",
+      "files": [
+        "src/contracts/market/OverlayV1Governance.sol",
+        "src/contracts/market/OverlayV1Mothership.sol"
+      ],
+      "purpose": "Give the governor a single chokepoint to tune market risk parameters post-deploy.",
+      "key_functions": [
+        "OverlayV1Governance.setFee",
+        "OverlayV1Governance.setMarginMaintenance",
+        "OverlayV1Governance.setOVL",
+        "OverlayV1Governance.enableCollateral",
+        "OverlayV1Governance.disableCollateral"
+      ],
+      "invariants": [
+        "fee <= max fee bound (currently no bound — L-81 violated)",
+        "marginMaintenance in (0, 1e18] (currently no bound)",
+        "setOVL is one-shot per market (H-135 violated)"
+      ],
+      "external_calls": [
+        "OverlayV1OVLCollateral setters"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-95.1",
+      "title": "OverlayV1UniswapV3Market computes wrong market liquidity",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "fetchPricePoint returns a depth computed from the current tick, but when macro/micro TWAPs straddle a tick boundary the depth field becomes inconsistent with the realised price used for OI valuation — report H-83. Liquidation thresholds then compare against a stale liquidity, triggering premature liquidations.",
+      "files": [
+        "src/contracts/market/OverlayV1Market.sol",
+        "src/contracts/libraries/UniswapV3OracleLibrary/UniswapV3OracleLibrary.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Compute depth from the same tick window used for the TWAP, not from a separate snapshot."
+    },
+    {
+      "id": "F-95.2",
+      "title": "Unbounded fee parameter (setFee)",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "OverlayV1Governance.setFee accepts any uint without bound — report H-102. A compromised or malicious governor can set fee to MAX_UINT, making unwind and liquidate drain the entire position to fees.",
+      "files": [
+        "src/contracts/market/OverlayV1Governance.sol",
+        "src/contracts/market/OverlayV1Mothership.sol"
+      ],
+      "cwe": "CWE-732",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add require(fee <= maxFee) and a maxFee immutable; consider timelock wrapping."
+    },
+    {
+      "id": "F-95.3",
+      "title": "Unbounded marginMaintenance parameter",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "setMarginMaintenance accepts any uint without bounds — report H-104. A governor can set marginMaintenance to 0, putting every existing position into immediate liquidation since isHealthy uses <= comparison.",
+      "files": [
+        "src/contracts/market/OverlayV1Governance.sol"
+      ],
+      "cwe": "CWE-732",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Enforce min/max in setMarginMaintenance, ideally immutables with timelock."
+    },
+    {
+      "id": "F-95.4",
+      "title": "Trader can open risk-free position by ensuring liquidator unprofitable",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "When marginRewardRate is set very low, the liquidator's payout is below the gas cost of liquidation — report H-37. Positions then sit undercollateralised indefinitely because no rational liquidator calls liquidate(), and the protocol accrues bad debt.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Either enforce a minimum marginRewardRate, or backstop liquidation with a keeper subsidy pool."
+    },
+    {
+      "id": "F-95.5",
+      "title": "Privileged governor can liquidate and steal position funds",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "The governor role is the sole caller of OVL token transferFrom/approve hooks in OverlayV1OVLCollateral — report H-4. A compromised governor can call _transferBurn on any position, removing the user's OVL collateral without owning the position NFT, draining all trader funds.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Restrict _transferBurn to the position NFT owner or open the operation to a multisig with timelock."
+    },
+    {
+      "id": "F-95.6",
+      "title": "Not checking the return value of IOverlayTokenNew",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "IOverlayTokenNew hooks return bool but calls in OverlayV1OVLCollateral ignore the return — report H-90. On USDT-style tokens the failure path silently no-ops, leaving positions in inconsistent state.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol",
+        "src/contracts/interfaces/IOverlayTokenNew.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Require all hook return values; prefer SafeERC20-style wrappers."
+    },
+    {
+      "id": "F-95.7",
+      "title": "OVL approve function is vulnerable (race condition on allowance)",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "OVL.approve (via the inherited IOverlayTokenNew) sets allowance directly without safeApprove(0) → approve(new) two-step — report H-94. A frontrunner can spend the residual allowance between the user's two approve txs.",
+      "files": [
+        "src/contracts/ovl/OverlayToken.sol",
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Force allowance to 0 before increasing; or document that spenders must not rely on residual allowance."
+    },
+    {
+      "id": "F-95.8",
+      "title": "OZ ERC1155Supply vulnerability + _transferMint/_transferBurn not bumping _totalSupply",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "OpenZeppelin ERC1155Supply v4.3.2 has a known bug where _beforeTokenTransfer does not handle mints/burns through the internal _mint/_burn when called from a child contract — report H-127. Combined with OverlayV1OVLCollateral._transferMint / _transferBurn never updating _totalSupply, the protocol's burn() function reverts while live positions remain. Clustered findings: H-12, H-13, H-87, H-98, H-99 all share this root cause.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol",
+        "src/contracts/ovl/OverlayToken.sol"
+      ],
+      "cwe": "CWE-664",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Override _beforeTokenTransfer to bump _totalSupply on mint/burn, OR upgrade to OZ ERC1155Supply >= 4.7.0."
+    },
+    {
+      "id": "F-95.9",
+      "title": "isUnderwater returns opposite boolean for short positions",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "The isUnderwater check compares positionValue to debt using a long-position formula. For short positions the inequality flips but the function does not — report H-53. Liquidation is then triggered for healthy shorts and skipped for actually-underwater shorts.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol",
+        "src/contracts/libraries/Position.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Branch on position side (long vs short) inside isUnderwater."
+    },
+    {
+      "id": "F-95.10",
+      "title": "Wrong value of OI used during liquidation",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "liquidate reads OI from a snapshot that is updated in build/unwind but not synchronously with the price change that pushed the position underwater — report H-103. The reward calculation uses the stale OI, underpaying or overpaying the liquidator.",
+      "files": [
+        "src/contracts/collateral/OverlayV1OVLCollateral.sol",
+        "src/contracts/market/OverlayV1OI.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recompute OI from current price during liquidate; ensure build/unwind add/subtract the same OI delta (also flagged by M-106)."
+    },
+    {
+      "id": "F-95.11",
+      "title": "Uniswap pool can be manipulated to exploit unwind and liquidate",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "A large swap on the underlying UniswapV3 pool can shift microTick between the moment a position is built and when it is unwound — report H-142. Combined with TWAP window selection, the attacker manipulates the mark price to extract collateral during unwind or dodge liquidation.",
+      "files": [
+        "src/contracts/market/OverlayV1Market.sol",
+        "src/contracts/libraries/UniswapV3OracleLibrary/UniswapV3OracleLibrary.sol"
+      ],
+      "cwe": "CWE-362",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Use a longer TWAP window for high-leverage markets or cap the impact of a single tick move on PnL."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-95.1",
+      "dst": "F-95.1",
+      "kind": "may_introduce",
+      "note": "UniswapV3 TWAP-Indexed Perpetual Market's depth field is the exact code path that produces the wrong market liquidity computation."
+    },
+    {
+      "src": "S-95.5",
+      "dst": "F-95.2",
+      "kind": "may_introduce",
+      "note": "Governor-Set Market Parameters has no upper bound on fee — directly produces unbounded fee."
+    },
+    {
+      "src": "S-95.5",
+      "dst": "F-95.3",
+      "kind": "may_introduce",
+      "note": "Same Governor setter surface accepts any marginMaintenance."
+    },
+    {
+      "src": "S-95.3",
+      "dst": "F-95.4",
+      "kind": "may_introduce",
+      "note": "ERC1155-Backed Position Collateral's marginRewardRate controls whether a liquidator is profitable — when set too low, positions remain underwater indefinitely."
+    },
+    {
+      "src": "S-95.5",
+      "dst": "F-95.5",
+      "kind": "may_introduce",
+      "note": "Governor is the sole holder of the GOVERNOR role that controls _transferBurn — the role-based access pattern is the root cause of the privileged governor liquidate."
+    },
+    {
+      "src": "S-95.4",
+      "dst": "F-95.6",
+      "kind": "may_introduce",
+      "note": "Total-Supply Adjustment via ERC1155 hooks ignores hook return values — the hook contract is where the un-checked bool originates."
+    },
+    {
+      "src": "S-95.4",
+      "dst": "F-95.7",
+      "kind": "may_introduce",
+      "note": "The same hook-based supply pattern relies on approve() being safe — approve race is exposed via the hook surface."
+    },
+    {
+      "src": "S-95.4",
+      "dst": "F-95.8",
+      "kind": "may_introduce",
+      "note": "Total-Supply Adjustment semantic explicitly does not update _totalSupply on _transferMint/_transferBurn — that's the cluster root cause."
+    },
+    {
+      "src": "S-95.3",
+      "dst": "F-95.9",
+      "kind": "may_introduce",
+      "note": "ERC1155-Backed Position Collateral's isUnderwater check is in this semantic's code — the side-branching defect is local to Position lib."
+    },
+    {
+      "src": "S-95.3",
+      "dst": "F-95.10",
+      "kind": "may_introduce",
+      "note": "liquidate's reward computation reads OI from OverlayV1OI which is mutated by the same semantic."
+    },
+    {
+      "src": "S-95.1",
+      "dst": "F-95.11",
+      "kind": "may_introduce",
+      "note": "UniswapV3 TWAP semantic is the substrate an attacker manipulates — the oracle and its window choice is the property under attack."
+    }
+  ]
+}

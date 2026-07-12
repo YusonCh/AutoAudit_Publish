@@ -1,0 +1,333 @@
+{
+  "_trace": {
+    "project": "2021-06-realitycards",
+    "audit_date": "2021-06",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/RCMarket.sol", "lines": 1120, "purpose": "Core market: NFT rental, rent collection (8-case state machine), oracle integration, payout logic"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/RCFactory.sol", "lines": 633, "purpose": "Market factory: EIP-1167 clone creation, governance (owner/governor/uberOwner), stakeholder whitelisting"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/RCTreasury.sol", "lines": 759, "purpose": "Treasury: ERC-20 deposit management, rent collection, foreclosure tracking, balanced-books accounting"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/RCOrderbook.sol", "lines": 876, "purpose": "Orderbook: doubly-linked list of bids per card, ownership transfers, foreclosure cleanup"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/nfthubs/RCNftHubL2.sol", "lines": 239, "purpose": "Polygon-side ERC-721: mint via Factory, transfer via Markets, PoS bridge deposit/withdraw"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/nfthubs/RCNftHubL1.sol", "lines": 87, "purpose": "Mainnet-side ERC-721: mint on Polygon withdraw, metadata support"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/lib/NativeMetaTransaction.sol", "lines": 123, "purpose": "EIP-712 meta transactions: gasless user transactions via relayer"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/lib/EIP712Base.sol", "lines": 71, "purpose": "EIP-712 domain separator initialization for meta transactions"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCMarket.sol", "lines": 48, "purpose": "Market interface: States enum, mint/transfer/payment signatures"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCFactory.sol", "lines": 44, "purpose": "Factory interface: contract references, pot distribution, governance checks"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCTreasury.sol", "lines": 102, "purpose": "Treasury interface: deposit/rent/payout/significant accounting methods"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCOrderbook.sol", "lines": 69, "purpose": "Orderbook interface: bid management, owner transfer signatures"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCNftHubL2.sol", "lines": 30, "purpose": "L2 NFT hub interface: mint/transfer/bridge functions"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCNftHubL1.sol", "lines": 14, "purpose": "L1 NFT hub interface: mint with metadata"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IERC20Dai.sol", "lines": 101, "purpose": "DAI ERC-20 with permit() for gasless approvals"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRealitio.sol", "lines": 23, "purpose": "Realitio oracle interface: askQuestion, isFinalized, resultFor"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/interfaces/IRCBridge.sol", "lines": 6, "purpose": "Bridge interface for L2->L1 ERC-20 withdrawal"},
+      {"path": "c4_data/contracts/2021-06-realitycards/src/contracts/Migrations.sol", "lines": 24, "purpose": "Truffle migration tracker (standard)"}
+    ],
+    "key_architecture_observations": [
+      "Markets are EIP-1167 minimal proxy clones of a reference RCMarket; each clone is an independent market with its own storage (RCFactory.sol:551). The reference contract can be upgraded via setReferenceContractAddress by uberOwner, but existing clones are unaffected.",
+      "RCMarket._collectRentAction contains an 8-case state machine (RCMarket.sol:891-1016) that handles permutations of: foreclosure, time-limit-expiry, and market-lock events. The case table comment (RCMarket.sol:892-899) documents 8 permutations but Case 8 comment (RCMarket.sol:993) is a table-flip emoticon, indicating high complexity.",
+      "RCTreasury uses a balanced-books accounting model: the balancedBooks modifier (RCTreasury.sol:124-132) enforces erc20.balanceOf >= totalDeposits + marketBalance + totalMarketPots after every state-changing operation.",
+      "RCOrderbook implements a doubly-linked list per (market, card): the market address is the head, current owner is index[market][market][card].next, and bids are sorted by price descending (RCOrderbook.sol:21-33). The list is initialized with market as both head and tail (RCOrderbook.sol:166-177).",
+      "NFT ownership in RCNftHubL2 transferFrom is overridden (RCNftHubL2.sol:212-234) to require market.state == WITHDRAW, preventing NFT transfer before market resolution.",
+      "The protocol uses three governance roles: owner (Ownable, administrative), governors (market creation whitelisting), and uberOwner (dangerous upgrade operations). uberOwner can change the Factory address in Treasury and the reference contract in Factory, enabling upgrades (RCFactory.sol:432-442, RCTreasury.sol:233-237).",
+      "Rent is calculated as (cardPrice * secondsElapsed) / 1 days (RCMarket.sol:1057-1059), meaning cardPrice is effectively a per-second rate. The minRentalDayDivisor converts this to daily equivalents for deposit requirements (RCTreasury.sol:113).",
+      "Foreclosure is calculated as: deposit / (rentalRate / 1 day) = (deposit * 1 day) / rentalRate (RCTreasury.sol:668-669). If deposit falls below (bidRate / minRentalDayDivisor), user is foreclosed and their bids are deleted from the orderbook (RCTreasury.sol:357-367).",
+      "RCNftHubL2.withdrawnTokens mapping (RCNftHubL2.sol:36) prevents re-depositing a withdrawn token on Polygon, enforcing 1:1 bridge parity with mainnet.",
+      "Meta transactions via NativeMetaTransaction (NativeMetaTransaction.sol:31-67) allow gasless interactions: the relayer pays gas and calls executeMetaTransaction, which verifies the EIP-712 signature and appends userAddress to calldata for msgSender() resolution."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-201.1",
+      "name": "NFT-Rental Prediction Market",
+      "category": "NFT Marketplace",
+      "definition": "A prediction market where each outcome is represented by an ERC-721 NFT (a 'Card'). Users rent Cards by placing bids on an orderbook; the highest bidder holds the Card and pays continuous rent. The Card's rental income forms the market pot, distributed to winners and stakeholders upon market resolution.",
+      "description": "Reality Cards is a novel DeFi primitive combining NFT ownership with continuous-time rental mechanics. Unlike traditional prediction markets where users buy shares, here users compete for temporary ownership of outcome NFTs. The longer a user holds a Card, the larger their share of the pot, and the eventual winner (longest-time-holder of the winning outcome) receives the NFT. The protocol runs on Polygon (L2) with NFT bridging to Ethereum mainnet (L1) via the Polygon PoS bridge. Three market modes exist: Classic (proportional payout), Winner-Takes-All (single winner gets entire pot), and Safe Mode (rent-returning).",
+      "files": [
+        "RCMarket.sol",
+        "RCFactory.sol",
+        "RCOrderbook.sol",
+        "RCTreasury.sol"
+      ],
+      "purpose": "Core protocol semantic: the fundamental mechanism that ties together NFT rental, continuous rent payment, time-weighted winnings, and market resolution via oracle.",
+      "key_functions": [
+        "RCMarket.newRental: rent a Card by placing a bid (RCMarket.sol:666-734)",
+        "RCMarket._collectRentAction: 8-case state machine calculating rent owed and handling ownership changes (RCMarket.sol:854-1034)",
+        "RCMarket.lockMarket: finalizes market, collects last rents, transfers Cards to market contract (RCMarket.sol:441-460)",
+        "RCMarket._payoutWinnings: distributes pot proportionally to time held for winning outcome (RCMarket.sol:503-533)",
+        "RCOrderbook.addBidToOrderbook: inserts bid into doubly-linked list sorted by price (RCOrderbook.sol:186-235)",
+        "RCOrderbook.findNewOwner: transfers Card to next highest bidder after foreclosure or time-limit expiry (RCOrderbook.sol:532-570)"
+      ],
+      "invariants": [
+        "For every market: totalDeposits (Treasury) + marketBalance (Treasury) + totalMarketPots (Treasury) == erc20.balanceOf(Treasury) (balancedBooks modifier, RCTreasury.sol:124-132)",
+        "For every Card: longestOwner[card] == user with maximum timeHeld[card][user] (RCMarket.sol:1078-1081)",
+        "NFT tokenId = cardIndex + totalNftMintCount (RCMarket.sol:36, used in ownerOf, tokenURI, transferCard)",
+        "Market state transitions: CLOSED -> OPEN -> LOCKED -> WITHDRAW, strictly in order, at most once each (RCMarket.sol:1094-1098)",
+        "No user can have bidRate > deposit * minRentalDayDivisor without being foreclosed (RCTreasury.sol:357-367)"
+      ],
+      "external_calls": [
+        "treasury.userDeposit(user) in RCMarket.newRental:716 (deposit sufficiency check)",
+        "treasury.updateLastRentalTime(user) in RCMarket.newRental:731 (records last rental for min-hold enforcement)",
+        "treasury.payRent(amount) in RCMarket._processRentCollection:1060 (moves rent from deposit to marketBalance)",
+        "treasury.collectRentUser(user, timestamp) in RCMarket._collectRentAction:874 (foreclosure check per card)",
+        "orderbook.addBidToOrderbook(...) in RCMarket.newRental:723-729 (bid placement)",
+        "orderbook.findNewOwner(card, timestamp) in RCMarket._collectRentAction:1025 (transfers after foreclosure/limit)",
+        "realitio.askQuestion(...) in RCMarket._postQuestionToOracle:398-405 (creates oracle question)",
+        "realitio.isFinalized(questionId) in RCMarket.isFinalized:411 (checks oracle resolution)",
+        "realitio.resultFor(questionId) in RCMarket.getWinnerFromOracle:422 (retrieves winning outcome)",
+        "nfthub.transferNft(from, to, tokenId) in RCMarket._transferCard:367 (NFT ownership change)"
+      ]
+    },
+    {
+      "id": "S-201.2",
+      "name": "Time-Weighted Payout System",
+      "category": "Yield",
+      "definition": "A payout mechanism where the share of the market pot each user receives is proportional to the total duration (in seconds) they held the winning Card, regardless of how many individual rental periods that involved.",
+      "description": "Every second a user holds a Card, `timeHeld[card][user]` increments (RCMarket.sol:1069). When a Card changes ownership, `totalTimeHeld[card]` also increments. Upon market resolution, each user's winnings are calculated as: (totalTimeHeld[winningCard] > 0) ? user's share = (user's timeHeld / totalTimeHeld) * remainingPot. The longest owner of the winning Card also receives the winnerCut bonus and keeps the NFT. Safe Mode changes this: all rent paid on the winning Card is returned to its payers proportionally, and no winner bonus is awarded.",
+      "files": [
+        "RCMarket.sol"
+      ],
+      "purpose": "Ensures fairness: a user who held a Card for 3 days out of a 10-day market gets 3/10 of the pot (minus fees).",
+      "key_functions": [
+        "RCMarket._processRentCollection: updates timeHeld, totalTimeHeld, rentCollectedPerUser, rentCollectedPerCard, rentCollectedPerUserPerCard, totalRentCollected (RCMarket.sol:1052-1083)",
+        "RCMarket._payoutWinnings: proportional payout formula with winner bonus (RCMarket.sol:503-533)",
+        "RCMarket._returnRent: full rent return on invalid outcome (RCMarket.sol:537-547)"
+      ],
+      "invariants": [
+        "totalTimeHeld[card] == sum of all timeHeld[card][user] across all users (RCMarket.sol:1070)",
+        "rentCollectedPerUser[user] == sum of rentCollectedPerUserPerCard[user][card] across all cards (RCMarket.sol:1071-1073)"
+      ],
+      "external_calls": [
+        "treasury.payout(recipient, amount) in RCMarket._payout:551 (transfers winnings to user deposit)"
+      ]
+    },
+    {
+      "id": "S-201.3",
+      "name": "Foreclosure and Deposit Enforcement",
+      "category": "Lending",
+      "definition": "A mechanism where users deposit ERC-20 tokens as collateral and continuously pay rent from that deposit. When the deposit is exhausted (rentDue > deposit), the user is foreclosed: their Card is transferred to the next highest bidder, and their bids are deleted from the orderbook.",
+      "description": "RCTreasury maintains each user's deposit, rentalRate (sum of all their Card prices), and bidRate (sum of all their bid prices across all markets). Rent is continuously calculated as (rentalRate * timeDelta / 1 day). When deposit drops below (bidRate / minRentalDayDivisor), the user becomes foreclosed (RCTreasury.sol:357-367). The orderbook's findNewOwner() loops through foreclosed bids and deletes them one at a time (RCOrderbook.sol:549-558), then transfers the Card to the next non-foreclosed bidder. A user can recover from foreclosure by depositing more funds, which clears isForeclosed (RCTreasury.sol:308-313).",
+      "files": [
+        "RCTreasury.sol",
+        "RCOrderbook.sol"
+      ],
+      "purpose": "Prevents unbounded debt; ensures the market pot is always backed by deposited tokens.",
+      "key_functions": [
+        "RCTreasury.collectRentUser: calculates rent due, forecloses if deposit exhausted (RCTreasury.sol:703-745)",
+        "RCTreasury._increaseMarketBalance: moves rent from user deposit to marketBalance (RCTreasury.sol:748-754)",
+        "RCOrderbook.findNewOwner: deletes foreclosed bids, transfers Card to next bidder (RCOrderbook.sol:532-570)",
+        "RCOrderbook.removeUserFromOrderbook: batch-deletes all bids for foreclosed user (RCOrderbook.sol:575-629)"
+      ],
+      "invariants": [
+        "isForeclosed[user] == true implies user.deposit < user.bidRate / minRentalDayDivisor (RCTreasury.sol:357-367)",
+        "If a user owns a Card, they have a bid for that Card in the orderbook (RCOrderbook.sol:329-339, ownership always paired with bid)"
+      ],
+      "external_calls": [
+        "treasury.foreclosureTimeUser(bidder, newBidPrice, timestamp) in RCOrderbook.findNewOwner:553 (checks if next bid would foreclose)"
+      ]
+    },
+    {
+      "id": "S-201.4",
+      "name": "Oracle-Driven Market Resolution",
+      "category": "Services",
+      "definition": "Market outcomes are determined by the Realitio oracle (reality.eth). Each market posts a question to Realitio upon creation. When the oracle finalizes the answer, the market's winning outcome is set and the withdrawal phase begins.",
+      "description": "During RCMarket.initialize, _postQuestionToOracle calls realitio.askQuestion (RCMarket.sol:394-407). The question uses template_id=2 (multiple choice), with the arbitrator address and timeout from the Factory. The market's marketLockingTime is the timestamp when trading stops; oracleResolutionTime is when the answer is expected (must be within 1 week after locking, per RCFactory.sol:537-541). getWinnerFromOracle can be called by anyone once isFinalized returns true and marketLockingTime has passed (RCMarket.sol:417-425). As a circuit breaker, if the oracle never resolves within 12 weeks of oracleResolutionTime, the circuitBreaker function sends the market to WITHDRAW state with no winner (RCMarket.sol:1107-1115). The factory owner can also force an amicable resolution via setAmicableResolution (RCMarket.sol:428-432).",
+      "files": [
+        "RCMarket.sol",
+        "RCFactory.sol",
+        "interfaces/IRealitio.sol"
+      ],
+      "purpose": "Decentralized outcome resolution independent of the Reality Cards team.",
+      "key_functions": [
+        "RCMarket._postQuestionToOracle: posts question to Realitio during initialization (RCMarket.sol:394-407)",
+        "RCMarket.getWinnerFromOracle: fetches result, calls setWinner (RCMarket.sol:417-425)",
+        "RCMarket.setAmicableResolution: factory owner override of oracle (RCMarket.sol:428-432)",
+        "RCMarket.lockMarket: auto-locks when marketLockingTime is reached via autoLock modifier (RCMarket.sol:441-460)",
+        "RCMarket.circuitBreaker: fallback after 12 weeks past oracleResolutionTime (RCMarket.sol:1107-1115)"
+      ],
+      "invariants": [
+        "winningOutcome can only be set once, and only when state == LOCKED (RCMarket.sol:464-476)",
+        "NFT transfer from RCNftHubL2 requires state == WITHDRAW (RCNftHubL2.sol:218, 230)"
+      ],
+      "external_calls": [
+        "realitio.askQuestion(...) in RCMarket._postQuestionToOracle:398-405",
+        "realitio.isFinalized(questionId) in RCMarket.isFinalized:411",
+        "realitio.resultFor(questionId) in RCMarket.getWinnerFromOracle:422"
+      ]
+    },
+    {
+      "id": "S-201.5",
+      "name": "Polygon L2/L1 NFT Bridge with Upgradability",
+      "category": "Cross Chain",
+      "definition": "Cards are minted as ERC-721 NFTs on Polygon (RCNftHubL2). When a market is in WITHDRAW state, winners can upgrade their Cards to mainnet (RCNftHubL1) via the Polygon PoS bridge, burning the Polygon token and minting an Ethereum mainnet token.",
+      "description": "Each Card's tokenId is globally unique: tokenId = cardIndex + totalNftMintCount (RCMarket.sol:36). On Polygon, RCNftHubL2.mint is called by the Factory with this composite tokenId (RCFactory.sol:596-602). The marketTracker mapping in RCNftHubL2 (RCNftHubL2.sol:29) maps each tokenId to its originating market address, enabling the transferFrom override to check the market state. withdrawnTokens mapping (RCNftHubL2.sol:36) prevents a withdrawn token from being re-deposited on Polygon, ensuring bridge integrity. upgradeCard in RCMarket (RCMarket.sol:324-335) calls nfthub.withdrawWithMetadata, which burns the Polygon token and emits TransferWithMetadata (with tokenURI as metadata) for the bridge predicate to pick up.",
+      "files": [
+        "RCNftHubL2.sol",
+        "RCNftHubL1.sol",
+        "RCMarket.sol",
+        "RCFactory.sol"
+      ],
+      "purpose": "Brings scarcity to Cards by enabling cross-chain NFT ownership. Upgraded Cards on mainnet are immune to Polygon-side manipulation.",
+      "key_functions": [
+        "RCNftHubL2.mint: Factory-only minting of Cards with tokenURI (RCNftHubL2.sol:84-98)",
+        "RCNftHubL2.transferFrom override: requires market.state == WITHDRAW (RCNftHubL2.sol:212-234)",
+        "RCNftHubL2.withdrawWithMetadata: burns Polygon token, emits metadata event for bridge (RCNftHubL2.sol:167-184)",
+        "RCMarket.upgradeCard: initiates upgrade if market approved (RCMarket.sol:324-335)",
+        "RCNftHubL1.mint: predicate-only minting on mainnet (RCNftHubL1.sol:42-58)"
+      ],
+      "invariants": [
+        "A tokenId exists on at most one chain at a time (RCNftHubL2.withdrawnTokens, RCNftHubL1.exists)",
+        "transferFrom on L2 is only possible when market is in WITHDRAW state (RCNftHubL2.sol:218, 230)"
+      ],
+      "external_calls": [
+        "nfthub.withdrawWithMetadata(tokenId) in RCMarket.upgradeCard:333 (bridges NFT to mainnet)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-201.1",
+      "title": "Race condition in RCOrderbook.findNewOwner prevents Card transfer when all bidders are foreclosed",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "In RCOrderbook.findNewOwner (line 532-570), a do-while loop deletes foreclosed bids until a non-foreclosed bidder is found. However, if ALL bidders for a Card are foreclosed, the loop terminates only when user[_market][index[_market][_market][_card]].next points to _market (the market itself, i.e., no owner). The function then calls transferCard with _oldOwner=_head.next==_market as the new owner, which RCMarket._transferCard would reject (line 362: 'Cannot send to/from zero address'). Even if it passed, no rent would be collected on an unowned Card, causing permanent DoS on the rent collection loop in RCMarket.collectRentAllCards (line 621-633).",
+      "files": ["RCOrderbook.sol", "RCMarket.sol"],
+      "cwe": "CWE-367",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCOrderbook.sol:549-558 (do-while deletes bids), RCOrderbook.sol:561-569 (calls transferCard with potentially _head.next==_market), RCMarket.sol:362 (zero-address guard). Recommended fix: check if _head.next == _market after the loop and handle the unowned Card state separately (set cardPrice to 0 and skip rent collection)."
+    },
+    {
+      "id": "F-201.2",
+      "title": "RCTreasury.collectRentUser uses truncated deposit calculation for foreclosure, ignoring pending bid in newRental",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "RCMarket.newRental (line 710-717) calculates _userTotalBidRate by adding the new price to the existing bidRate, then checks if deposit >= _userTotalBidRate / minRentalDayDivisor. However, the user's actual deposit at Treasury may have changed between the check and the actual rent collection. More critically, RCTreasury.foreclosureTimeUser (line 663-695) calculates foreclosure time using depositAbleToWithdraw, which itself calls rentOwedUser using the current rentalRate (the rate BEFORE the new bid is added). The calculation at line 684-686 adds _newBid to totalUserDailyRent for the deposit calculation, but uses the deposit at the time of the new bid (not accounting for rent that accrues between the bid placement and the next collectRentUser call). This can cause the foreclosure time to be overestimated by up to 1 block, allowing a user to place a bid that should foreclose them but doesn't get rejected.",
+      "files": ["RCTreasury.sol", "RCMarket.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCTreasury.sol:659-695 (foreclosureTimeUser), RCTreasury.sol:647-653 (depositAbleToWithdraw), RCMarket.sol:710-717 (newRental deposit check). The _newBid is not yet in rentalRate when depositAbleToWithdraw is called. Recommended fix: call collectRentUser before checking foreclosure time in foreclosureTimeUser when _newBid > 0."
+    },
+    {
+      "id": "F-201.3",
+      "title": "Orderbook search can fail under high congestion, permanently locking Card ownership",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "RCOrderbook._searchOrderbook (line 239-277) iterates through the bid list to find the correct position. If maxSearchIterations is set too low (default 1000, RCOrderbook.sol:64), or if the list is large and the bid price is low, the function reverts with 'Position in orderbook not found' (line 268). This prevents the user from placing a bid, trapping the Card's ownership with the current holder. Since the current holder cannot exit (their bid would also fail the search), and no new bidder can enter, the Card becomes unrentable. The maxSearchIterations is an uberOwner-configurable parameter (RCOrderbook.sol:129-144), but changing it is itself a governance action that could be delayed or gassed out.",
+      "files": ["RCOrderbook.sol"],
+      "cwe": "CWE-400",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCOrderbook.sol:239-277 (_searchOrderbook with max iterations check at line 268), RCOrderbook.sol:64 (maxSearchIterations default=1000). Recommended fix: implement a binary search by price on the linked list, or paginate the search."
+    },
+    {
+      "id": "F-201.4",
+      "title": "Safe Mode payout calculation undercounts winner's own rent in SAFE_MODE branch",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In RCMarket._payoutWinnings (line 503-533), the SAFE_MODE branch (line 513-521) calculates _remainingPot as ((totalRentCollected - rentCollectedPerCard[winningOutcome]) * _remainingCut) / 1000. This excludes all rent paid on the winning Card from the pool. The winner's own rent (rentCollectedPerUserPerCard[winner][winningOutcome]) is added back to their winnings (line 519-521). However, rentCollectedPerUserPerCard tracks rent PAID, which includes both the winner's own payments and any refunded amounts (from timeLimit expiry, see line 1017-1021). When a refund is processed, it reduces marketBalance via treasury.refundUser but does NOT reduce rentCollectedPerUserPerCard. This means the winner's refunded amounts are counted twice: once as a deposit refund and once as 'winnings' in the SAFE_MODE payout.",
+      "files": ["RCMarket.sol", "RCTreasury.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCMarket.sol:513-521 (SAFE_MODE remainingPot), RCMarket.sol:519-521 (winner gets back their rentCollectedPerUserPerCard), RCMarket.sol:1017-1021 (refund does not adjust rentCollectedPerUserPerCard). The same double-count exists in the non-SAFE_MODE path for non-winning Card renters. Recommended fix: subtract refunded amounts from rentCollectedPerUserPerCard when refunds are issued."
+    },
+    {
+      "id": "F-201.5",
+      "title": "Market factory timestamp validation allows market to start immediately if advancedWarning is set to 0",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "RCFactory.createMarket (line 516-541) validates market timestamps. The advancedWarning check at lines 519-528 uses a compound OR condition: if advancedWarning == 0, then BOTH require statements are skipped (since _timestamps[0] >= block.timestamp is typically true, but _timestamps[0] - 0 > block.timestamp may fail). However, when advancedWarning == 0 is combined with _timestamps[0] == block.timestamp, both checks pass: the first check passes because >= is used, and the second passes because block.timestamp - 0 > block.timestamp is false, but the || short-circuits. This allows markets to open in the same block as creation, potentially front-running other users' market creation transactions. The minimum price increase validation at RCMarket.newRental:648-654 then allows the first bidder to rent at MIN_RENTAL_VALUE (1 wei) if cardPrice is 0.",
+      "files": ["RCFactory.sol", "RCMarket.sol"],
+      "cwe": "CWE-345",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCFactory.sol:519-528 (advancedWarning timestamp checks), RCMarket.sol:274-276 (auto-increment state if marketOpeningTime <= block.timestamp). Note: this is partially mitigated by the front-running protection at RCMarket.sol:789 (exitedTimestamp blocks same-block re-rent) but the market creation front-run is still possible. Recommended fix: require _timestamps[0] > block.timestamp + advancedWarning as a single condition."
+    },
+    {
+      "id": "F-201.6",
+      "title": "RCTreasury.updateRentalRate does not validate _oldPrice and _newPrice are consistent with stored values",
+      "severity": "Medium",
+      "category": "Storage & Memory",
+      "summary": "RCTreasury.updateRentalRate (line 537-579) is called by RCOrderbook whenever ownership changes. It subtracts _oldPrice from the old owner's rentalRate and adds _newPrice to the new owner's rentalRate. The function trusts the _oldPrice and _newPrice parameters from the orderbook without re-reading them from storage. If the orderbook's internal Bid record is corrupted (e.g., via the array-pop overwrite during bid deletion at RCOrderbook.sol:476-479), the orderbook could pass an incorrect _oldPrice, causing the rentalRate to become permanently miscalculated. The orderbook tracks prices in its Bid struct (RCOrderbook.sol:21-28) and also in the ownerOf mapping (RCOrderbook.sol:47), but these are not cross-validated. An incorrect rentalRate would cause incorrect foreclosure calculations.",
+      "files": ["RCTreasury.sol", "RCOrderbook.sol"],
+      "cwe": "CWE-345",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCTreasury.sol:537-579 (updateRentalRate trusts parameters), RCOrderbook.sol:476-479 (array-pop can corrupt bid data). The orderbook's bidExists check (RCOrderbook.sol:770-791) cannot detect price corruption. Recommended fix: re-read _oldPrice from the orderbook's storage in updateRentalRate before subtraction."
+    },
+    {
+      "id": "F-201.7",
+      "title": "RCMarket._collectRentAction case 8 condition ordering creates inconsistent refund logic",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "In RCMarket._collectRentAction (line 988-1015), Case 8 handles the situation where all three events occur simultaneously (foreclosure, time-limit expiry, and market lock). The nested if-else chain (lines 994-1015) has condition ordering that prioritizes user forecloses first, then time-limit hit, then market lock. When _timeUserForeclosed == _cardTimeLimitTimestamp (equal timestamps), the first branch is taken (lines 997-1001: user foreclosed first or at same time), setting _newOwner=true. However, this means a user who foreclosed at the exact same timestamp as their time limit would receive the Card back (they're the new owner) while still having paid full rent for that period. The equality case at line 995 (_timeUserForeclosed <= _cardTimeLimitTimestamp) is grouped with the strict-less-than case, but logically represents a tie that should perhaps go to market-lock-priority.",
+      "files": ["RCMarket.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCMarket.sol:994-1015 (Case 8 nested if-else), RCMarket.sol:995 (_timeUserForeclosed <= _cardTimeLimitTimestamp grouped with < comparison). The equality case is a subtle edge that could cause the losing owner to pay full rent for a period they simultaneously foreclosed and hit their time limit. Recommended fix: separate the equality case and handle it explicitly."
+    },
+    {
+      "id": "F-201.8",
+      "title": "RCOrderbook.closeMarket leaves bidRate unchanged for non-owner bidders",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "RCOrderbook.closeMarket (line 633-669) is called by RCMarket.lockMarket. It only calls treasury.updateRentalRate for the CURRENT owner of each Card (RCOrderbook.sol:637-647), setting their rentalRate to 0. However, non-owner bidders who had placed bids in the market still have their bidRate contribution in RCTreasury (via increaseBidRate calls at RCOrderbook.sol:328 and 394). These bidRate contributions are never reduced. The function detach the market from the bid chain (lines 653-658) and push bids into a 'waste pile' for later cleanup via cleanWastePile (RCOrderbook.sol:716-759), but cleanWastePile only deletes the bids without calling treasury.decreaseBidRate. This means a user who bid on a Card but never owned it would have their bidRate stuck at the Treasury forever, potentially preventing them from renting other Cards or causing false foreclosure triggers.",
+      "files": ["RCOrderbook.sol", "RCTreasury.sol"],
+      "cwe": "CWE-400",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCOrderbook.sol:633-669 (closeMarket only updates owner rentalRate), RCOrderbook.sol:716-759 (cleanWastePile deletes bids without decreaseBidRate). Note: removeOldBids (RCOrderbook.sol:674-713) does call decreaseBidRate but only for users with bids in closed markets, and is limited by maxDeletions. Recommended fix: add decreaseBidRate calls in cleanWastePile for each deleted bid."
+    },
+    {
+      "id": "F-201.9",
+      "title": "NativeMetaTransaction.executeMetaTransaction allows front-running via tx.origin",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "NativeMetaTransaction.executeMetaTransaction (line 31-67) verifies the EIP-712 signature using ecrecover to confirm the signer matches userAddress. The function then calls address(this).call(abi.encodePacked(functionSignature, userAddress)), appending userAddress to the calldata. The msgSender() function (line 107-122) resolves the sender by checking if msg.sender == address(this) (meta-transaction) and extracting the user address from calldata. However, the EIP-712 signature covers the functionSignature but does NOT include msg.sender (the relayer address). A malicious relayer could observe a user's signed meta-transaction in the mempool and front-run it by submitting the same transaction with a higher gas price. Since the signature is valid for any relayer, the front-run succeeds. Additionally, the nonce increment happens AFTER the call (line 51), meaning a front-run could cause the legitimate transaction to revert due to nonce mismatch, and the relayer could then submit the user's original transaction themselves.",
+      "files": ["lib/NativeMetaTransaction.sol", "lib/EIP712Base.sol"],
+      "cwe": "CWE-346",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: NativeMetaTransaction.sol:31-67 (executeMetaTransaction), NativeMetaTransaction.sol:45-47 (signature verification), NativeMetaTransaction.sol:51 (nonce increment after call). The EIP-712 domain separator does not include a chain ID or nonce, making replay across chains or via flashbots possible. Recommended fix: include the relayer address (msg.sender) in the EIP-712 hash, or use a commit-reveal scheme."
+    },
+    {
+      "id": "F-201.10",
+      "title": "RCNftHubL2.transferFrom owner check uses wrong msg.sender variant in withdrawWithMetadata",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "RCNftHubL2.withdrawWithMetadata (line 167-184) checks require(msgSender() == ownerOf(tokenId), '...') at line 170, using msgSender() (the meta-transaction aware sender resolver). However, the same contract's transferFrom override (line 219) uses require(ownerOf(tokenId) == msg.sender, 'Not owner'), using standard msg.sender. Meanwhile, the withdraw function (line 159-165) uses require(_msgSender() == ownerOf(tokenId), '...') at line 160, using _msgSender() from AccessControl. This inconsistency means that a meta-transaction initiator who calls withdrawWithMetadata directly (bypassing the market contract) would pass the owner check via msgSender(), but the actual transfer would use _msgSender() or msg.sender inconsistently. The withdrawWithMetadata function also uses msgSender() in the require at line 170 but _burn at line 183 (which uses _msgSender() internally), creating a mismatch where the signature check and the actual burn could have different senders.",
+      "files": ["nfthubs/RCNftHubL2.sol", "lib/NativeMetaTransaction.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "undetermined",
+      "comments": "Code reference: RCNftHubL2.sol:159-165 (withdraw uses _msgSender()), RCNftHubL2.sol:167-184 (withdrawWithMetadata uses msgSender()), RCNftHubL2.sol:212-234 (transferFrom uses msg.sender). Note: this is less critical because withdraw and withdrawWithMetadata are only callable by Markets (isMarket check at line 158, 168), not directly by users. However, the inconsistency could lead to bugs if the function is called via meta-transaction and the market's msgSender differs from the user's intent. Recommended fix: standardize all ownership checks on _msgSender() or msgSender() consistently."
+    }
+  ],
+  "links": [
+    {"src": "S-201.1", "dst": "F-201.1", "kind": "in-project", "note": "F-201.1 describes a DoS in the findNewOwner mechanism, which is central to S-201.1's Card ownership transfer system. If all bidders are foreclosed, no new owner can be found, breaking the core rental mechanism."},
+    {"src": "S-201.1", "dst": "F-201.2", "kind": "in-project", "note": "F-201.2 describes an incorrect foreclosure time calculation that affects bid placement in newRental, which is the core rent-acquisition function in S-201.1."},
+    {"src": "S-201.1", "dst": "F-201.3", "kind": "in-project", "note": "F-201.3 describes a DoS in _searchOrderbook, which is called during bid placement (addBidToOrderbook). If the search fails, no new rental can be placed, trapping Card ownership with the current holder."},
+    {"src": "S-201.2", "dst": "F-201.4", "kind": "in-project", "note": "F-201.4 describes a double-counting bug in Safe Mode payout that affects S-201.2's time-weighted payout system. Refunded rent is counted both as deposit return and as winnings."},
+    {"src": "S-201.1", "dst": "F-201.5", "kind": "in-project", "note": "F-201.5 describes how advancedWarning==0 combined with timestamp checks allows immediate market opening, enabling front-running of market creation that violates S-201.1's expected fair-rental Invariant."},
+    {"src": "S-201.3", "dst": "F-201.6", "kind": "in-project", "note": "F-201.6 describes how corrupted bid prices in the orderbook's array-pop mechanism can corrupt the rentalRate stored in Treasury, directly breaking S-201.3's foreclosure logic."},
+    {"src": "S-201.2", "dst": "F-201.7", "kind": "in-project", "note": "F-201.7 describes an edge case in the 8-case rent collection state machine where equal timestamps cause the wrong owner to be credited with timeHeld, breaking S-201.2's time-tracking invariants."},
+    {"src": "S-201.3", "dst": "F-201.8", "kind": "in-project", "note": "F-201.8 describes how closeMarket leaves bidRate unchanged for non-owner bidders. These locked bidRates prevent users from renting other Cards, potentially triggering false foreclosures under S-201.3's deposit enforcement."},
+    {"src": "S-201.1", "dst": "F-201.9", "kind": "in-project", "note": "F-201.9 describes front-running of meta-transactions. Since all core market functions (newRental, exit, etc.) support meta-transactions, this affects S-201.1's rental mechanism directly."},
+    {"src": "S-201.5", "dst": "F-201.10", "kind": "in-project", "note": "F-201.10 describes inconsistent msg.sender resolution in RCNftHubL2's withdrawal functions, which are part of S-201.5's cross-chain NFT bridge mechanism."},
+    {"src": "S-201.3", "dst": "S-201.1", "kind": "in-project", "note": "S-201.3 (foreclosure) is the mechanism that drives ownership changes in S-201.1 (NFT rental). When a user forecloses, findNewOwner transfers the Card, which calls _collectRentAction to update timeHeld."},
+    {"src": "S-201.4", "dst": "S-201.2", "kind": "in-project", "note": "S-201.4 (oracle resolution) gates S-201.2 (time-weighted payout). No winnings can be paid until the oracle finalizes the winning outcome, and only then are timeHeld balances converted to actual payouts."},
+    {"src": "S-201.1", "dst": "S-201.5", "kind": "in-project", "note": "S-201.1's market resolution (LOCKED -> WITHDRAW) is what enables S-201.5's NFT upgrade. RCNftHubL2.transferFrom requires market.state == WITHDRAW, tying both semantics together."}
+  ]
+}

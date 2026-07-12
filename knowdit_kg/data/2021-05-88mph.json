@@ -1,0 +1,436 @@
+{
+  "_trace": {
+    "project": "2021-05-88mph",
+    "audit_date": "2021-05",
+    "files_read": [
+      {"path": "src/contracts/DInterest.sol", "lines": 1680, "purpose": "Main fixed-rate deposit pool — core protocol logic (deposit, withdraw, fund, surplus accounting, virtual ZCB tokens)"},
+      {"path": "src/contracts/Factory.sol", "lines": 325, "purpose": "EIP-1167 minimal proxy factory for all contract clones"},
+      {"path": "src/contracts/DInterestWithDepositFee.sol", "lines": 159, "purpose": "Variant of DInterest for money markets with deposit fees"},
+      {"path": "src/contracts/rewards/MPHToken.sol", "lines": 34, "purpose": "ERC20 MPH token with ownerMint capability (onlyOwner)"},
+      {"path": "src/contracts/rewards/MPHMinterLegacy.sol", "lines": 303, "purpose": "MPH reward minter for depositors/funders with vesting, takeBack logic"},
+      {"path": "src/contracts/rewards/MPHMinter.sol", "lines": 144, "purpose": "MPHMinter v3 extension with Vesting02 integration and funding dividend distribution"},
+      {"path": "src/contracts/rewards/Vesting.sol", "lines": 102, "purpose": "Linear MPH vesting contract with per-account vest lists"},
+      {"path": "src/contracts/rewards/Vesting02.sol", "lines": 237, "purpose": "V2 vesting as ERC-721 NFT tied to deposit terms, withdrawal rate per stablecoin per second"},
+      {"path": "src/contracts/rewards/xMPH.sol", "lines": 175, "purpose": "Staked MPH ERC20 wrapper with linear reward unlock period"},
+      {"path": "src/contracts/models/issuance/MPHIssuanceModel02.sol", "lines": 269, "purpose": "MPH issuance model: depositor/funder reward multipliers, takeBack on early withdrawal"},
+      {"path": "src/contracts/models/interest/LinearInterestModel.sol", "lines": 32, "purpose": "Simple linear interest calculation: deposit * rate * multiplier * period"},
+      {"path": "src/contracts/models/interest/LinearDecayInterestModel.sol", "lines": 48, "purpose": "Interest model with decaying multiplier over deposit period"},
+      {"path": "src/contracts/models/interest-oracle/EMAOracle.sol", "lines": 92, "purpose": "Exponential moving average of money market income index"},
+      {"path": "src/contracts/models/fee/PercentageFeeModel.sol", "lines": 181, "purpose": "ERC20 percentage fee on interest, with pool/deposit-level overrides"},
+      {"path": "src/contracts/moneymarkets/IMoneyMarket.sol", "lines": 63, "purpose": "Abstract money market interface (deposit, withdraw, totalValue, incomeIndex)"},
+      {"path": "src/contracts/moneymarkets/aave/AaveMarket.sol", "lines": 133, "purpose": "Aave v2 money market adapter"},
+      {"path": "src/contracts/moneymarkets/compound/CompoundERC20Market.sol", "lines": 127, "purpose": "Compound money market adapter (cToken)"},
+      {"path": "src/contracts/moneymarkets/cream/CreamERC20Market.sol", "lines": 105, "purpose": "Cream Finance money market adapter"},
+      {"path": "src/contracts/moneymarkets/harvest/HarvestMarket.sol", "lines": 133, "purpose": "Harvest Finance money market adapter (vault + staking pool)"},
+      {"path": "src/contracts/moneymarkets/yvault/YVaultMarket.sol", "lines": 104, "purpose": "Yearn vault money market adapter"},
+      {"path": "src/contracts/tokens/FundingMultitoken.sol", "lines": 139, "purpose": "ERC-1155 multitoken for funder positions with dividend distribution"},
+      {"path": "src/contracts/tokens/NFT.sol", "lines": 54, "purpose": "ERC-721 NFT representing deposit ownership"},
+      {"path": "src/contracts/zero-coupon-bond/ZeroCouponBond.sol", "lines": 294, "purpose": "ERC-20 ZCB wrapper around a DInterest deposit"},
+      {"path": "src/contracts/libs/DecMath.sol", "lines": 16, "purpose": "18-decimal precision math (decmul, decdiv)"},
+      {"path": "src/contracts/libs/ERC1155DividendToken.sol", "lines": 334, "purpose": "ERC-1155 with magnified dividend per share accounting"},
+      {"path": "src/contracts/libs/ERC1155Base.sol", "lines": 150, "purpose": "ERC-1155 access-controlled minting/burning, totalSupply tracking"},
+      {"path": "src/contracts/libs/WrappedERC1155Token.sol", "lines": 196, "purpose": "ERC-1155 with optional ERC-20 wrapper per token ID"},
+      {"path": "src/contracts/libs/ERC20Wrapper.sol", "lines": 252, "purpose": "ERC-20 wrapper for a single ERC-1155 token ID"},
+      {"path": "src/contracts/libs/ERC1155Upgradeable.sol", "lines": 619, "purpose": "Full ERC-1155 upgradeable implementation (OZ)"},
+      {"path": "src/contracts/libs/SafeERC20.sol", "lines": 91, "purpose": "SafeERC20 with USDT-compatible approve pattern"},
+      {"path": "src/contracts/libs/Rescuable.sol", "lines": 40, "purpose": "ERC20 token rescue mechanism with access control"},
+      {"path": "src/contracts/libs/Sponsorable.sol", "lines": 139, "purpose": "Meta-transaction / gas sponsorship via ECDSA signatures"},
+      {"path": "src/contracts/libs/AdminControlled.sol", "lines": 19, "purpose": "Simple AccessControl wrapper for admin-only functions"},
+      {"path": "src/contracts/rewards/dumpers/OneSplitDumper.sol", "lines": 71, "purpose": "Dumps reward tokens (COMP, CRV) to xMPH via 1inch OneSplit"},
+      {"path": "src/contracts/rewards/dumpers/Dumper.sol", "lines": 13, "purpose": "Combines OneSplitDumper, CurveLPWithdrawer, YearnWithdrawer"},
+      {"path": "src/contracts/rewards/dumpers/withdrawers/YearnWithdrawer.sol", "lines": 14, "purpose": "Yearn vault token withdrawal helper"},
+      {"path": "src/contracts/rewards/dumpers/withdrawers/CurveLPWithdrawer.sol", "lines": 69, "purpose": "Curve LP withdrawal helper (2-5 coin pools, one-coin exit)"},
+      {"path": "src/contracts/zaps/ZapCurve.sol", "lines": 169, "purpose": "One-tap deposit into 88mph via Curve Finance swap"}
+    ],
+    "key_architecture_observations": [
+      "DInterest uses virtual tokens as zero-coupon bonds: virtualTokenTotalSupply = depositAmount + interestAmount, and _depositVirtualTokenToPrincipal (line 1558) converts back using interestRate + feeRate decomposition — precision loss in decdiv/decmul can accumulate",
+      "Funding mechanism: funders pay fixed-rate interest upfront (via stablecoins deposited into pool) and receive floating-rate interest from money market via FundingMultitoken dividend distribution — a principal-per-token accounting model with incomeIndex tracking",
+      "Surplus accounting (surplus() line 555) computes pool's totalValue vs totalOwed (deposits + interest + fees + funder interest) — negative surplus blocks new funding via require in _fundRecordData line 1286",
+      "MPH vesting on early withdrawal: takeBackDepositorReward (MPHMinterLegacy line 148) returns full mintMPHAmount as takeBack on early=true, but depositor keeps deposit + interest; vesting02 unlock is tied to deposit maturationTimestamp (Vesting02 line 183)",
+      "EMAOracle updateAndQuery (line 55) computes incomingValue = (newIncomeIndex - lastIncomeIndex) / lastIncomeIndex / timeElapsed — if newIncomeIndex == lastIncomeIndex, incomingValue = 0, causing EMA to never update during low-activity periods",
+      "Multiple money market adapters (Aave, Compound, Cream, Harvest, Yearn) share the IMoneyMarket interface but differ in totalValue calculation: YVaultMarket line 70 uses stablecoin.balanceOf(address(this)) for withdraw which returns ALL contract balance, not just the withdrawal amount",
+      "OneSplitDumper notifies xMPH rewards (line 68) by calling distributeReward which locks rewards for rewardUnlockPeriod — if rewardUnlockPeriod is 0, rewards distribute immediately",
+      "ERC1155DividendToken magnification (magnitude = 2**128) for dividend accounting prevents dust loss but requires SafeCastUpgradeable for negative corrections (line 18) — underflow in accumulativeDividendOf would revert",
+      "DInterest depositNFT and fundingMultitoken ownership: DInterest must be owner of both NFT (line 210) and have MINTER_BURNER_ROLE on multitoken — if ownership is transferred, all deposit operations revert",
+      "LinearDecayInterestModel multiplier = multiplierIntercept - (depositPeriodInSeconds * multiplierSlope) — if multiplierDecrease >= multiplierIntercept, multiplier becomes 0 and no interest is offered (line 25-28)"
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-196.1",
+      "name": "Fixed-Rate Deposit Pool",
+      "category": "Lending",
+      "definition": "A smart contract pool (DInterest) that accepts user deposits of a single stablecoin and commits to paying a fixed-rate interest amount at a predetermined maturation timestamp, while the pool deposits funds into a configurable money market (Aave/Compound/Cream/Harvest/Yearn) to generate the floating-rate yield that funds the fixed rate.",
+      "description": "Depositors lock stablecoins for a fixed period and receive virtual tokens representing a zero-coupon bond (ZCB). Virtual tokens appreciate 1:1 with interest over the deposit period. After maturation, burning virtual tokens redeems depositAmount + interestAmount. The pool supports topup (add funds at current oracle rate) and rollover (withdraw and re-deposit at maturity).",
+      "files": [
+        "src/contracts/DInterest.sol",
+        "src/contracts/DInterestWithDepositFee.sol",
+        "src/contracts/Factory.sol"
+      ],
+      "purpose": "Core lending mechanism enabling fixed-rate borrowing/lending. The pool is the central settlement contract for all deposit operations, money market interactions, and funding accounting.",
+      "key_functions": [
+        "deposit(depositAmount, maturationTimestamp) -> (depositID, interestAmount) [line 280]",
+        "withdraw(depositID, virtualTokenAmount, early) -> withdrawnStablecoinAmount [line 327]",
+        "topupDeposit(depositID, depositAmount) -> interestAmount [line 295]",
+        "rolloverDeposit(depositID, maturationTimestamp) -> (newDepositID, interestAmount) [line 310]",
+        "fund(depositID, fundAmount) -> fundingID [line 348]",
+        "payInterestToFunders(fundingID) -> interestAmount [line 362]",
+        "calculateInterestAmount(depositAmount, depositPeriodInSeconds) [line 505]",
+        "surplus() -> (isNegative, surplusAmount) [line 555]",
+        "skimSurplus(recipient) [line 1670]"
+      ],
+      "invariants": [
+        "virtualTokenTotalSupply == depositAmount + interestAmount (after fees) at deposit time",
+        "totalDeposit + totalInterestOwed + totalFeeOwed + totalInterestOwedToFunders() <= moneyMarket.totalValue() at all times when surplus is positive",
+        "Depositor can always withdraw depositAmount + earned interest after maturation (minus fees)",
+        "Fixed interest amount is determined at deposit time and does not change regardless of subsequent money market rate changes"
+      ],
+      "external_calls": [
+        "moneyMarket.deposit(amount) — lends stablecoins to underlying protocol",
+        "moneyMarket.withdraw(amount) — withdraws from underlying",
+        "moneyMarket.totalValue() — queries total holdings",
+        "moneyMarket.incomeIndex() — queries accumulated yield per unit",
+        "interestOracle.updateAndQuery() — gets EMA floating rate",
+        "feeModel.getInterestFeeAmount() — computes protocol fee",
+        "feeModel.getEarlyWithdrawFeeAmount() — computes early exit penalty",
+        "mphMinter.createVestForDeposit() — creates MPH reward vest",
+        "mphMinter.distributeFundingRewards() — mints funder MPH rewards",
+        "depositNFT.mint() — mints deposit ERC-721",
+        "fundingMultitoken.mint() — mints funder ERC-1155",
+        "fundingMultitoken.distributeDividends() — distributes floating interest"
+      ]
+    },
+    {
+      "id": "S-196.2",
+      "name": "Deficit Funder / Floating-Rate Bond",
+      "category": "Lending",
+      "definition": "A mechanism where a funder deposits stablecoins equal to a deposit's fixed-rate interest obligation, thereby funding the fixed rate. In return, the funder receives ERC-1155 funding tokens and becomes entitled to the floating-rate interest that the deposit earns in the money market. The funder's position is represented as principalPerToken which scales as interest accrues.",
+      "description": "Funders provide liquidity to cover the pool's fixed-rate obligation. The fund() function (line 348) accepts fundAmount up to the deposit's rawSurplus magnitude. Funding tokens are ERC-1155 multitokens that also receive dividend distributions of floating interest. Funding positions use an income-index tracking model: principalPerToken is adjusted as the money market generates yield, and accrued interest = fundedPrincipal * (currentIndex / recordedIndex - 1).",
+      "files": [
+        "src/contracts/DInterest.sol",
+        "src/contracts/tokens/FundingMultitoken.sol"
+      ],
+      "purpose": "Enables the fixed-rate mechanism by having market participants (funders) absorb the interest rate risk. The protocol acts as intermediary matching fixed-rate borrowers (depositors) with floating-rate lenders (funders).",
+      "key_functions": [
+        "fund(depositID, fundAmount) -> fundingID [DInterest line 348]",
+        "payInterestToFunders(fundingID) -> interestAmount [DInterest line 362]",
+        "_fundRecordData() — creates Funding struct, mints multitokens [DInterest line 1278]",
+        "_payInterestToFunders() — distributes floating interest [DInterest line 1376]",
+        "distributeDividends(tokenID, dividendToken, amount) [FundingMultitoken line 64]"
+      ],
+      "invariants": [
+        "Funder's principalPerToken only decreases (not increases) during withdrawals",
+        "Total funded principal across all fundings cannot exceed the pool's deficit (rawSurplus of unfunded portions)",
+        "Funding tokens are fungible within a fundingID — all holders share proportionally in dividends"
+      ],
+      "external_calls": [
+        "fundingMultitoken.mint() — mints ERC-1155 funding tokens",
+        "fundingMultitoken.distributeDividends() — pays floating interest to funders",
+        "mphMinter.distributeFundingRewards() — mints MPH to funders"
+      ]
+    },
+    {
+      "id": "S-196.3",
+      "name": "MPH Reward Distribution with Vesting",
+      "category": "Yield",
+      "definition": "The protocol distributes MPH governance tokens to depositors and funders as yield incentives. Depositor rewards vest linearly over the deposit period (via Vesting02 as ERC-721 NFTs) or over a configurable period (Vesting). Early withdrawal triggers full MPH takeback. Funder rewards vest over poolFunderRewardVestPeriod.",
+      "description": "MPHMinter computes rewards using pool-specific multipliers from MPHIssuanceModel02. Depositor rewards are minted to MPHMinter and vested via Vesting/Vesting02. Funder rewards are distributed as dividends via FundingMultitoken. The protocol supports three reward recipients: depositor (vested), dev wallet, gov treasury. On early withdrawal, the full mintMPHAmount is taken back from the depositor via transferFrom.",
+      "files": [
+        "src/contracts/rewards/MPHMinterLegacy.sol",
+        "src/contracts/rewards/MPHMinter.sol",
+        "src/contracts/rewards/Vesting.sol",
+        "src/contracts/rewards/Vesting02.sol",
+        "src/contracts/rewards/xMPH.sol",
+        "src/contracts/models/issuance/MPHIssuanceModel02.sol"
+      ],
+      "purpose": "Incentivizes liquidity provision and deposit activity by rewarding users with protocol governance tokens, while aligning incentives through vesting cliffs tied to deposit maturation.",
+      "key_functions": [
+        "mintDepositorReward(to, depositAmount, depositPeriod, interestAmount) [MPHMinterLegacy line 98]",
+        "takeBackDepositorReward(from, mintMPHAmount, early) [MPHMinterLegacy line 148]",
+        "mintFunderReward(to, depositAmount, ...) [MPHMinterLegacy line 195]",
+        "createVestForDeposit(account, depositID, multiplier) [MPHMinter line 65]",
+        "distributeFundingRewards(fundingID, interestAmount) [MPHMinter line 105]",
+        "withdraw(vestID) [Vesting02 line 136]",
+        "deposit(mphAmount) / withdraw(shareAmount) [xMPH line 72, 88]",
+        "distributeReward(rewardAmount) [xMPH line 137]"
+      ],
+      "invariants": [
+        "Total MPH minted to (depositor + dev + gov) <= poolDepositorRewardMintMultiplier * depositAmount * depositPeriod",
+        "On early withdrawal, takeBackAmount == mintMPHAmount (100% takeback)",
+        "Vesting02 withdrawable amount is bounded by deposit.maturationTimestamp (line 183)",
+        "xMPH pricePerFullShare only decreases when new rewards are locked"
+      ],
+      "external_calls": [
+        "mph.ownerMint() — mints new MPH tokens",
+        "mph.transfer() / mph.transferFrom() — moves MPH for vesting and takeback",
+        "mph.burn() — burns remainder after takeback split",
+        "vesting.vest() — creates linear vest",
+        "vesting02.createVestForDeposit() — creates NFT vest tied to deposit",
+        "fundingMultitoken.distributeDividends() — distributes funder rewards"
+      ]
+    },
+    {
+      "id": "S-196.4",
+      "name": "Money Market Adapter Layer",
+      "category": "Yield",
+      "definition": "A unified adapter interface (IMoneyMarket) that allows DInterest to plug into various yield sources (Aave, Compound, Cream, Harvest vaults, Yearn vaults). Each adapter abstracts deposit, withdraw, totalValue, incomeIndex, and reward claiming for its underlying protocol.",
+      "description": "All adapters inherit IMoneyMarket which mandates: deposit(amount), withdraw(amountInUnderlying), totalValue(), incomeIndex(), claimRewards(), setRewards(). They all enforce onlyOwner (DInterest must own the adapter). Aave and Compound adapters claim governance tokens (AAVE, COMP). Harvest also stakes vault tokens in staking pool. YVault uses pricePerShare as both totalValue and incomeIndex.",
+      "files": [
+        "src/contracts/moneymarkets/IMoneyMarket.sol",
+        "src/contracts/moneymarkets/aave/AaveMarket.sol",
+        "src/contracts/moneymarkets/compound/CompoundERC20Market.sol",
+        "src/contracts/moneymarkets/cream/CreamERC20Market.sol",
+        "src/contracts/moneymarkets/harvest/HarvestMarket.sol",
+        "src/contracts/moneymarkets/yvault/YVaultMarket.sol"
+      ],
+      "purpose": "Provides capital efficiency by allowing 88mph to work with any ERC-20 lending protocol. Enables permissionless pool creation via Factory using any supported adapter.",
+      "key_functions": [
+        "deposit(amount) [each adapter, onlyOwner]",
+        "withdraw(amountInUnderlying) -> actualAmountWithdrawn [each adapter]",
+        "totalValue() [compound/yvault/harvest use cTokenPrice * balance; aave uses aToken.balance]",
+        "incomeIndex() [compound/cream use exchangeRateCurrent; aave uses getReserveNormalizedIncome; yvault uses pricePerShare]",
+        "claimRewards() [compound claims COMP; aave claims staked AAVE; harvest calls getReward]"
+      ],
+      "invariants": [
+        "totalValue() always equals the underlying holdings expressed in stablecoin terms",
+        "incomeIndex() is non-decreasing in normal operation (yield accrues monotonically)",
+        "Only DInterest (as owner) can call deposit/withdraw on adapters"
+      ],
+      "external_calls": [
+        "cToken.mint() / cToken.redeemUnderlying() — Compound interactions",
+        "lendingPool.deposit() / lendingPool.withdraw() — Aave v2",
+        "vault.deposit() / vault.withdraw() — Yearn",
+        "stakingPool.stake() / stakingPool.withdraw() / stakingPool.getReward() — Harvest staking"
+      ]
+    },
+    {
+      "id": "S-196.5",
+      "name": "Zero-Coupon Bond Wrapper (ERC-20)",
+      "category": "Yield",
+      "definition": "A deploy-once ERC-20 token contract (ZeroCouponBond) that wraps a single DInterest deposit, allowing users to trade fixed-rate positions as standard ERC-20 tokens. Bond holders can mint more bonds by depositing, redeem at maturity 1:1 for stablecoins, or early-redeem at a loss.",
+      "description": "Created via Factory.createZeroCouponBond() with a fixed depositID, maturationTimestamp, and initial deposit. The ZCB contract owns the DInterest deposit and issues ERC-20 tokens representing depositAmount + interestAmount. Minting adds to the deposit via topupDeposit; early redemption calls pool.withdraw with early=true; regular redemption waits for maturationTimestamp and withdraws the full deposit.",
+      "files": [
+        "src/contracts/zero-coupon-bond/ZeroCouponBond.sol"
+      ],
+      "purpose": "Enables secondary market trading of fixed-rate positions. Arbitrageurs can mint ZCBs at discount and trade them; end users can redeem at maturity for fixed yield. Also used by ZapCurve for one-tap Curve → 88mph deposits.",
+      "key_functions": [
+        "mint(depositAmount) -> mintedAmount [line 93]",
+        "earlyRedeem(bondAmount) -> stablecoinsRedeemed [line 107]",
+        "redeem(amount, withdrawDepositIfNeeded) [line 131]",
+        "withdrawDeposit() [line 118]",
+        "_mintInternal() — deposits + topups pool [line 217]",
+        "_redeem() — waits for maturation [line 255]"
+      ],
+      "invariants": [
+        "ZCB supply equals the total virtualTokenTotalSupply of the underlying deposit",
+        "Early redeem always returns less than face value (no accrued interest + early penalty)",
+        "Only the ZCB contract (not direct depositNFT holders) interacts with the pool deposit"
+      ],
+      "external_calls": [
+        "pool.deposit() — creates initial deposit",
+        "pool.topupDeposit() — adds to existing deposit",
+        "pool.withdraw(depositID, amount, early) — extracts funds",
+        "vesting02.safeTransferFrom() — transfers vest NFT"
+      ]
+    },
+    {
+      "id": "S-196.6",
+      "name": "ERC-1155 Dividend-Bearing Funding Tokens",
+      "category": "Yield",
+      "definition": "Funding positions are represented as ERC-1155 multitokens (FundingMultitoken), where each token ID corresponds to a funding. The multitoken supports multiple dividend token types and optionally wraps each token ID as an ERC-20. Dividends are distributed proportionally to all holders of a given token ID using a magnified-dividend-per-share accounting model.",
+      "description": "ERC1155DividendToken uses magnifiedDividendPerShare (scaled by magnitude=2**128) to allow accurate dividend distribution even for small amounts. When dividends are distributed, magnifiedDividendPerShare increases by (amount * magnitude) / totalSupply. When tokens are transferred, magnifiedDividendCorrections maintain correct per-holder accounting. ERC20Wrapper allows each token ID to be traded as a standard ERC-20 with allowance/transfer semantics.",
+      "files": [
+        "src/contracts/tokens/FundingMultitoken.sol",
+        "src/contracts/libs/ERC1155DividendToken.sol",
+        "src/contracts/libs/WrappedERC1155Token.sol",
+        "src/contracts/libs/ERC20Wrapper.sol"
+      ],
+      "purpose": "Enables permissionless trading of funder positions via ERC-1155 transfers or ERC-20 wrapper. Allows yield (floating interest in stablecoins) to be claimable by whoever holds the funding tokens at distribution time.",
+      "key_functions": [
+        "distributeDividends(tokenID, dividendToken, amount) [FundingMultitoken line 64]",
+        "withdrawDividend(tokenID, dividendToken) [line 76]",
+        "dividendOf(tokenID, dividendToken, owner) [ERC1155DividendToken line 101]",
+        "accumulativeDividendOf() [line 135]",
+        "_beforeTokenTransfer() — maintains dividend corrections on transfer [line 265]",
+        "wrapperTransfer() — called by ERC20Wrapper [WrappedERC1155Token line 69]"
+      ],
+      "invariants": [
+        "Total dividends claimable equals total distributed (modulo rounding dust)",
+        "Transfer of funding tokens preserves unfinalized dividends for both parties",
+        "Each tokenID has independent dividend accounting"
+      ],
+      "external_calls": [
+        "mph.transferFrom() — receives MPH for funder rewards",
+        "mph.transfer() — sends dividends to claimants"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-196.1",
+      "title": "Integer overflow in LinearDecayInterestModel.getIRMultiplier causing zero interest for long deposit periods",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In LinearDecayInterestModel.sol line 24, multiplierDecrease = depositPeriodInSeconds * multiplierSlope is computed using uint256 arithmetic. For sufficiently long deposit periods, this multiplication can overflow, wrapping to a small value. The subsequent comparison (line 25) multiplierDecrease >= multiplierIntercept would then be false, returning a non-zero multiplier when overflow occurred — or alternatively, if multiplierSlope is large and depositPeriodInSeconds is large enough to wrap just below multiplierIntercept, the multiplier returned could be disproportionately large relative to the intended decay curve. The more direct issue: if multiplierSlope * depositPeriodInSeconds wraps past 2**256, the comparison is meaningless. Under Solidity 0.8.3, overflow reverts, causing all deposit attempts to fail for those parameters.",
+      "files": [
+        "src/contracts/models/interest/LinearDecayInterestModel.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Solidity 0.8.3 causes arithmetic overflow to revert, effectively DoS-ing deposits with depositPeriodInSeconds > type(uint256).max / multiplierSlope. This threshold is extremely high for realistic multiplierSlope values, but represents a theoretical boundary. More practically, if multiplierDecrease >= multiplierIntercept, getIRMultiplier returns 0 (line 26), meaning depositors get zero interest — which could be exploited to grief the pool. Recommended fix: use SafeMath or check overflow before multiplication."
+    },
+    {
+      "id": "F-196.2",
+      "title": "Full MPH takeback on early withdrawal creates perverse incentive to not withdraw early",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "In MPHIssuanceModel02.sol line 150, computeTakeBackDepositorRewardAmount returns takeBackAmount = mintMPHAmount (100% of rewards) when early=true, and 0 when early=false. This means depositors who withdraw before maturation lose ALL their vested MPH rewards. Combined with Vesting02.sol line 183-185 which caps withdrawal timestamp at deposit.maturationTimestamp, early withdrawers receive zero vested MPH. This effectively penalizes depositors who need liquidity before maturity, but the penalty is purely in opportunity cost — the protocol does not redistribute the taken-back MPH to other depositors.",
+      "files": [
+        "src/contracts/models/issuance/MPHIssuanceModel02.sol",
+        "src/contracts/rewards/MPHMinterLegacy.sol",
+        "src/contracts/rewards/Vesting02.sol"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The takeback is total (not partial), so early withdrawers lose 100% of their MPH rewards. Since devReward and govReward are also 0 in the takeBack, the taken-back MPH (minus dev+gov split) is burnt via mph.burn() at MPHMinterLegacy line 176. This is economically sound (rewards were never earned), but the cliff-based vesting in Vesting02 means early withdrawers lose accumulated vested MPH, not just unvested. Recommended fix: implement proportional takeback based on elapsed time."
+    },
+    {
+      "id": "F-196.3",
+      "title": "EMAOracle division-before-multiplication may cause updateMultiplier to round to zero",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In EMAOracle.sol line 46-47, updateMultiplier = _smoothingFactor / (_averageWindowInIntervals + 1) uses integer division. If _smoothingFactor < _averageWindowInIntervals + 1, updateMultiplier becomes 0. Since the EMA formula (line 76-80) uses UPDATE_MULTIPLIER directly, a zero multiplier means incomingValue is completely ignored and the EMA never updates. The ONE_MINUS_UPDATE_MULTIPLIER would then be PRECISION (line 49), causing the EMA to never change from its initial value.",
+      "files": [
+        "src/contracts/models/interest-oracle/EMAOracle.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "A zero UPDATE_MULTIPLIER would lock the EMA at its initial value forever, meaning interestModel.calculateInterestAmount always receives the same moneyMarketInterestRatePerSecond. If emaInitial was set incorrectly at deployment, all deposits would use the wrong rate. Recommended fix: require _smoothingFactor >= _averageWindowInIntervals + 1 in the initializer."
+    },
+    {
+      "id": "F-196.4",
+      "title": "DInterest._depositVirtualTokenToPrincipal uses compound fee rate multiplication risking precision loss",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In DInterest.sol line 1558-1570, _depositVirtualTokenToPrincipal computes: virtualTokenAmount.decdiv(interestRate + PRECISION).decmul(interestRate + interestRate.decmul(feeRate) + PRECISION). The inner decmul interestRate.decmul(feeRate) divides by 10**18, then the outer decmul multiplies back — two sequential decmul operations each lose precision. For small deposit amounts with low interest rates, this can cause the computed principal to be less than the actual owed amount (depositAmount + interestAmount + feeAmount), leading to incorrect funding surplus calculations and potentially underfunding.",
+      "files": [
+        "src/contracts/DInterest.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The precision loss compounds when feeRate is large (e.g., 50%). This affects the funding mechanism's unfundedPrincipalAmount calculation (line 639-643) which uses _depositVirtualTokenToPrincipal to determine how much of a deposit is unfunded. If principal is underestimated, funders could receive more principal-per-token than intended. Recommended fix: compute fee as feeRate * interestAmount directly rather than nested decmul."
+    },
+    {
+      "id": "F-196.5",
+      "title": "YVaultMarket.withdraw uses stablecoin.balanceOf for actualAmountWithdrawn, not the requested amount",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "In YVaultMarket.sol line 70, after withdrawing from the Yearn vault, the contract transfers stablecoin.balanceOf(address(this)) — the entire stablecoin balance — to the caller, not the actual amount that was requested (amountInUnderlying). This means if the contract holds any other stablecoin (e.g., from a previous operation, leftover from a deposit, or received as a dividend), those funds would also be transferred to the caller. The amountInUnderlying parameter is only used to compute amountInShares for the vault withdrawal, not for the actual transfer amount.",
+      "files": [
+        "src/contracts/moneymarkets/yvault/YVaultMarket.sol"
+      ],
+      "cwe": "CWE-911",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The same pattern appears in HarvestMarket.sol line 86. While the contract should theoretically have no other stablecoin holdings between operations (given the deposit/withdraw cycle), failed transactions, dividends paid out, or manual token transfers could leave residual balances. Recommended fix: track actualWithdrawnAmount explicitly."
+    },
+    {
+      "id": "F-196.6",
+      "title": "MPHMinterLegacy.takeBackDepositorReward uses transferFrom without checking return value",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "In MPHMinterLegacy.sol line 166, mph.transferFrom(from, address(this), takeBackAmount) is called without checking the return value. If the MPH token is not a standard ERC20 (e.g., fee-on-transfer, blacklist, or paused), the transfer could silently fail, and the function would still proceed to split and burn the claimed amount. This means the protocol could burn MPH it never received, reducing total supply without compensating the protocol. Additionally, if the takeBackAmount > mph.balanceOf(from), the transfer would revert due to insufficient balance, causing the entire withdrawal to fail.",
+      "files": [
+        "src/contracts/rewards/MPHMinterLegacy.sol"
+      ],
+      "cwe": "CWE-252",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The safeTransfer variant is not used here (only mph.transfer in other locations), and no return value check is performed. The function then proceeds to transfer devReward and govReward, and burn remainder. If any of these fail silently, accounting becomes inconsistent. Recommended fix: use SafeERC20.safeTransferFrom or check return value explicitly."
+    },
+    {
+      "id": "F-196.7",
+      "title": "DInterest.skimSurplus allows owner to withdraw entire pool surplus without timelock",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "In DInterest.sol line 1670, skimSurplus(recipient) allows the contract owner to withdraw the entire positive surplus of the pool (moneyMarket totalValue minus all owed amounts). This function has no timelock, no minimum surplus threshold, and no cap on the amount. While the surplus technically belongs to the protocol (not depositors or funders directly), the owner could drain accumulated yield that was intended to buffer against future negative surplus scenarios. The function bypasses all fee distribution mechanisms.",
+      "files": [
+        "src/contracts/DInterest.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The surplus is defined as moneyMarket.totalValue() - (totalDeposit + totalInterestOwed + totalFeeOwed + totalInterestOwedToFunders()). Positive surplus indicates the pool holds more than it owes. While this belongs to the protocol, the immediate owner control (no timelock, no multi-sig mentioned) is a single point of failure. Recommended fix: implement timelock or governance-controlled surplus usage."
+    },
+    {
+      "id": "F-196.8",
+      "title": "Sponsorable._validateSponsorship allows signature reuse via nonce increment race condition",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "In Sponsorable.sol line 107-108, accountNonce is incremented AFTER the signature validation (which reads the nonce). If a sponsored transaction is in the mempool and also submitted directly by the sender in the same block, the direct submission could increment the nonce before the sponsored transaction is mined, causing the sponsored transaction's signature to be invalid (nonce mismatch). However, the inverse is more dangerous: if two sponsored transactions with the same nonce are in a mempool, an attacker could front-run one to increment the nonce, invalidating the other. More critically, the signature scheme (line 78-97) uses chainid but does not include a validity period, allowing replay on the same chain indefinitely.",
+      "files": [
+        "src/contracts/libs/Sponsorable.sol"
+      ],
+      "cwe": "CWE-347",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The signature includes chainid for cross-chain replay protection, but has no expiry timestamp. If a user's private key is compromised, all historical sponsored transactions using that key remain valid (with incrementing nonces). The nonce mechanism provides some protection but the signature itself doesn't expire. Recommended fix: add expiry timestamp to signature digest."
+    },
+    {
+      "id": "F-196.9",
+      "title": "ERC1155DividendToken._distributeDividends requires totalSupply > 0 but doesn't handle division by zero gracefully",
+      "severity": "Low",
+      "category": "Denial of Service",
+      "summary": "In ERC1155DividendToken.sol line 198, require(tokenTotalSupply > 0) reverts if there are no token holders. While this prevents division by zero in magnifiedDividendPerShare (line 209), it also means that if all funding token holders have been paid out and the token supply goes to 0, no new dividends can be distributed until someone mints tokens again. Additionally, if a dividend is distributed just before all tokens are burned, the dividend could become permanently locked in the contract (no holders to claim it, no way to distribute it).",
+      "files": [
+        "src/contracts/libs/ERC1155DividendToken.sol"
+      ],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "The 'undistributed dust' comment (line 183-190) acknowledges that small amounts may not be distributed due to modulus arithmetic, but large amounts being permanently locked is a more serious concern. Recommended fix: implement a rescue function for orphaned dividends or use an checkpoint-based distribution model."
+    },
+    {
+      "id": "F-196.10",
+      "title": "ZapCurve active modifier pattern allows reentrancy via ERC-721/ERC-1155 callbacks during active state",
+      "severity": "Low",
+      "category": "Reentrancy",
+      "summary": "In ZapCurve.sol line 21-25, the active modifier sets isActive=true before executing the function and isActive=false after. The contract implements ERC1155Receiver and IERC721Receiver callbacks (lines 111-141) which require(isActive). However, the ERC-721 and ERC-1155 safe transfer callbacks are checked AFTER the isActive flag is set (the modifier runs before the function body). This means if ZapCurve calls a contract that recursively calls back into ZapCurve during the active period, the reentrancy would be allowed. The actual ZapCurve functions (zapCurveDeposit, zapCurveFund) do perform external calls (pool.deposit, pool.fund) which could theoretically re-enter if the pool or underlying adapter is malicious.",
+      "files": [
+        "src/contracts/zaps/ZapCurve.sol"
+      ],
+      "cwe": "CWE-294",
+      "owasp": "SC09",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "DInterest itself has nonReentrant modifiers on all state-changing functions, so reentrancy into DInterest is blocked. However, ZapCurve could be re-entered into itself (e.g., a malicious pool could callback to ZapCurve during the active state to execute a second zapCurveFund with manipulated state). The active modifier only protects against ERC-721/ERC-1155 safe transfer callbacks, not general reentrancy. Recommended fix: use ReentrancyGuardUpgradeable."
+    }
+  ],
+  "links": [
+    {"src": "S-196.1", "dst": "F-196.4", "kind": "in-project", "note": "Fixed-rate pool's _depositVirtualTokenToPrincipal uses nested decmul precision loss; affects funding surplus calculation (line 1558-1570)"},
+    {"src": "S-196.1", "dst": "F-196.5", "kind": "in-project", "note": "YVaultMarket withdraw uses balanceOf for actualAmountWithdrawn; YVaultMarket is a money market option for DInterest"},
+    {"src": "S-196.1", "dst": "F-196.7", "kind": "in-project", "note": "skimSurplus (line 1670) is a DInterest owner function with no timelock"},
+    {"src": "S-196.2", "dst": "F-196.9", "kind": "in-project", "note": "FundingMultitoken uses ERC1155DividendToken; dividend distribution requires totalSupply>0 (line 198), could lock orphaned dividends"},
+    {"src": "S-196.3", "dst": "F-196.2", "kind": "in-project", "note": "Full MPH takeback on early withdrawal: MPHMinterLegacy.takeBackDepositorReward (line 150) returns mintMPHAmount for early=true"},
+    {"src": "S-196.3", "dst": "F-196.6", "kind": "in-project", "note": "MPHMinter takes back MPH via transferFrom without return value check (line 166)"},
+    {"src": "S-196.4", "dst": "F-196.5", "kind": "in-project", "note": "YVaultMarket and HarvestMarket use stablecoin.balanceOf for actualWithdrawnAmount (YVaultMarket line 70, HarvestMarket line 86)"},
+    {"src": "S-196.5", "dst": "F-196.10", "kind": "in-project", "note": "ZapCurve wraps ZeroCouponBond deposits; active modifier pattern has reentrancy surface (line 21-25)"},
+    {"src": "S-196.1", "dst": "F-196.1", "kind": "in-project", "note": "LinearDecayInterestModel is used by DInterest interestModel; overflow in getIRMultiplier (line 24) DoS-es deposits for long periods"},
+    {"src": "S-196.1", "dst": "F-196.3", "kind": "in-project", "note": "EMAOracle.updateAndQuery feeds into DInterest.calculateInterestAmount (line 509-510); zero updateMultiplier causes stale rate"},
+    {"src": "S-196.1", "dst": "F-196.8", "kind": "in-project", "note": "DInterest sponsored* functions use Sponsorable; signature has no expiry, nonce race conditions possible"},
+    {"src": "S-196.3", "dst": "F-196.3", "kind": "in-project", "note": "EMA rate affects poolDepositorRewardMintMultiplier computation (MPHIssuanceModel02 line 119-122)"}
+  ]
+}

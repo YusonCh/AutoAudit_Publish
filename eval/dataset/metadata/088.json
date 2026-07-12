@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-088",
+  "source_path": "088.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.17;\n// Archetype: NFTAuction\n// Vulnerability: access_control - cancelAuction() lacks access control\n\ncontract NFTAuction_access_control_088 {\n    mapping(uint256 => uint256) public highestBid;\n    mapping(uint256 => bool) public active;\n    function createAuction(uint256 id) external { active[id] = true; }\n    function bid(uint256 id) external payable {\n        require(active[id]);\n        require(msg.value > highestBid[id]);\n        highestBid[id] = msg.value;\n    }\n    // [VULN]: no access control - anyone can cancel\n    function cancelAuction(uint256 id) external {\n        require(active[id]);\n        active[id] = false;\n    }\n}",
+  "solidity_version": "^0.8.17",
+  "vulnerabilities": [
+    {
+      "vuln_type": "access_control",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "cancelAuction() lacks access control",
+      "difficulty": "medium",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "NFTAuction",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. cancelAuction() lacks access control."
+}

@@ -1,0 +1,267 @@
+{
+  "semantics": [
+    {
+      "id": "S-139.1",
+      "name": "Volt Protocol with CPI-Indexed Stable Value",
+      "category": "Stablecoin",
+      "definition": "A FEI-inspired protocol where VOLT is a stable-value token pegged to a CPI-adjusted dollar. The protocol uses PCV (Protocol Controlled Value) to back VOLT, with a Peg Stability Module (PSM) for mint/redeem.",
+      "description": "Volt.sol is the ERC20 token. Core.sol is the access control hub with roles (GOVERNOR, MINTER_ROLE, PCV_CONTROLLER_ROLE). NonCustodialPSM.sol allows users to mint VOLT by depositing an underlying token (USDC) and redeem VOLT for the underlying, with a mint buffer that depletes on each mint. PCVDeposit.sol holds the underlying in a yield venue (Compound). Oracle provides a CPI-based price feed.",
+      "files": [
+        "src/contracts/volt/Volt.sol",
+        "src/contracts/core/Core.sol",
+        "src/contracts/core/Permissions.sol",
+        "src/contracts/peg/NonCustodialPSM.sol",
+        "src/contracts/pcv/PCVDeposit.sol",
+        "src/contracts/pcv/compound/CompoundPCVDepositBase.sol",
+        "src/contracts/oracle/ScalingPriceOracle.sol",
+        "src/contracts/oracle/OraclePassThrough.sol",
+        "src/contracts/refs/OracleRef.sol",
+        "src/contracts/refs/CoreRef.sol"
+      ],
+      "purpose": "Provide a CPI-pegged stablecoin backed by PCV with mint/redeem via PSM",
+      "key_functions": [
+        "mint()",
+        "redeem()",
+        "setMintBufferCap()",
+        "setSurplusTarget()",
+        "feedPrices()",
+        "withdraw()",
+        "deposit()"
+      ],
+      "invariants": [
+        "Sum of PCV >= total VOLT supply * peg price",
+        "MintBuffer <= MintBufferCap at all times",
+        "CPI price feed only increases monotonically per period"
+      ],
+      "external_calls": ["Compound (cToken)", "Chainlink (CPI feed)", "Core (role checks)"]
+    },
+    {
+      "id": "S-139.2",
+      "name": "Non-Custodial PSM with Mint Buffer",
+      "category": "Services",
+      "definition": "A Peg Stability Module that allows minting VOLT by depositing an underlying token (e.g., USDC) at a 1:1 (CPI-adjusted) rate, and redeeming VOLT for the underlying. A mintBufferCap limits total minting.",
+      "description": "NonCustodialPSM.mint(to, amountIn, minVoltAmountOut) updates the oracle, computes amountVoltOut = amountIn * price / 1e18, transfers underlying from msg.sender to pcvDeposit, and transfers VOLT from the PSM balance (or mints new). The mintBuffer is depleted on each mint and replenished over time via _depleteBuffer logic. redeem reverses the flow.",
+      "files": ["src/contracts/peg/NonCustodialPSM.sol"],
+      "purpose": "Provide mint/redeem at peg with rate-limited minting",
+      "key_functions": [
+        "mint()",
+        "redeem()",
+        "getMintAmountOut()",
+        "getRedeemAmountOut()",
+        "setMintBufferCap()",
+        "pauseMinting()",
+        "pauseRedemptions()"
+      ],
+      "invariants": [
+        "mintBuffer <= mintBufferCap",
+        "Each mint/redeem respects the current oracle price"
+      ],
+      "external_calls": ["pcvDeposit", "volt()", "Oracle"]
+    },
+    {
+      "id": "S-139.3",
+      "name": "PCV Deposit with Compound Integration",
+      "category": "Yield",
+      "definition": "A Protocol Controlled Value deposit that holds the underlying token in Compound (cToken). The PCV controller can withdraw or deposit to manage reserves.",
+      "description": "CompoundPCVDepositBase.sol wraps a cToken. balance() returns cToken.balanceOf(this) * exchangeRate / 1e18. deposit transfers underlying to cToken.mint. withdraw transfers cToken.redeemUnderlying. The PCV_CONTROLLER_ROLE is required to call deposit/withdraw.",
+      "files": [
+        "src/contracts/pcv/PCVDeposit.sol",
+        "src/contracts/pcv/compound/CompoundPCVDepositBase.sol",
+        "src/contracts/pcv/compound/ERC20CompoundPCVDeposit.sol"
+      ],
+      "purpose": "Hold PCV in Compound to earn yield",
+      "key_functions": ["deposit()", "withdraw()", "balance()", "totalValue()"],
+      "invariants": [
+        "balance() reflects the actual Compound position"
+      ],
+      "external_calls": ["Compound cToken", "underlying token"]
+    },
+    {
+      "id": "S-139.4",
+      "name": "CPI-Based Scaling Price Oracle",
+      "category": "Services",
+      "definition": "An oracle that returns a CPI-adjusted price. The CPI data is sourced from a price feed (Chainlink) and normalized to 1e18 precision. A deviation threshold rejects price changes > 20%.",
+      "description": "ScalingPriceOracle reads CPI from a source (Chainlink or admin-provided). It scales the CPI to 1e18 by multiplying or dividing by 1e(decimals). isWithinDeviationThreshold checks if the new price is within changeTolerance of the last accepted price. updateOracle or feedPrices is called before each mint/redeem.",
+      "files": [
+        "src/contracts/oracle/ScalingPriceOracle.sol",
+        "src/contracts/oracle/OraclePassThrough.sol",
+        "src/contracts/oracle/IOracle.sol",
+        "src/contracts/oracle/IScalingPriceOracle.sol"
+      ],
+      "purpose": "Provide a CPI-adjusted price feed for VOLT minting and redemption",
+      "key_functions": [
+        "readOracle()",
+        "updateOracle()",
+        "feedPrices()",
+        "isWithinDeviationThreshold()"
+      ],
+      "invariants": [
+        "Price changes > changeTolerance are rejected",
+        "Price is monotonically increasing per period"
+      ],
+      "external_calls": ["Chainlink CPI feed", "Backup oracle (optional)"]
+    },
+    {
+      "id": "S-139.5",
+      "name": "Vcon Vesting Token",
+      "category": "Services",
+      "definition": "A non-transferable token that vests VOLT over time. Vcon holders can claim their vested VOLT balance once unlocked.",
+      "description": "Vcon.sol holds a per-user vesting schedule. claim() transfers unlocked VOLT to msg.sender. The contract is upgradeable.",
+      "files": ["src/contracts/vcon/Vcon.sol"],
+      "purpose": "Provide time-locked vesting for VOLT distribution",
+      "key_functions": ["claim()", "addVest()"],
+      "invariants": ["Sum of unlocked <= total vested"],
+      "external_calls": ["Volt"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-139.1",
+      "title": "NonCustodialPSM._getMintAmountOut and _getRedeemAmountOut ignore underlying token decimals — incorrect scaling",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NonCustodialPSM._getMintAmountOut computes amountVoltOut = amountIn * price / 1e18, assuming the underlying token has 18 decimals. For USDC (6 decimals) or other non-18 decimals tokens, the result is 1e12 too small or 1e12 too large. This breaks the peg. Recommend: query underlyingToken.decimals() and scale amountIn accordingly.",
+      "files": ["src/contracts/peg/NonCustodialPSM.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-116, M-100, M-114, H-83. Recommended fix: query underlying.decimals() and normalize."
+    },
+    {
+      "id": "F-139.2",
+      "title": "OracleRef assumes backup oracle uses same normalizer as main oracle — wrong price on backup",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "OracleRef.readOracle calls main oracle, and if it reverts, falls back to backup oracle. The code assumes both oracles return the same precision (1e18 normalized), but if backup oracle returns raw decimals (e.g., Chainlink's 1e8), the price is interpreted incorrectly by 1e10. The mint/redeem amounts are wrong. Recommend: normalize backup oracle output to main oracle's precision.",
+      "files": [
+        "src/contracts/refs/OracleRef.sol",
+        "src/contracts/oracle/OraclePassThrough.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-26, M-120, M-124. Recommended fix: normalize backup oracle to main oracle precision."
+    },
+    {
+      "id": "F-139.3",
+      "title": "Can mint more VOLT than buffer allows when doPartialAction == true",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "GlobalRateLimitedMinter.mint allows partial minting when buffer is partially depleted: if amount > buffer, mint buffer only. But the caller of mint may pass doPartialAction == true, which skips the partial-mint logic and mints the full amount, bypassing the buffer cap. The PCV is depleted beyond safety. Recommend: enforce partial-mint regardless of doPartialAction, or restrict doPartialAction to authorized callers.",
+      "files": ["src/contracts/utils/GlobalRateLimitedMinter.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-28, M-91, M-113, M-126. Recommended fix: enforce partial mint unconditionally."
+    },
+    {
+      "id": "F-139.4",
+      "title": "Oracle price does not compound — CPI accrued between updates is lost",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "ScalingPriceOracle stores the last CPI value. When a new CPI value is read, the price difference is computed as (new - old) / old, but the protocol does not account for compounding of intermediate CPI updates. If multiple CPI updates happen between price reads, only the latest is used. Recommend: track cumulative CPI and compute price as cumulativeCPI / baseCPI.",
+      "files": ["src/contracts/oracle/ScalingPriceOracle.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-22, H-87, H-18. Recommended fix: use cumulative CPI compounding."
+    },
+    {
+      "id": "F-139.5",
+      "title": "Compound PCV does not work with USDT market — approve fails on subsequent deposits",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "CompoundPCVDepositBase.deposit approves the cToken to spend the underlying. USDT requires approve(0) before approve(amount > 0). Subsequent deposits without resetting the allowance revert on USDT. Recommend: use forceApprove or reset allowance to 0 before each deposit.",
+      "files": ["src/contracts/pcv/compound/CompoundPCVDepositBase.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-24, H-7, M-1, M-34, M-45. Recommended fix: use forceApprove."
+    },
+    {
+      "id": "F-139.6",
+      "title": "Core.init can be front-run — attacker claims admin roles",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Core.init() is intended to be called by the deployer to set up governance, minter, PCV controller roles. If the deployer does not call init() atomically with deployment, an attacker can call init() first and grant themselves all roles. Combined with the transparent proxy pattern, this allows the attacker to drain the protocol. Recommend: call init() in the same tx as deployment via a factory.",
+      "files": ["src/contracts/core/Core.sol"],
+      "cwe": "CWE-665",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-68, H-49, H-50, H-55. Recommended fix: deploy via factory that calls init atomically."
+    },
+    {
+      "id": "F-139.7",
+      "title": "isWithinDeviationThreshold divides by zero when last price is 0",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "ScalingPriceOracle.isWithinDeviationThreshold computes deviation = (currentPrice - lastPrice) / lastPrice. When lastPrice == 0 (initial state), the division reverts, DoSing all price updates. Recommend: special-case lastPrice == 0 to accept any currentPrice.",
+      "files": ["src/contracts/oracle/ScalingPriceOracle.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-127, M-128, M-130, M-58. Recommended fix: special-case lastPrice == 0."
+    },
+    {
+      "id": "F-139.8",
+      "title": "PCV_CONTROLLER_ROLE and MINTER_ROLE can be granted by Core deployer — single point of failure",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Core uses AccessControl. The deployer (default admin) can grant PCV_CONTROLLER_ROLE and MINTER_ROLE to any address, including themselves. The deployer can drain all PCV (via PCV_CONTROLLER_ROLE.withdraw) or mint unlimited VOLT (via MINTER_ROLE.mint). Recommend: transfer admin to a Timelock + Multi-sig, and require two-step role grants.",
+      "files": ["src/contracts/core/Core.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-49, M-50, M-55, H-92, M-106, H-60. Recommended fix: transfer admin to Timelock, require two-step role grants."
+    },
+    {
+      "id": "F-139.9",
+      "title": "NonCustodialPSM can become insolvent as CPI index rises",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "When CPI rises, each VOLT is worth more underlying. The PCV holds a fixed amount of underlying, while the VOLT supply represents a growing claim. Eventually the PCV is insufficient to redeem all VOLT at the new peg. Recommend: dynamically rebalance PCV or cap minting based on PCV coverage.",
+      "files": [
+        "src/contracts/peg/NonCustodialPSM.sol",
+        "src/contracts/pcv/PCVDeposit.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-83. Recommended fix: cap minting by PCV coverage, or implement a dynamic rebalance."
+    },
+    {
+      "id": "F-139.10",
+      "title": "Re-entrance danger in PCVDeposit — withdraw called before state update",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "PCVDeposit.withdraw transfers cTokens out before updating the internal balance tracking. A malicious cToken (or one with a hook) can re-enter PCVDeposit and withdraw again. Recommend: use checks-effects-interactions and nonReentrant.",
+      "files": ["src/contracts/pcv/PCVDeposit.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-69, M-87. Recommended fix: nonReentrant and CEI ordering."
+    }
+  ],
+  "links": [
+    {"src": "S-139.2", "dst": "F-139.1", "kind": "in-project", "note": "NonCustodialPSM._getMintAmountOut/_getRedeemAmountOut ignore underlying token decimals, breaking peg for non-18-decimal tokens."},
+    {"src": "S-139.4", "dst": "F-139.2", "kind": "in-project", "note": "OracleRef assumes backup oracle uses the same normalizer as main oracle, leading to wrong price when fallback is used."},
+    {"src": "S-139.2", "dst": "F-139.3", "kind": "in-project", "note": "GlobalRateLimitedMinter.mint allows doPartialAction == true to bypass the buffer cap, minting beyond safety."},
+    {"src": "S-139.4", "dst": "F-139.4", "kind": "in-project", "note": "ScalingPriceOracle does not compound CPI between updates, losing accrued inflation."},
+    {"src": "S-139.3", "dst": "F-139.5", "kind": "in-project", "note": "CompoundPCVDepositBase does not reset USDT allowance before re-approve, breaking subsequent deposits."},
+    {"src": "S-139.1", "dst": "F-139.6", "kind": "in-project", "note": "Core.init can be front-run, allowing attacker to claim admin roles before the legitimate deployer."},
+    {"src": "S-139.4", "dst": "F-139.7", "kind": "in-project", "note": "ScalingPriceOracle.isWithinDeviationThreshold divides by zero when lastPrice == 0, DoSing price updates."},
+    {"src": "S-139.1", "dst": "F-139.8", "kind": "in-project", "note": "Core deployer can grant PCV_CONTROLLER_ROLE and MINTER_ROLE to themselves, allowing protocol drainage."},
+    {"src": "S-139.2", "dst": "F-139.9", "kind": "in-project", "note": "NonCustodialPSM can become insolvent as CPI rises because PCV holds fixed underlying while VOLT claim grows."},
+    {"src": "S-139.3", "dst": "F-139.10", "kind": "in-project", "note": "PCVDeposit.withdraw is not nonReentrant and does not follow CEI, allowing reentrancy via hook-enabled cTokens."}
+  ]
+}

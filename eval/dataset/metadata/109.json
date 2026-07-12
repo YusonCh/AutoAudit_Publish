@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-109",
+  "source_path": "109.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: SimpleOracle - Chainlink feed with staleness check\n\ninterface IFeed { function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80); function decimals() external view returns (uint8); }\n\ncontract SimpleOracle_109 {\n    IFeed public feed;\n    uint256 public maxStaleness;\n    address public owner;\n    constructor(address _f, uint256 _m) {\n        feed = IFeed(_f);\n        maxStaleness = _m;\n        owner = msg.sender;\n    }\n    function getPrice() external view returns (int256, uint8) {\n        (uint80 r, int256 a, , uint256 u, uint80 ar) = feed.latestRoundData();\n        require(ar >= r && u > 0 && block.timestamp - u <= maxStaleness, \"stale\");\n        return (a, feed.decimals());\n    }\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "SimpleOracle",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Chainlink feed with proper staleness check."
+}

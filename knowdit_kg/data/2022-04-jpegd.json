@@ -1,0 +1,239 @@
+{
+  "semantics": [
+    {
+      "id": "S-142.1",
+      "name": "JPEG'd NFT Vault with Floor Price Lending",
+      "category": "Lending",
+      "definition": "A lending vault where users deposit NFTs (e.g., CryptoPunks, BAYC) as collateral and borrow a stablecoin (USDC). The borrow limit is set as a percentage of the NFT floor price from a Chainlink oracle.",
+      "description": "NFTVault.sol holds deposited NFTs in custody. Each NFT position has a debtPortion and a debtAmount. accrue() updates interest over time. liquidate transfers the NFT to the liquidator (paying debtAmount in stablecoin) if the position is undercollateralized. finalizePendingNFTValue settles the auction price for an auctioned NFT.",
+      "files": [
+        "src/contracts/vaults/NFTVault.sol",
+        "src/contracts/vaults/NFTVaultFactory.sol (referenced)"
+      ],
+      "purpose": "Provide NFT-collateralized stablecoin lending with floor price oracle",
+      "key_functions": [
+        "depositNFT()",
+        "withdrawNFT()",
+        "borrow()",
+        "repay()",
+        "liquidate()",
+        "finalizePendingNFTValue()",
+        "accrue()"
+      ],
+      "invariants": [
+        "debtAmount <= NFT floor price * borrowLimit",
+        "totalDebtPortion tracks all positions pro-rata"
+      ],
+      "external_calls": ["Floor price oracle (Chainlink)", "Stablecoin (ERC20)", "NFT collection (ERC721)", "PUNK gateway (if applicable)"]
+    },
+    {
+      "id": "S-142.2",
+      "name": "JPEG'd Floor Price Oracle with TWAP and Uniswap V3",
+      "category": "Services",
+      "definition": "An oracle that returns the floor price of an NFT collection by querying Uniswap V2 or V3 pools (or Chainlink). The oracle applies a TWAP over a window to reduce manipulation.",
+      "description": "Oracle contracts query Uniswap V2 (getReserves) or V3 (observe) and compute a TWAP. They also support a manual fallback (admin-set price). The oracle's price is used by NFTVault to compute borrow limits. A staleness check (lastUpdate within N seconds) is applied.",
+      "files": [
+        "src/contracts/oracles/* (referenced)",
+        "src/contracts/uniswap/* (referenced)"
+      ],
+      "purpose": "Provide NFT floor price oracle for lending decisions",
+      "key_functions": [
+        "getFloorPrice()",
+        "updatePrice()",
+        "consult()",
+        "observe()"
+      ],
+      "invariants": [
+        "Price is within [minPrice, maxPrice]",
+        "Price update is fresh"
+      ],
+      "external_calls": ["Uniswap V2/V3 pool", "Chainlink (optional)"]
+    },
+    {
+      "id": "S-142.3",
+      "name": "JPEG'd Flash Escrow for Atomic NFT Swaps",
+      "category": "Dexes",
+      "definition": "A flash loan / escrow contract that holds an NFT for the duration of an atomic swap. The escrow releases the NFT only when the borrower returns the loan plus fee in the same transaction.",
+      "description": "FlashEscrow accepts an NFT and lends it to a borrower, requiring onFlashLoan to return the fee. The borrower's logic can perform arbitrage (e.g., buy low on one market, sell high on another) and return the profit. The escrow is non-custodial: the NFT is returned if the loan is repaid.",
+      "files": ["src/contracts/escrow/FlashEscrow.sol (referenced)"],
+      "purpose": "Provide atomic NFT-borrowing for arbitrage",
+      "key_functions": [
+        "flashLoan()",
+        "onFlashLoan()"
+      ],
+      "invariants": [
+        "NFT ownership returns to escrow or new owner after repayment"
+      ],
+      "external_calls": ["Borrower contract", "NFT collection"]
+    },
+    {
+      "id": "S-142.4",
+      "name": "JPEG'd LP Farming for JPEG Token",
+      "category": "Yield",
+      "definition": "A MasterChef-style farming contract that distributes JPEG tokens to users who provide liquidity (LP tokens or single-sided stablecoin deposits).",
+      "description": "LPFarming.sol holds a rewardPerToken accumulator and per-user rewardDebt. deposit/withdraw update the user's LP balance and rewardDebt. claimRewards transfers accrued rewards. The contract is owner-controlled for setRewardPerSecond and pool allocation.",
+      "files": ["src/contracts/farming/LPFarming.sol (referenced)"],
+      "purpose": "Distribute JPEG tokens to LP depositors",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "claimRewards()",
+        "emergencyWithdraw()",
+        "setRewardPerSecond()"
+      ],
+      "invariants": [
+        "Sum of LP balances == contract balance",
+        "rewardPerToken monotonically increases"
+      ],
+      "external_calls": ["JPEG token (ERC20)", "LP token"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-142.1",
+      "title": "Early depositor can steal funds from subsequent depositors via inflation attack",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NFTVault's borrow accounting is based on debtPortion (a fraction of totalDebtPortion). The first depositor can manipulate the ratio by borrowing then repaying to a fraction that inflates the per-NFT borrow limit. Subsequent depositors' borrows are silently diluted. Recommend: use a per-position debt tracking instead of proportional shares, or virtual shares offset.",
+      "files": ["src/contracts/vaults/NFTVault.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-208. Recommended fix: track debt per position directly; virtual shares offset."
+    },
+    {
+      "id": "F-142.2",
+      "title": "finalizePendingNFTValue may lock NFT value twice — overwriting previous call",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NFTVault.finalizePendingNFTValue(uint256 nftIndex, uint256 value) sets the auctioned NFT's final value. If called twice for the same nftIndex, the second call overwrites the first without checking finalized flag. The borrower/liquidator can be shortchanged. Recommend: check pendingFinalValue == 0 before setting, or use a finalized boolean.",
+      "files": ["src/contracts/vaults/NFTVault.sol"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-101. Recommended fix: require pendingFinalValue == 0 before setting."
+    },
+    {
+      "id": "F-142.3",
+      "title": "Oracle uses latestAnswer() which is deprecated and returns stale prices",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FloorPriceOracle uses AggregatorV3Interface.latestAnswer() (deprecated). The function returns the latest price regardless of staleness, round ID, or heartbeat. A heartbeat-exceeded feed passes the check. Liquidation may be triggered at a stale price. Recommend: use latestRoundData with updatedAt check.",
+      "files": [
+        "src/contracts/oracles/* (referenced)"
+      ],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-108, M-197. Recommended fix: use latestRoundData with updatedAt."
+    },
+    {
+      "id": "F-142.4",
+      "title": "Division before multiplication causes zero interest accrual",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "NFTVault.accrue computes interest as interestFactor * totalDebtAmount / precision. When interestFactor is small (low utilization), the division truncates to 0, and no interest is accrued. The protocol loses yield. Recommend: use mulDiv or reorder operations to preserve precision.",
+      "files": ["src/contracts/vaults/NFTVault.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-97. Recommended fix: use mulDiv (mul before div) or accumulate interest in higher precision."
+    },
+    {
+      "id": "F-142.5",
+      "title": "Uniswap V2/V3 swaps are sandwichable — oracle reads during swap are manipulable",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FloorPriceOracle consult() reads Uniswap V2 reserves or V3 observe() data. A sandwich attack (front-run swap, oracle consult, back-run swap) skews the price briefly, but if the oracle consults in the same block, the price is wrong. Borrow limit and liquidation decisions become manipulable. Recommend: use a longer TWAP window, or rely on Chainlink only.",
+      "files": [
+        "src/contracts/oracles/* (referenced)"
+      ],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-198, M-199. Recommended fix: longer TWAP window or Chainlink-only."
+    },
+    {
+      "id": "F-142.6",
+      "title": "LPFarming owner can DOS rewards by stopping epoch at any time",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "LPFarming.stopEpoch() (owner-only) immediately halts the reward distribution. Depositors after stopEpoch have no rewards. The owner can sandwich the user's deposit to claim later. Recommend: require a timelock on stopEpoch, or set epochEnd before deposit.",
+      "files": ["src/contracts/farming/LPFarming.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-103. Recommended fix: timelock on stopEpoch, or set epochEnd before deposit."
+    },
+    {
+      "id": "F-142.7",
+      "title": "FlashEscrow lockFor can lose tokens — wrong recipient or amount",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FlashEscrow.lockFor(nft, recipient, duration) locks an NFT for a recipient. If recipient is a contract that does not implement IERC721Receiver, the NFT is locked forever. If duration is 0, the lock is permanent. Recommend: require duration > 0 and check recipient can receive ERC721.",
+      "files": ["src/contracts/escrow/FlashEscrow.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-88, M-89. Recommended fix: require duration > 0; check IERC721Receiver."
+    },
+    {
+      "id": "F-142.8",
+      "title": "MINTER_ROLE can mint infinite JPEG tokens — rug if compromised",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "JPEG token has MINTER_ROLE (AccessControl). The role admin can grant MINTER_ROLE to any address. A compromised admin can mint unlimited JPEG, diluting holders. Recommend: add a mint cap or remove MINTER_ROLE.",
+      "files": ["src/contracts/JPEG.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-33. Recommended fix: add mint cap or remove MINTER_ROLE."
+    },
+    {
+      "id": "F-142.9",
+      "title": "insuraceRepurchaseTimeLimit missing setter and validation — admin mistake locks NFTs",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NFTVault.insuraceRepurchaseTimeLimit (the time window for the insurance repurchase) has no setter and no validation. If set to 0 by mistake, the insurance can never repurchase the NFT (window is 0). If set to a large value, the insurance can wait indefinitely. Recommend: add a setter with bounds (e.g., MIN_WINDOW, MAX_WINDOW).",
+      "files": ["src/contracts/vaults/NFTVault.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-105. Recommended fix: add setter with bounds."
+    },
+    {
+      "id": "F-142.10",
+      "title": "NFT position can be liquidated multiple times — liquidatedAt not reset",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NFTVault.liquidate checks position.liquidatedAt == 0 then sets it to block.timestamp. If a reentrancy or callback triggers another liquidate, the position is double-liquidated, transferring the NFT twice (impossible since NFT is moved out, but stablecoin can be paid out twice). Recommend: use nonReentrant and check liquidatedAt atomically.",
+      "files": ["src/contracts/vaults/NFTVault.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: nonReentrant and CEI ordering."
+    }
+  ],
+  "links": [
+    {"src": "S-142.1", "dst": "F-142.1", "kind": "in-project", "note": "NFTVault's debtPortion accounting is manipulable by early depositors, allowing them to steal funds from subsequent depositors."},
+    {"src": "S-142.1", "dst": "F-142.2", "kind": "in-project", "note": "finalizePendingNFTValue can be called twice, overwriting the auction value and shortchanging the borrower/liquidator."},
+    {"src": "S-142.2", "dst": "F-142.3", "kind": "in-project", "note": "FloorPriceOracle uses deprecated latestAnswer, allowing stale prices to pass and trigger unfair liquidations."},
+    {"src": "S-142.1", "dst": "F-142.4", "kind": "in-project", "note": "NFTVault.accrue divides before multiplying, causing zero interest accrual when utilization is low."},
+    {"src": "S-142.2", "dst": "F-142.5", "kind": "in-project", "note": "Uniswap-based oracle reads are sandwichable within the same block, allowing price manipulation."},
+    {"src": "S-142.4", "dst": "F-142.6", "kind": "in-project", "note": "LPFarming owner can stop the epoch at any time, denying rewards to subsequent depositors."},
+    {"src": "S-142.3", "dst": "F-142.7", "kind": "in-project", "note": "FlashEscrow.lockFor can permanently lock NFTs if duration is 0 or recipient cannot receive ERC721."},
+    {"src": "S-142.1", "dst": "F-142.8", "kind": "in-project", "note": "MINTER_ROLE can mint infinite JPEG tokens, enabling a rug if the role is compromised."},
+    {"src": "S-142.1", "dst": "F-142.9", "kind": "in-project", "note": "insuraceRepurchaseTimeLimit lacks setter and bounds, allowing admin errors to lock NFTs."},
+    {"src": "S-142.1", "dst": "F-142.10", "kind": "in-project", "note": "NFTVault.liquidate can be called multiple times due to missing nonReentrant, allowing double payment of stablecoin."}
+  ]
+}

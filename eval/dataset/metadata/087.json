@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-087",
+  "source_path": "087.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.7;\n// Archetype: StakingRewards\n// Vulnerability: arithmetic - unchecked overflow in reward calculation\n\ncontract StakingRewards_arithmetic_087 {\n    uint256 public rewardRate = 1e16;\n    mapping(address => uint256) public stakes;\n    function stake() external payable { stakes[msg.sender] += msg.value; }\n    // [VULN]: unchecked arithmetic can overflow silently\n    function calculateReward(address user) external view returns (uint256) {\n        uint256 amount = stakes[user] * rewardRate;\n        unchecked { return amount / 1e18; }\n    }\n}",
+  "solidity_version": "^0.8.7",
+  "vulnerabilities": [
+    {
+      "vuln_type": "arithmetic",
+      "severity": "medium",
+      "cwe_id": "CWE-841",
+      "description": "rewardRate uses unchecked block that can overflow",
+      "difficulty": "easy",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "StakingRewards",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. rewardRate uses unchecked block that can overflow."
+}

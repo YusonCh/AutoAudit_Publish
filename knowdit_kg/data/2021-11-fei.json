@@ -1,0 +1,292 @@
+{
+  "_trace": {
+    "project": "2021-11-fei",
+    "audit_date": "2021-11",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2021-11-fei/src/contracts/IOracle.sol",
+        "lines": 16,
+        "purpose": "Interface for the Collateralization Oracle, exposing pcvStats() which returns PCV value, user FEI, protocol equity, and validity flag"
+      },
+      {
+        "path": "c4_data/contracts/2021-11-fei/src/contracts/IERC20.sol",
+        "lines": 36,
+        "purpose": "Extended ERC20 interface that includes a non-standard mint() function alongside standard transfer/approve methods"
+      },
+      {
+        "path": "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol",
+        "lines": 116,
+        "purpose": "Post-Fei/Rari merger contract enabling RGT holders to exchange RGT for TRIBE at a fixed rate of 26.7056 TRIBE per 1 RGT (1e6 multiplier base)"
+      },
+      {
+        "path": "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol",
+        "lines": 232,
+        "purpose": "Post-Fei/Rari merger contract enabling TRIBE holders to exchange TRIBE for FEI at an equity-dependent rate, protected by Merkle proof validation"
+      },
+      {
+        "path": "c4_data/reports/2021-11-fei.md",
+        "lines": 1733,
+        "purpose": "Code4rena audit report for 2021-11-fei contest (160 findings: 9 High, 12 Medium, 26 Low, 15 Informational, 98 Gas)"
+      }
+    ],
+    "key_architecture_observations": [
+      "TribeRagequit uses a cumulative-min equity pattern: minProtocolEquity only ever decreases (lines 110-131, requery()), capturing the historical minimum protocol equity rather than current equity. This means the FEI mint rate (token1OutBase, line 100) is determined by the worst equity point seen, not the present value.",
+      "PegExchanger's token flow is one-directional: users send RGT via takeFrom() (line 61) and receive TRIBE from the contract's own balance via giveTo() (line 69). If the contract lacks sufficient TRIBE, giveTo() reverts, permanently locking the user's RGT.",
+      "PegExchanger.setExpirationBlock() (lines 101-115) is callable only by party1Timelock (TRIBE timelock), but since party0Timelock = RGT timelock equals party1Timelock = TRIBE timelock (same address 0xd51dbA7a94e1adEa403553A8235C302cEbF41a3c), the same entity controls both acceptance and expiration — a critical access control failure.",
+      "TribeRagequit transfers all TRIBE it receives to party1Core (line 193), not to itself: token0.transferFrom(target, party1Core, amount). This means the contract's TRIBE balance is always zero, relying entirely on the off-chain TRIBE funding of party1Core.",
+      "Both contracts use plain transferFrom() instead of safeTransferFrom() (IERC20.sol line 61 of PegExchanger, line 193 of TribeRagequit), which can silently fail for non-standard ERC20 tokens that do not return true.",
+      "TribeRagequit's expirationBlock is set by _startCountdown() (lines 227-231) only when both parties accept, auto-calculating block.number + 6400*3 (~3 days), but setExpirationBlock() can override this to any future block as long as MIN_EXPIRY_WINDOW is satisfied.",
+      "PegExchanger.exchange() (line 39) checks msg.sender != address(this) as the only protection against self-exchange, yet this does not prevent one user from transferring tokens to the contract first and then calling exchange() on behalf of another address via another contract."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-215.1",
+      "name": "Fei Protocol Post-Merger Ragequit Mechanism",
+      "category": "Stablecoins",
+      "definition": "A time-bounded token exchange mechanism deployed as part of the Fei/Rari merger, enabling legacy token holders (RGT and TRIBE) to exit into new tokens (TRIBE and FEI respectively) at predetermined or equity-dependent rates before a protocol-defined expiration block.",
+      "description": "Fei Protocol executed a merger with Rari Capital in November 2021. Two contracts were deployed to manage the token transition: PegExchanger allows RGT holders to exchange RGT for TRIBE at a fixed 26.7056 TRIBE-per-RGT rate; TribeRagequit allows TRIBE holders to exchange TRIBE for FEI at a rate derived from protocol equity. Both contracts require dual timelock acceptance before enabling exchanges and impose a block-based expiration deadline. TribeRagequit additionally uses a Merkle drop to cap individual claims and tracks cumulative protocol equity minimum to set the exchange rate.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol",
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol",
+        "c4_data/contracts/2021-11-fei/src/contracts/IOracle.sol"
+      ],
+      "purpose": "Allow RGT and TRIBE holders to exit their positions during the Fei/Rari merger transition window, with the exchange rate for TRIBE->FEI dynamically determined by protocol equity lows seen during the redemption period.",
+      "key_functions": [
+        "PegExchanger.exchange(multiplier): exchanges RGT for TRIBE at fixed rate (token0InBase=1e6 RGT per unit, token1OutBase=26705673 TRIBE per unit), lines 36-45",
+        "PegExchanger.setExpirationBlock(blockNumber): admin function for party1Timelock to set the hard expiration deadline, lines 101-115",
+        "PegExchanger.party0Accept() / party1Accept(): dual-acceptance gating before any exchange can occur, lines 80-95",
+        "TribeRagequit.ngmi(multiplier, key, merkleProof): Merkle-protected TRIBE->FEI exchange, lines 59-82",
+        "TribeRagequit.requery(): queries the IOracle for protocol equity and updates minProtocolEquity if a new historical low is found, lines 110-131",
+        "TribeRagequit.recalculate(): recomputes token1OutBase = (scalar * minProtocolEquity) / preMergeCirculatingTribe whenever equity sets a new low, lines 96-106",
+        "TribeRagequit.verifyClaim(claimer, key, merkleProof): validates Merkle proof using OpenZeppelin's sorted-pair hashing, lines 138-145"
+      ],
+      "invariants": [
+        "Both party0Accepted and party1Accepted must be true before any exchange can occur (isEnabled(), PegExchanger line 75, TribeRagequit line 199)",
+        "No exchange is possible after block.number exceeds expirationBlock (isExpired() check at PegExchanger line 37, TribeRagequit line 64)",
+        "The TRIBE->FEI exchange rate (token1OutBase) should never increase above its initial value, enforced by minProtocolEquity only tracking downward moves (requery() line 125)",
+        "Individual claims via ngmi() must not exceed the caller's Merkle-drop allocation key (ngmi() line 73: claimed[sender]+multiplier <= key)"
+      ],
+      "external_calls": [
+        "IOracle.pcvStats(): called by TribeRagequit.requery() to fetch protocol equity; returns (pcvValue, userFei, protocolEquity, validity), IOracle.sol line 8",
+        "IERC20.transferFrom() (RGT): called by PegExchanger.takeFrom() to pull RGT from user, PegExchanger.sol line 61",
+        "IERC20.transferFrom() (TRIBE): called by PegExchanger.giveTo() to push TRIBE to user from contract balance, PegExchanger.sol line 69",
+        "IERC20.transferFrom() (TRIBE): called by TribeRagequit.takeFrom() to pull TRIBE from user and forward to party1Core, TRIBERagequit.sol line 193",
+        "IERC20.mint() (FEI): called by TribeRagequit.giveTo() to mint FEI to user, TRIBERagequit.sol line 186"
+      ]
+    },
+    {
+      "id": "S-215.2",
+      "name": "Cumulative Minimum Protocol Equity Oracle",
+      "category": "Stablecoins",
+      "definition": "An oracle pattern used in TribeRagequit where minProtocolEquity records the historical minimum of protocol equity over time, rather than the current equity value. This is used to compute the TRIBE->FEI exchange rate as a pro-rata share of the equity floor.",
+      "description": "TribeRagequit queries the IOracle (which aggregates PCV data from Fei Protocol) via requery(). Each time a new equity value lower than the current minProtocolEquity is observed, minProtocolEquity is updated to that new lower value. recalculate() then sets token1OutBase = (scalar * minProtocolEquity) / preMergeCirculatingTribe, scaling the equity floor into a per-token exchange rate. This pattern is designed to be fair to early ragequenters who lock in a guaranteed minimum rate, but creates a staleness vulnerability: once a low is recorded, it persists even if equity recovers, and the rate can become unfavorable or even zero if equity goes negative.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol",
+        "c4_data/contracts/2021-11-fei/src/contracts/IOracle.sol"
+      ],
+      "purpose": "Establish a fair, guaranteed minimum exchange rate for TRIBE->FEI by using the lowest protocol equity point seen during the redemption window as the basis for the rate calculation.",
+      "key_functions": [
+        "TribeRagequit.requery(): reads oracle.pcvStats() and updates minProtocolEquity only when newEquity < minProtocolEquity (and > 0), lines 110-131",
+        "TribeRagequit.recalculate(): computes token1OutBase from minProtocolEquity and preMergeCirculatingTribe = 711,206,739,862,133, lines 96-106"
+      ],
+      "invariants": [
+        "minProtocolEquity can only decrease (never increases) once set by the first requery() call (requery() line 125: only updates when minProtocolEquity > newProtocolEquity)",
+        "token1OutBase is 0 whenever minProtocolEquity <= 0, making all ngmi() calls revert (recalculate() line 103)"
+      ],
+      "external_calls": [
+        "IOracle.pcvStats(): returns protocol equity as int256; if validity flag is false or equity is negative/zero, the rate breaks down"
+      ]
+    },
+    {
+      "id": "S-215.3",
+      "name": "Dual-Timelock Acceptance Gating",
+      "category": "Stablecoins",
+      "definition": "A two-party consent mechanism where both the RGT timelock and the TRIBE timelock must each call a one-time accept function before any exchange operation becomes possible. Once both accept, the countdown to the expiration block begins automatically.",
+      "description": "Both PegExchanger and TribeRagequit require party0Accept() (RGT timelock) and party1Accept() (TRIBE timelock) to be called before isEnabled() returns true. In TribeRagequit, the first party to accept also triggers _startCountdown() which sets expirationBlock to block.number + 6400*3 (approximately 3 days). Critically, party0Timelock and party1Timelock are hardcoded to the same address (0xd51dbA7a94e1adEa403553A8235C302cEbF41a3c), meaning a single entity controls both acceptance votes. Additionally, only party1Timelock can call setExpirationBlock() in PegExchanger, giving TRIBE timelock unilateral power to extend or set the expiration deadline after acceptance.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol",
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol"
+      ],
+      "purpose": "Ensure both major stakeholder groups (RGT and TRIBE communities) have consented to the merger terms before any token exchange activity can commence.",
+      "key_functions": [
+        "PegExchanger.party0Accept() / party1Accept(): sets party0Accepted / party1Accepted flags, only callable by respective timelocks, lines 80-95",
+        "TribeRagequit.party0Accept() / party1Accept(): same pattern plus triggers _startCountdown() on first dual-acceptance, lines 204-225",
+        "PegExchanger.setExpirationBlock(blockNumber): callable by party1Timelock only after isEnabled() is true, lines 101-115"
+      ],
+      "invariants": [
+        "exchange() and ngmi() both require isEnabled() == true (PegExchanger line 38, TribeRagequit line 65)",
+        "Once both party0Accepted and party1Accepted are set to true, they can never be reset (no function clears these flags)"
+      ],
+      "external_calls": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-215.1",
+      "title": "TRIBE timelock is the same address as FEI timelock — dual-acceptance gating is ineffective",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "In TribeRagequit.sol, both party0Timelock and party1Timelock are hardcoded to the same address 0xd51dbA7a94e1adEa403553A8235C302cEbF41a3c. This means a single entity controls both acceptance votes, defeating the purpose of requiring dual-party consent before enabling the ragequit mechanism. The same address collision exists in PegExchanger.sol.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol",
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol"
+      ],
+      "cwe": "CWE-862",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as H-37 by GeekyLumberjack in the original Code4rena contest. party0Timelock and party1Timelock are both 0xd51dbA7a94e1adEa403553A8235C302cEbF41a3c in TRIBERagequit.sol lines 10-13 and PegExchanger.sol lines 9-12. A single entity can call both party0Accept() and party1Accept(), making the dual-acceptance check meaningless."
+    },
+    {
+      "id": "F-215.2",
+      "title": "Protocol equity is not updated during ngmi() claims — FEI may be over-minted",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "TribeRagequit does not re-query the oracle during or between ngmi() calls. As users accumulate TRIBE claims, the total claimed TRIBE reduces the protocol's equity, but minProtocolEquity is only updated when an external party calls requery(). If no one calls requery(), each subsequent claim uses a stale (higher) equity value to compute token1OutBase, resulting in more FEI being minted than the equity backing warrants.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol"
+      ],
+      "cwe": "CWE-681",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as H-48 by Meta0xNull. The ngmi() function (lines 59-82) reads token0InBase and token1OutBase from storage but never calls requery() to update minProtocolEquity. Each call transfers TRIBE away (line 193: transfer to party1Core), reducing equity, but token1OutBase reflects the equity at the last requery() call. With multiple simultaneous claimers, equity drops while FEI output rate stays fixed."
+    },
+    {
+      "id": "F-215.3",
+      "title": "Users can be frontrun in TribeRagequit.ngmi() — earlier claims drive down the FEI rate for later claims",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "An attacker observes a pending ngmi() transaction with a large multiplier. They front-run it with a smaller ngmi() call that updates minProtocolEquity downward (if equity dropped due to the pending transaction), then the attacker's original large transaction executes at the now-reduced rate. The attacker effectively manipulates the equity figure to their advantage.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol"
+      ],
+      "cwe": "CWE-361",
+      "owasp": "SC07",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as H-131 by 0x0x0x. The requery() function (lines 110-131) is permissionless — anyone can call it to update minProtocolEquity. An attacker can trigger requery() with a stale or manipulated oracle value before a large legitimate claim, reducing token1OutBase and benefiting from a worse rate for themselves."
+    },
+    {
+      "id": "F-215.4",
+      "title": "PegExchanger.giveTo() uses transferFrom() on the contract's own balance — TRIBE can be permanently locked",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "PegExchanger.giveTo() (line 69) calls token1.transferFrom(address(this), target, amount), which requires the contract to have been pre-funded with sufficient TRIBE. Unlike TribeRagequit which mints FEI directly, PegExchanger depends on an off-chain TRIBE deposit. If the contract runs out of TRIBE, giveTo() reverts, and users who already called exchange() and had their RGT taken (line 61: takeFrom() executes before giveTo()) permanently lose their RGT.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol"
+      ],
+      "cwe": "CWE-401",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as H-87 by WatchPug and H-7/H-8 by jayjonah8. PegExchanger.takeFrom() (line 61) executes before giveTo() (line 69), so RGT is always taken first. If the contract lacks TRIBE, the user's RGT is unrecoverably locked. Additionally, H-7/H-8 noted that giveTo() uses transferFrom() (for TRIBE held by contract) without calling approve() first, relying on the contract's existing allowance from a prior funding step."
+    },
+    {
+      "id": "F-215.5",
+      "title": "PegExchanger.setExpirationBlock() callable only by party1Timelock — one party controls the expiration deadline",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "PegExchanger.setExpirationBlock() (lines 101-115) requires msg.sender == party1Timelock only. Since party1Timelock is the TRIBE timelock (also party0Timelock per F-215.1), the same entity that accepts the deal can set and repeatedly extend the expiration deadline, denying RGT holders the certainty of a bounded redemption window.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol"
+      ],
+      "cwe": "CWE-862",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as M-145 by 0x0x0x. The require on line 103 restricts setExpirationBlock() to party1Timelock only. Unlike TribeRagequit which auto-sets expirationBlock on first dual-acceptance, PegExchanger leaves expirationBlock at 0 (line 22) indefinitely unless setExpirationBlock() is called. The TRIBE timelock can postpone or set an arbitrarily distant deadline, effectively extending the redemption period without RGT holder consent."
+    },
+    {
+      "id": "F-215.6",
+      "title": "Oracle validity flag from pcvStats() is read but never checked in requery()",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "TribeRagequit.requery() (lines 110-131) calls oracle.pcvStats() and receives four values including a validity bool, but discards it entirely (line 115: validity declared but never used). If the oracle returns an invalid/stale result with a manipulated equity figure, requery() will accept it, potentially setting minProtocolEquity to an attacker-controlled value.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as M-105 by hickuphh3 and M-114 by gpersoon. The validity variable at line 115 is assigned from oracle.pcvStats() but never referenced in the subsequent logic. A compromised or misconfigured oracle returning validity=false with a favorable (low or negative) equity value could be exploited to drive token1OutBase to 0 or to an extreme value."
+    },
+    {
+      "id": "F-215.7",
+      "title": "PegExchanger exchange() usable before expirationBlock is set — redemption window undefined",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "PegExchanger.isExpired() (lines 50-55) returns false when expirationBlock == 0 (the default value). Combined with setExpirationBlock() requiring isEnabled() == true (line 111), if party1Timelock never calls setExpirationBlock(), exchanges can proceed indefinitely with no upper time bound, violating the intended redemption window constraint.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol"
+      ],
+      "cwe": "CWE-862",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Reported as L-152 by hubble and M-144 by 0x0x0x. In PegExchanger.sol line 50-55, isExpired() returns false when expirationBlock is uninitialized (0). Since setExpirationBlock() (line 101) is the only way to set expirationBlock, and it is controlled solely by party1Timelock, the redemption window could be indefinitely open if the TRIBE timelock chooses not to call it."
+    },
+    {
+      "id": "F-215.8",
+      "title": "minProtocolEquity can become zero if equity goes negative, permanently bricking ngmi()",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "TribeRagequit.requery() only updates minProtocolEquity when newProtocolEquity > 0 (line 66 check in ngmi() and lines 97, 103 in recalculate()). However, requery() itself has no guard on newProtocolEquity being positive. If equity goes negative, minProtocolEquity stays at its last positive value (or 0 if already at 0), but if it is already positive and then a negative value arrives, recalculate() sets token1OutBase to 0 (line 103), permanently preventing any further ngmi() calls from succeeding.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol"
+      ],
+      "cwe": "CWE-190",
+      "owasp": "SC03",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Related to H-126 by gzeon (stale token1OutBase) and M-47 by Meta0xNull (ngmi() will fail even if following simulation steps). When minProtocolEquity drops to 0 or negative, recalculate() sets token1OutBase = 0 (line 103), making every ngmi() call revert with 'no equity'. Users who pre-approved TRIBE cannot reclaim their tokens."
+    },
+    {
+      "id": "F-215.9",
+      "title": "Merkle root can be set to zero in TribeRagequit constructor — all claims would be accepted",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "TribeRagequit's constructor (lines 50-52) accepts any bytes32 merkleRoot parameter, including 0x0000000000000000... (the default initialized value already stored at line 47). With a zero merkle root, processProof() would hash any leaf through the zero root, potentially accepting invalid claims if the proof is constructed accordingly.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/TRIBERagequit.sol"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Related to I-50 by 0x1f8b (validate constructor inputs). The TODO comment at line 49 explicitly says 'hardcode root once final merkle root is calculated', suggesting the zero-value root may have been used in testing or early deployment. A zero merkle root combined with crafted Merkle proofs could allow claims exceeding allocated amounts."
+    },
+    {
+      "id": "F-215.10",
+      "title": "PegExchanger expirationBlock can be set to 0 after being set — resetting the expiration to 'never expired'",
+      "severity": "Low",
+      "category": "Block Manipulation",
+      "summary": "PegExchanger.setExpirationBlock() only checks blockNumber > block.number + MIN_EXPIRY_WINDOW (line 107). It does not check that the new blockNumber is greater than the current expirationBlock. If party1Timelock calls setExpirationBlock(0), and since expirationBlock == 0 passes the isExpired() == false check (line 51), the contract enters a state where it can never expire — exchanges remain open forever.",
+      "files": [
+        "c4_data/contracts/2021-11-fei/src/contracts/PegExchanger.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Related to L-153 by hubble (extend redemption period again) and L-149 by loop (expiry block must be at least MIN_EXPIRY_WINDOW+1). The setExpirationBlock() function (lines 101-115) has no monotonicity constraint — it can be called repeatedly with different values. A value of 0 would effectively remove the expiration entirely, since isExpired() at line 51 returns false when expirationBlock == 0."
+    }
+  ],
+  "links": [
+    {"src": "S-215.1", "dst": "F-215.1", "kind": "in-project", "note": "The dual-timelock acceptance gating (S-215.3) is undermined by the same-address timelock finding F-215.1, making the consent mechanism ineffective"},
+    {"src": "S-215.2", "dst": "F-215.2", "kind": "in-project", "note": "The cumulative minimum equity oracle (S-215.2) fails to update during ngmi() claims (F-215.2), allowing FEI over-minting as equity drops without rate adjustment"},
+    {"src": "S-215.2", "dst": "F-215.3", "kind": "in-project", "note": "The permissionless requery() function in the equity oracle (S-215.2) is exploitable via frontrunning (F-215.3), as anyone can trigger equity updates to manipulate token1OutBase before large claims"},
+    {"src": "S-215.2", "dst": "F-215.6", "kind": "in-project", "note": "The IOracle integration in the equity mechanism (S-215.2) discards the validity flag (F-215.6), risking acceptance of manipulated oracle data"},
+    {"src": "S-215.1", "dst": "F-215.4", "kind": "in-project", "note": "The PegExchanger exchange flow (S-215.1) depends on off-chain TRIBE funding, but if TRIBE runs out, giveTo() permanently locks users' RGT (F-215.4)"},
+    {"src": "S-215.3", "dst": "F-215.5", "kind": "in-project", "note": "The dual-timelock gating (S-215.3) grants party1Timelock sole control over expirationBlock in PegExchanger (F-215.5), bypassing the intended bilateral agreement"},
+    {"src": "S-215.3", "dst": "F-215.7", "kind": "in-project", "note": "The dual-acceptance mechanism (S-215.3) does not force setting of expirationBlock, allowing an undefined/no expiration state in PegExchanger (F-215.7)"},
+    {"src": "S-215.2", "dst": "F-215.8", "kind": "in-project", "note": "When protocol equity goes negative, the cumulative minimum oracle (S-215.2) sets token1OutBase to 0 (F-215.8), permanently bricking all ngmi() calls and trapping approved TRIBE"},
+    {"src": "S-215.1", "dst": "F-215.9", "kind": "in-project", "note": "The Merkle proof claim cap in TribeRagequit (S-215.1) can be bypassed if merkleRoot is initialized to zero (F-215.9), allowing unlimited claims"},
+    {"src": "S-215.3", "dst": "F-215.10", "kind": "in-project", "note": "The timelock-administered expiration mechanism (S-215.3) in PegExchanger can be set to 0 (F-215.10), removing the redemption window entirely"},
+    {"src": "S-215.1", "dst": "F-215.3", "kind": "in-project", "note": "The equity-dependent rate in TribeRagequit (S-215.1) is manipulable through transaction ordering (F-215.3) before large ngmi() calls"},
+    {"src": "S-215.2", "dst": "F-215.4", "kind": "in-project", "note": "Both contracts share the same timelock architecture (S-215.3 / S-215.1), but PegExchanger's reliance on pre-funded TRIBE (S-215.1) creates a distinct DoS vector not present in TribeRagequit (F-215.4)"},
+    {"src": "S-215.3", "dst": "F-215.9", "kind": "in-project", "note": "The constructor-initialized merkleRoot (part of S-215.3 dual-timelock governance) lacks input validation, allowing a zero merkleRoot that defeats the Merkle claim cap (F-215.9)"}
+  ]
+}

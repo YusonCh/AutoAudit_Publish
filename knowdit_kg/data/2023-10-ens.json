@@ -1,0 +1,183 @@
+{
+  "semantics": [
+    {
+      "id": "S-74.1",
+      "name": "Merkle Proof Token Airdrop Distribution",
+      "category": "Services",
+      "definition": "A mechanism where a predefined set of recipients can claim a fixed token allocation by providing a Merkle proof proving their (address, amount) is in the Merkle tree. Claims are tracked via a BitMap to prevent double-claiming.",
+      "description": "ENSToken stores an airdrop supply as balanceOf(address(this)). Users call claimTokens(amount, delegate, merkleProof) where leaf = keccak256(abi.encodePacked(msg.sender, amount)). The function verifies the proof against merkleRoot, checks the index is not already claimed (BitMap), marks it as claimed, auto-delegates votes, and transfers tokens from the contract to the user. After claimPeriodEnds, the owner can sweep() remaining unclaimed tokens.",
+      "files": ["src/contracts/ENSToken.sol"],
+      "purpose": "Permissionless airdrop distribution without a centralized claim registry",
+      "key_functions": ["claimTokens()", "isClaimed()", "sweep()", "setMerkleRoot()"],
+      "invariants": [
+        "Each Merkle leaf index can only be claimed once",
+        "Only owner can set merkleRoot (once)",
+        "Tokens transferred to claimer must not exceed airdrop allocation"
+      ],
+      "external_calls": ["MerkleProof.verify()", "ERC20._transfer()", "ERC20Votes._delegate()"]
+    },
+    {
+      "id": "S-74.2",
+      "name": "ERC20Votes Governance Token with Capped DAO Minting",
+      "category": "Services",
+      "definition": "An ERC20 token with OpenZeppelin ERC20Votes extension for voting power tracking, plus a DAO-controlled minting function capped at 2% of total supply per year with a 365-day minimum interval between mints.",
+      "description": "ENSToken inherits ERC20Votes, providing vote tracking via past snapshots. The owner can call mint(dest, amount) subject to: amount <= totalSupply * 200 / 10000 (2%), and block.timestamp >= nextMint. The mint function updates nextMint = block.timestamp + 365 days. This implements a bounded inflation mechanism where the DAO can expand supply but only gradually.",
+      "files": ["src/contracts/ENSToken.sol"],
+      "purpose": "DAO governance token with vote-weighted voting and controlled inflation",
+      "key_functions": ["mint()", "delegate()", "delegateBySig()"],
+      "invariants": [
+        "Total minted per interval cannot exceed 2% of current supply",
+        "Mint interval must be at least 365 days",
+        "Vote balance must equal token balance at any snapshot"
+      ],
+      "external_calls": ["ERC20._mint()", "ERC20Votes._delegate()"]
+    },
+    {
+      "id": "S-74.3",
+      "name": "ERC1155 Multi-Delegation Wrapper for ERC20Votes",
+      "category": "Services",
+      "definition": "A system where users wrap ERC20Votes tokens into ERC1155 NFTs, allowing trading of voting power delegations. Each delegate address maps to an ERC1155 token ID. Proxy contracts (ERC20ProxyDelegator) are deployed per user to hold and delegate the underlying tokens, while the wrapper contract mints/burns ERC1155 tokens representing those delegations.",
+      "description": "ERC20MultiDelegate is an ERC1155 that wraps ERC20Votes. When a user wants to delegate votes to an address D, they call delegateMulti with D as a target. The contract either transfers from an existing source proxy or creates a new ERC20ProxyDelegator (deployed via CREATE2 with salt=0). The proxy approves the MultiDelegate for type(uint256).max, then delegates to D. The MultiDelegate mints an ERC1155 token with id=uint256(uint160(D)) to the user, representing their delegation. The id collision issue: uint256 has 256 bits but address only uses 160 bits, so many different ids map to the same address, meaning tokens for different delegates can collide on-chain.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol", "src/contracts/ERC20MultiDelegate.sol"],
+      "purpose": "Enabling trading and transfer of ERC20Votes voting power via ERC1155 tokens",
+      "key_functions": ["delegateMulti()", "_delegateMulti()", "_processDelegation()", "deployProxyDelegatorIfNeeded()", "retrieveProxyContractAddress()", "_reimburse()"],
+      "invariants": [
+        "ERC1155 token id must equal uint256(uint160(delegate))",
+        "Proxy must hold >= amount of underlying ERC20Votes tokens",
+        "Proxy must have delegated to the correct delegate address"
+      ],
+      "external_calls": ["ERC20Votes.transferFrom()", "ERC20Votes.delegate()", "ERC20Votes.approve()", "ERC1155._mintBatch()", "ERC1155._burnBatch()"]
+    },
+    {
+      "id": "S-74.4",
+      "name": "CREATE2 Proxy Deployment via Deterministic Salt",
+      "category": "Services",
+      "definition": "ERC20ProxyDelegator contracts are deployed via CREATE2 with a fixed salt of 0, deterministically computing the proxy address from: address(this), salt=0, and the proxy bytecode. The proxy address can be pre-computed by any party.",
+      "description": "retrieveProxyContractAddress() computes the future proxy address using keccak256(abi.encodePacked(bytes1(0xff), address(this), uint256(0), keccak256(bytecode))). Since salt is always 0 and address(this) is known, anyone can front-run the deployProxyDelegatorIfNeeded() call to deploy a proxy to the same address first. However, since each proxy is just a storage contract with no additional initialization, front-running doesn't break functionality — it just means the attacker, not the original user, controls the proxy.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "purpose": "Stateless proxy contract deployment for vote token custody",
+      "key_functions": ["deployProxyDelegatorIfNeeded()", "retrieveProxyContractAddress()"],
+      "invariants": [
+        "Proxy address is deterministic and predictable by anyone",
+        "Only one proxy exists per delegate per MultiDelegate instance"
+      ],
+      "external_calls": ["ERC20ProxyDelegator creationCode"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-74.1",
+      "title": "deployProxyDelegatorIfNeeded front-runnable — attacker can front-run to claim proxy address and drain vote tokens",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Since proxy addresses are deterministic and salt is always 0, anyone can pre-compute the proxy address for any delegate. An attacker can observe a user's delegateMulti() call in the mempool and front-run it by deploying their own ERC20ProxyDelegator to the same address first. When the user's transaction executes, deployProxyDelegatorIfNeeded sees bytecodeSize > 0 and skips deployment. The user's tokens get transferred to the attacker's proxy instead. The attacker then controls the proxy's delegate() call and can redirect voting power.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "cwe": "CWE-862",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Salt should be user-specific (e.g. keccak256(abi.encode(user, salt))) or a commitment scheme should be used."
+    },
+    {
+      "id": "F-74.2",
+      "title": "ERC20ProxyDelegator approves type(uint256).max — risks depending on token transferFrom behavior",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "ERC20ProxyDelegator's constructor calls _token.approve(msg.sender, type(uint256).max). The msg.sender is the ERC20MultiDelegate contract, which means MultiDelegate has infinite approval to spend the proxy's tokens. Combined with the front-running vulnerability, an attacker who controls a proxy can use MultiDelegate's transferFrom to steal all tokens from any other proxy, because all proxies approve MultiDelegate for max. This creates a cascading theft vector: front-run proxy deployment → drain victim's tokens via cross-proxy transfer.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "cwe": "CWE-287",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend: use pull-payment pattern or reduce approval to specific amounts per operation."
+    },
+    {
+      "id": "F-74.3",
+      "title": "No reentrancy guard on delegateMulti — _mintBatch triggers callback to target contracts",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "The delegateMulti function performs external calls (token.transferFrom, _mintBatch which triggers onERC1155BatchReceived) without a reentrancy guard. An attacker contract can implement onERC1155BatchReceived to re-enter delegateMulti in the same transaction, potentially manipulating the state mid-execution. The _mintBatch calls _doSafeBatchTransferAcceptanceCheck which invokes onERC1155BatchReceived on each target address, allowing arbitrary code execution during the batch operation.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend adding a reentrancy lock modifier."
+    },
+    {
+      "id": "F-74.4",
+      "title": "uint160 truncation allows multiple token IDs to map to same address — accounting mismatch",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "ERC1155 token IDs are uint256 but are cast to address via uint160(), truncating the upper 96 bits. For example, id A and id B where the lower 160 bits are identical will both map to the same address proxy. When a user deposits tokens for different IDs that truncate to the same address, their deposits can interfere with each other. The ERC20ProxyDelegator for the same address cannot distinguish which deposit belongs to which ID.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend using only the lower 160 bits for IDs, or explicitly documenting the truncation behavior."
+    },
+    {
+      "id": "F-74.5",
+      "title": "sweep() can permanently lock tokens if unclaimed tokens are transferred to address(0) or dead address",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "The sweep() function transfers the entire balanceOf(address(this)) to the owner address without checking if the destination is valid. If the owner is address(0) or a burn address, all unclaimed airdrop tokens are permanently lost. Additionally, if the owner is a contract that reverts on ERC20 transfer, sweep() will always fail, permanently locking unclaimed tokens.",
+      "files": ["src/contracts/ENSToken.sol"],
+      "cwe": "CWE-252",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend adding destination address validation in sweep()."
+    },
+    {
+      "id": "F-74.6",
+      "title": "claimTokens allows anyone to claim on behalf of any address — no replay protection on delegate",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "claimTokens() uses msg.sender as the recipient of the airdrop tokens but accepts an arbitrary delegate address. An attacker can observe pending airdrop claims (blockchain data is public) and front-run the legitimate claimer by submitting the same merkle proof with their own address as msg.sender, stealing the airdrop tokens. The victim then has no airdrop tokens to delegate.",
+      "files": ["src/contracts/ENSToken.sol"],
+      "cwe": "CWE-20",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend: user must initiate their own claim, or use a signed commitment scheme."
+    },
+    {
+      "id": "F-74.7",
+      "title": "extcodesize check in deployProxyDelegatorIfNeeded bypassed in constructor context",
+      "severity": "Low",
+      "category": "Access Control",
+      "summary": "The extcodesize check uses assembly to detect if a proxy is already deployed. However, during the constructor execution of an attacker contract, extcodesize returns 0 even though the contract will exist after construction. An attacker can deploy a contract that, in its constructor, calls delegateMulti with the proxy's address — at that point the check passes because the attacker's contract has no code yet, bypassing the deployment guard.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "cwe": "CWE-345",
+      "owasp": "SC06",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend adding additional checks beyond extcodesize, such as checking if the address is already a proxy."
+    },
+    {
+      "id": "F-74.8",
+      "title": "Floating pragma ^0.8.2 in ERC20MultiDelegate — deployment risk on newer chains with PUSH0 opcode",
+      "severity": "Low",
+      "category": "Informational",
+      "summary": "The pragma ^0.8.2 allows compilation with any Solidity version >= 0.8.2. Solidity 0.8.20+ introduces the PUSH0 opcode which is not supported on all EVM chains and Layer 2s. If compiled with >= 0.8.20, the bytecode will use PUSH0 and may fail to deploy on chains that don't support it.",
+      "files": ["src/contracts/ERC20MultiDelegate.sol"],
+      "cwe": "CWE-5",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Recommend pinning to a specific compiler version, e.g. pragma solidity 0.8.19."
+    }
+  ],
+  "links": [
+    {"src": "S-74.3", "dst": "F-74.1", "kind": "in-project", "note": "The ERC1155 Multi-Delegation Wrapper's deployProxyDelegatorIfNeeded uses deterministic salt=0, making proxy addresses pre-computable and front-runnable."},
+    {"src": "S-74.3", "dst": "F-74.2", "kind": "in-project", "note": "The proxy's type(uint256).max approval combined with the front-running vulnerability creates a cross-proxy token theft path."},
+    {"src": "S-74.3", "dst": "F-74.3", "kind": "in-project", "note": "The delegateMulti's _mintBatch with onERC1155BatchReceived callbacks creates reentrancy surface without guards."},
+    {"src": "S-74.3", "dst": "F-74.4", "kind": "in-project", "note": "The ERC1155 token ID uint160 truncation in getBalanceForDelegate and _mintBatch creates address collisions for different delegate IDs."},
+    {"src": "S-74.1", "dst": "F-74.5", "kind": "in-project", "note": "The Merkle Airdrop's sweep() transfers unclaimed tokens to owner without destination validation."},
+    {"src": "S-74.1", "dst": "F-74.6", "kind": "in-project", "note": "The Merkle Airdrop claim mechanism has no front-running protection — attacker can steal pending airdrop claims."},
+    {"src": "S-74.4", "dst": "F-74.1", "kind": "in-project", "note": "The CREATE2 Proxy Deployment's extcodesize check is insufficient because it returns 0 during constructor execution, enabling front-running."},
+    {"src": "S-74.4", "dst": "F-74.7", "kind": "in-project", "note": "The CREATE2 Proxy Deployment's extcodesize guard can be bypassed during contract construction."}
+  ]
+}

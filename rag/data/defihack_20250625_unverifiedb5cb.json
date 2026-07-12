@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20250625_unverifiedb5",
+  "slug": "unverifiedb5cb_swc103accesscon",
+  "vuln_type": "SWC-103-ACCESS-CONTROL",
+  "protocol_name": "Unverified_b5cb",
+  "attack_date": "2025-06-25",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Access Control",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

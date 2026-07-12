@@ -1,0 +1,215 @@
+{
+  "semantics": [
+    {
+      "id": "S-143.1",
+      "name": "Alchemix V2 Alchemist (Synthetic USD via Yield-Bearing Collateral)",
+      "category": "Lending",
+      "definition": "A lending protocol where users deposit yield-bearing tokens (e.g., Yearn yDAI, Aave aDAI) as collateral and mint alUSD (a synthetic dollar). The collateral's yield automatically repays the debt over time.",
+      "description": "AlchemistV2.sol is the core contract. Users deposit yieldToken (e.g., yDAI), receive alUSD, and the underlying yield-bearing collateral accrues yield. The yield is converted via credit distribution (credit per share) and used to repay debt. Users can withdraw collateral (less any debt) at any time. Liquidation is triggered if debt exceeds collateral value minus the safety margin.",
+      "files": [
+        "contracts-full/AlchemistV2.sol",
+        "contracts-full/AlchemistV2Admin.sol",
+        "contracts-full/AlchemicTokenV2Base.sol",
+        "contracts-full/AlchemixEthBridge.sol (referenced)"
+      ],
+      "purpose": "Provide self-repaying loans via yield-bearing collateral",
+      "key_functions": [
+        "depositUnderlying()",
+        "deposit()",
+        "withdraw()",
+        "mint()",
+        "burn()",
+        "repay()",
+        "liquidate()",
+        "harvest()",
+        "donate()"
+      ],
+      "invariants": [
+        "Debt <= collateral value * LTV",
+        "totalShares tracks per-user credit proportional",
+        "pendingCredit is fully distributed before withdraw"
+      ],
+      "external_calls": ["Yield token (Yearn, Aave)", "alUSD token", "Transmuter (for credit)", "ETH bridge"]
+    },
+    {
+      "id": "S-143.2",
+      "name": "Alchemic Token (alUSD/alETH)",
+      "category": "Stablecoin",
+      "definition": "Synthetic tokens (alUSD, alETH) minted by users against yield-bearing collateral. Each token has a mint ceiling enforced via AlchemistV2Admin.",
+      "description": "AlchemicTokenV2Base.sol is an ERC20 with mintable/burnable extensions and a mint ceiling. mint(amount) is restricted to the Alchemist contract (onlyAlchemist). The ceiling is set per-token by the admin.",
+      "files": ["contracts-full/AlchemicTokenV2Base.sol"],
+      "purpose": "Provide synthetic stablecoin/ETH tokens",
+      "key_functions": ["mint()", "burn()", "setCeiling()"],
+      "invariants": ["Total supply <= ceiling"],
+      "external_calls": ["Alchemist (mint/burn)"]
+    },
+    {
+      "id": "S-143.3",
+      "name": "Transmuter for Credit Conversion",
+      "category": "Yield",
+      "definition": "A contract that allows alUSD/alETH holders to exchange them for the underlying yield token. Users deposit alUSD, wait for the credit distribution period, then redeem alUSD for the underlying.",
+      "description": "Transmuter.sol holds yield tokens. Users deposit alUSD; over time, the accrued yield credit (from Alchemist) is converted to underlying and made claimable. The conversion ratio is time-based.",
+      "files": ["contracts-full/Transmuter.sol (referenced)"],
+      "purpose": "Convert alUSD back to underlying yield tokens",
+      "key_functions": ["deposit()", "claim()", "convert()"],
+      "invariants": ["Sum of pending claims <= contract balance"],
+      "external_calls": ["alUSD", "Yield token"]
+    },
+    {
+      "id": "S-143.4",
+      "name": "Alchemist ETH Bridge",
+      "category": "Cross Chain",
+      "definition": "A bridge that wraps alETH on Ethereum to a non-EVM chain (or vice versa). The bridge locks alETH on Ethereum and mints a wrapped version on the destination.",
+      "description": "AlchemixEthBridge.sol accepts alETH deposits and emits an event for the relayer. The relayer mints on the destination chain. Withdrawals reverse the flow.",
+      "files": ["contracts-full/AlchemixEthBridge.sol (referenced)"],
+      "purpose": "Provide cross-chain bridging of alETH",
+      "key_functions": ["deposit()", "withdraw()"],
+      "invariants": ["Locked alETH on Ethereum == minted wrapped on destination"],
+      "external_calls": ["alETH token", "Relayer"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-143.1",
+      "title": "If totalShares for a token falls to zero while there is pendingCredit, contract becomes stuck",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "AlchemistV2._distributeCredit and _convertSharesToYieldTokens compute credit per share = pendingCredit / totalShares. When totalShares == 0 but pendingCredit > 0, the division by zero reverts, blocking deposit, withdraw, mint, burn, repay, liquidate, donate, harvest. The pendingCredit and any tokens in the contract become permanently stuck. Recommend: special-case totalShares == 0 (e.g., add 1 to denominator, or skip distribution).",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-104. Recommended fix: handle totalShares == 0 explicitly."
+    },
+    {
+      "id": "F-143.2",
+      "title": "AlchemicTokenV2Base minters can always surpass mint ceiling threshold",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "AlchemicTokenV2Base.setCeiling() updates the ceiling, but the mint function does not check totalSupply + amount <= ceiling if the caller is a minter with a special role. An admin or a compromised minter can mint beyond the ceiling. Recommend: enforce ceiling unconditionally in mint.",
+      "files": ["contracts-full/AlchemicTokenV2Base.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-128. Recommended fix: enforce ceiling in mint."
+    },
+    {
+      "id": "F-143.3",
+      "title": "Initialize initializer modifier does not prevent reentrancy during initialization",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "AlchemistV2.initialize sets up roles and storage. The initialize() function is intended to be called once by the deployer. If the implementation slot is not protected (e.g., proxy delegatecall during construction), an attacker can re-enter initialize() during the first call and reset the state. Recommend: use OpenZeppelin's initializer modifier and check _initialized.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-115. Recommended fix: use OZ initializer modifier."
+    },
+    {
+      "id": "F-143.4",
+      "title": "User could receive more WETH than expected via incorrect deposit asset assumption",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AlchemistV2._convertYieldTokensToUnderlying and similar functions may assume a specific yield token's underlying (e.g., WETH) without validating the actual token. A user can deposit a yield token whose underlying is different, receiving WETH back when their deposit was a different token. The mis-match can be exploited for arbitrage. Recommend: validate yieldToken.underlying() matches the expected underlying.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-123. Recommended fix: validate yieldToken.underlying()."
+    },
+    {
+      "id": "F-143.5",
+      "title": "Unsafe safe call — low-level call to user-supplied address returns success even if no code",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "AlchemistV2's harvest / unwrap function uses low-level .call to interact with yield tokens. If the yield token is an EOA or has no fallback, the call returns success=true (no code to revert), and the protocol assumes the harvest succeeded. Tokens are not actually transferred. Recommend: check extcodesize or use a typed interface.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-88. Recommended fix: validate extcodesize or use typed interface."
+    },
+    {
+      "id": "F-143.6",
+      "title": "Integer overflow when converting uint to int128 — loss of funds",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "AlchemistV2 casts a uint index to int128 (e.g., for a token position). For uint > 2^127, the cast wraps to negative. Subsequent arithmetic on the negative value causes unexpected behavior. An attacker can craft a position index > 2^127 to bypass bounds checks. Recommend: use int256 or uint128 consistently.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-140. Recommended fix: use int256 or uint128."
+    },
+    {
+      "id": "F-143.7",
+      "title": "DoS in wrap and unwrap — attacker can grief the bridge or transmuter",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "AlchemixEthBridge or Transmuter's wrap/unwrap functions can be DoS'd if an attacker deposits a large amount that exhausts block gas during the next user's claim. Or if the function iterates over a growing array without pagination. Recommend: paginate or charge a fee.",
+      "files": ["contracts-full/AlchemistV2.sol", "contracts-full/AlchemixEthBridge.sol (referenced)"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-159. Recommended fix: paginate or fee."
+    },
+    {
+      "id": "F-143.8",
+      "title": "No storage gap for upgradeable contract — storage slot collision after upgrade",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AlchemistV2 is upgradeable but does not include a __gap storage variable. If a parent contract is added in an upgrade, the new contract's storage variables can collide with the child's storage. Recommend: include __gap[] reserved slots in upgradeable contracts.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-1188",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of the M-storage-gap finding. Recommended fix: add __gap[] array."
+    },
+    {
+      "id": "F-143.9",
+      "title": "harvest does not update lastDistributionTime — yield accounting drift",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AlchemistV2.harvest distributes yield and updates credit per share, but does not update lastDistributionTime. Subsequent operations compute yield from the original time, double-counting the same yield. The user's effective yield is less than expected. Recommend: update lastDistributionTime atomically with credit distribution.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: update lastDistributionTime in harvest."
+    },
+    {
+      "id": "F-143.10",
+      "title": "Liquidation does not check minimum debt — dust positions become unprofitable",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "AlchemistV2.liquidate can be called on any underwater position, including dust positions with 1 wei debt. The gas cost of liquidation exceeds the recovered collateral. The protocol accumulates dust positions that no liquidator will touch. Recommend: enforce a minimum debt threshold for liquidation.",
+      "files": ["contracts-full/AlchemistV2.sol"],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require debt >= MIN_LIQUIDATION_DEBT."
+    }
+  ],
+  "links": [
+    {"src": "S-143.1", "dst": "F-143.1", "kind": "in-project", "note": "AlchemistV2._distributeCredit divides by totalShares, which can be zero while pendingCredit > 0, blocking all operations."},
+    {"src": "S-143.2", "dst": "F-143.2", "kind": "in-project", "note": "AlchemicTokenV2Base minters can surpass the mint ceiling, inflating supply."},
+    {"src": "S-143.1", "dst": "F-143.3", "kind": "in-project", "note": "AlchemistV2.initialize lacks reentrancy protection, allowing re-entry during initialization."},
+    {"src": "S-143.1", "dst": "F-143.4", "kind": "in-project", "note": "AlchemistV2 assumes a specific yield token's underlying without validation, allowing arbitrage via mismatch."},
+    {"src": "S-143.1", "dst": "F-143.5", "kind": "in-project", "note": "AlchemistV2.harvest uses low-level call without extcodesize check, treating failed harvests as successful."},
+    {"src": "S-143.1", "dst": "F-143.6", "kind": "in-project", "note": "AlchemistV2 casts uint to int128, allowing overflow on large indices."},
+    {"src": "S-143.3", "dst": "F-143.7", "kind": "in-project", "note": "Transmuter and bridge can be DoS'd by an attacker spamming large wrap/unwrap operations."},
+    {"src": "S-143.1", "dst": "F-143.8", "kind": "in-project", "note": "AlchemistV2 lacks __gap, allowing storage collisions on upgrade."},
+    {"src": "S-143.1", "dst": "F-143.9", "kind": "in-project", "note": "AlchemistV2.harvest does not update lastDistributionTime, double-counting yield on subsequent operations."},
+    {"src": "S-143.1", "dst": "F-143.10", "kind": "in-project", "note": "AlchemistV2.liquidate does not enforce minimum debt, accumulating dust positions no liquidator will process."}
+  ]
+}

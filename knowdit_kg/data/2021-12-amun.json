@@ -1,0 +1,295 @@
+{
+  "semantics": [
+    {
+      "id": "S-128.1",
+      "name": "Multi-Asset Basket Token (ExperiPie) via Diamond Standard",
+      "category": "Dexes",
+      "definition": "An ERC20-share token representing a weighted basket of underlying ERC20 tokens. Each pie is a Diamond proxy whose logic is split across Facets (Basket, Call, ERC20, Access). Users join/exit by depositing or withdrawing the underlying tokens in proportion to their share.",
+      "description": "The basket is implemented as a Diamond proxy (PieFactoryContract.bakePie). Each pie holds an array of underlying tokens (bs.tokens). joinPool() transfers each underlying token in proportional amount and mints basket tokens. exitPool() burns basket tokens and transfers out. Underlying token balances are tracked via ERC20.balanceOf directly (balance function). The basket supports per-token fees (entry/exit/annualized) and a global maxCap. LibDiamond provides shared storage via delegatecall.",
+      "files": [
+        "src/contracts/basket/contracts/facets/Basket/BasketFacet.sol",
+        "src/contracts/basket/contracts/facets/Basket/LibBasketStorage.sol",
+        "src/contracts/basket/contracts/factories/PieFactoryContract.sol",
+        "src/contracts/basket/contracts/facets/ERC20/ERC20Facet.sol",
+        "src/contracts/basket/contracts/facets/ERC20/LibERC20Storage.sol",
+        "src/contracts/basket/contracts/facets/ERC20/LibERC20.sol"
+      ],
+      "purpose": "Provide a composable ERC20 share token tracking a basket of underlying ERC20 tokens with join/exit mechanics",
+      "key_functions": [
+        "joinPool()",
+        "exitPool()",
+        "addToken()",
+        "removeToken()",
+        "setEntryFee()",
+        "setExitFee()",
+        "setAnnualizedFee()",
+        "chargeOutstandingAnnualizedFee()",
+        "bakePie()"
+      ],
+      "invariants": [
+        "basket totalSupply must never exceed maxCap after each operation",
+        "Underlying token balance ratio across pool participants must be preserved",
+        "feeBeneficiary mint amount equals entry/exit/annualized fee share at the moment of operation"
+      ],
+      "external_calls": ["LibDiamond.diamondStorage()", "Underlying ERC20 tokens"]
+    },
+    {
+      "id": "S-128.2",
+      "name": "Privileged Cross-Facet Call via protectedCall Modifier",
+      "category": "Services",
+      "definition": "A permissioned call mechanism allowing pre-authorized addresses to perform arbitrary external calls through the basket (CallFacet) and modify basket state (protectedCall modifier used in BasketFacet, ERC20Facet).",
+      "description": "CallFacet.call() / singleCall() execute arbitrary low-level calls from the basket. protectedCall modifier checks msg.sender == contractOwner OR canCall[msg.sender] OR msg.sender == address(this). Authorized callers (registered via addCaller, max 50) can add/remove tokens, set fees, set lock, mint/burn any amount. RebalanceManager uses singleCall to perform swaps via the basket's address.",
+      "files": [
+        "src/contracts/basket/contracts/facets/Call/CallFacet.sol",
+        "src/contracts/basket/contracts/facets/shared/Access/CallProtection.sol",
+        "src/contracts/basket/contracts/facets/Call/LibCallStorage.sol"
+      ],
+      "purpose": "Allow owner / authorized callers to perform arbitrary operations through the basket",
+      "key_functions": [
+        "call()",
+        "singleCall()",
+        "addCaller()",
+        "removeCaller()",
+        "canCall()"
+      ],
+      "invariants": [
+        "Only contractOwner or whitelisted callers may execute protectedCall functions",
+        "MAX_CALLERS=50 must not be exceeded"
+      ],
+      "external_calls": ["Arbitrary targets via low-level .call"]
+    },
+    {
+      "id": "S-128.3",
+      "name": "Uniswap V2 Rebalance Manager for Basket Composition",
+      "category": "Dexes",
+      "definition": "A manager contract that rebalances the basket composition by swapping one underlying token for another via Uniswap V2-compatible routers. Exists in three versions (V1, V2, V3) with progressively more features.",
+      "description": "RebalanceManagerV1/V2/V3 store a reference to the basket and a whitelisted Uniswap V2 router. Only the configured rebalanceManager address may invoke rebalance(). rebalance() loops over UnderlyingTrade[]._swapUniswapV2 calls swapExactTokensForTokens on the router. The basket itself approves the router with max-uint256 (in RebalanceManagerV3 via singleCall to ERC20.approve). Before trading, the manager locks the basket (setLock(block.number + lockTime)) so users cannot enter/exit during the rebalance.",
+      "files": [
+        "src/contracts/basket/contracts/callManagers/RebalanceManager.sol",
+        "src/contracts/basket/contracts/callManagers/RebalanceManagerV2.sol",
+        "src/contracts/basket/contracts/callManagers/RebalanceManagerV3.sol",
+        "src/contracts/basket/contracts/interfaces/IRebalanceManagerV3.sol"
+      ],
+      "purpose": "Perform atomic basket rebalances by swapping underlying tokens via Uniswap V2 while the basket is locked",
+      "key_functions": [
+        "lock()",
+        "rebalance()",
+        "setRebalanceManager()",
+        "setExchange()",
+        "_swapUniswapV2()"
+      ],
+      "invariants": [
+        "Basket must be locked (lockBlock valid) during rebalance",
+        "Each swap input must equal the previous swap output (intra-trade chaining)",
+        "trade.minimumReturn <= actual output"
+      ],
+      "external_calls": ["Uniswap V2 router (swapExactTokensForTokens)", "basket.singleCall()"]
+    },
+    {
+      "id": "S-128.4",
+      "name": "ETH/ERC20 Single-Token Join and Exit Adapters",
+      "category": "Services",
+      "definition": "A set of adapter contracts that let users enter/exit a pie using a single underlying token (ETH or ERC20) by routing through one or more Uniswap V2 routers to obtain all other underlying tokens.",
+      "description": "SingleTokenJoin / SingleTokenJoinV2 / EthSingleTokenJoin let the user provide one token and a list of exchanges; the contract iterates exchanges and calls swapExactTokensForTokens to acquire the missing underlying tokens before calling pie.joinPool. SingleNativeTokenExit / SingleNativeTokenExitV2 perform the inverse: burn basket shares and sell off underlying tokens via multiple exchanges. V2 versions support multi-exchange routing. The contracts assume the first exchange in the list holds the desired output token (broken if user provides wrong order).",
+      "files": [
+        "src/contracts/basket/contracts/singleJoinExit/SingleTokenJoin.sol",
+        "src/contracts/basket/contracts/singleJoinExit/SingleTokenJoinV2.sol",
+        "src/contracts/basket/contracts/singleJoinExit/EthSingleTokenJoin.sol",
+        "src/contracts/basket/contracts/singleJoinExit/SingleNativeTokenExit.sol",
+        "src/contracts/basket/contracts/singleJoinExit/SingleNativeTokenExitV2.sol"
+      ],
+      "purpose": "Provide single-token entry/exit to a multi-asset basket by routing through one or more exchanges",
+      "key_functions": [
+        "joinTokenSingle()",
+        "exitTokenSingle()",
+        "exit()"
+      ],
+      "invariants": [
+        "Output token must be obtainable via the configured exchanges",
+        "All underlying token amounts must be satisfied before joinPool",
+        "Deadline must be respected"
+      ],
+      "external_calls": ["Uniswap V2 router", "basket.joinPool()", "basket.exitPool()"]
+    },
+    {
+      "id": "S-128.5",
+      "name": "Cross-Chain Bridge (Polygon Mintable ERC20 Wrapper)",
+      "category": "Cross Chain",
+      "definition": "A bridge adapter that wraps a base basket token as a Polygon mintable ERC20, allowing the token to be moved between Ethereum mainnet and the Polygon network.",
+      "description": "MintableERC20 is a Polygon-style mintable token: a permissioned minter (the bridge) can mint and burn tokens, while users transfer normally. PolygonERC20Wrapper wraps/unwraps between the canonical token and the mintable representation. This is a thin layer over the standard ChildChainManager / RootChainManager pattern.",
+      "files": [
+        "src/contracts/bridge/contracts/amunBasketBridge/MintableERC20.sol",
+        "src/contracts/bridge/contracts/amunBasketBridge/PolygonERC20Wrapper.sol",
+        "src/contracts/bridge/contracts/interfaces/IBridgeToken.sol"
+      ],
+      "purpose": "Enable cross-chain movement of basket shares between Ethereum and Polygon",
+      "key_functions": ["mint()", "burn()", "wrap()", "unwrap()"],
+      "invariants": [
+        "Only bridge minter may call mint/burn",
+        "Total wrapped supply on Polygon must equal wrapped amount on Ethereum"
+      ],
+      "external_calls": ["Canonical basket token", "Polygon bridge"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-128.1",
+      "title": "protectedCall modifier allows whitelisted callers to mint/burn arbitrary amounts and steal user funds",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "CallFacet.addCaller() registers up to 50 whitelisted addresses that pass the protectedCall modifier on BasketFacet AND ERC20Facet. ERC20Facet.mint/burn use protectedCall, so any whitelisted caller can mint unlimited basket tokens to themselves (or burn user balances). Once minted, exitPool returns the proportional underlying tokens, draining the basket. The defaultController address (set at PieFactoryContract.constructor) is automatically the owner and any registered RebalanceManager inherits canCall privileges. Recommend: separate call privilege from mint/burn, or remove mint/burn from protectedCall.",
+      "files": [
+        "src/contracts/basket/contracts/facets/Call/CallFacet.sol",
+        "src/contracts/basket/contracts/facets/ERC20/ERC20Facet.sol",
+        "src/contracts/basket/contracts/facets/shared/Access/CallProtection.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-252 and M-100. Root cause: protectedCall is a shared modifier used both for low-level call authorization and for privileged state changes (mint/burn). Recommended fix: separate privileged state changes into a different modifier (e.g., onlyOwner or onlyController)."
+    },
+    {
+      "id": "F-128.2",
+      "title": "setLock() accepts any block number including past blocks — owner can permanently lock the basket",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "BasketFacet.setLock(_lock) sets lockBlock = _lock without validating _lock > block.number. The owner (or any protectedCall caller) can call setLock(0) or setLock(block.number - 1), which keeps the basket locked forever (because getLock() returns true when lockBlock == 0 || lockBlock >= block.number). All joinPool and exitPool calls revert with POOL_LOCKED. Recommend: require _lock > block.number.",
+      "files": ["src/contracts/basket/contracts/facets/Basket/BasketFacet.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-4. Recommended fix: require(_lock > block.number) at the top of setLock."
+    },
+    {
+      "id": "F-128.3",
+      "title": "MAX_TOKENS=30 cap is bypassable via facet replacement — owner can exceed 30 tokens",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "BasketFacet.addToken enforces bs.tokens.length < MAX_TOKENS (30). However, the owner can deploy a new Diamond implementation or modify the facet logic, which bypasses the check entirely. Even without a facet replacement, the underlying token array can be manipulated via removeToken (which keeps the array sorted), allowing more than 30 effective tokens if combined with addToken bypass. Recommend: enforce the cap at a storage level that cannot be bypassed by facet swap.",
+      "files": [
+        "src/contracts/basket/contracts/facets/Basket/BasketFacet.sol",
+        "src/contracts/basket/contracts/factories/PieFactoryContract.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-278 and H-285 (related). Recommended fix: enforce MAX_TOKENS via immutable Diamond implementation, or use a fixed storage slot that cannot be modified by a facet cut."
+    },
+    {
+      "id": "F-128.4",
+      "title": "ChargeOutstandingAnnualizedFee and calcOutStandingAnnualizedFee use block.timestamp — miner-manipulable",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "BasketFacet.chargeOutstandingAnnualizedFee() sets bs.lastAnnualizedFeeClaimed = block.timestamp. calcOutStandingAnnualizedFee computes timePassed = block.timestamp - lastAnnualizedFeeClaimed. A miner can manipulate block.timestamp within ~15s to either skip fee accrual (smaller beneficiary mint) or accelerate it (over-mint to beneficiary). Combined with the fact that joinPool/exitPool also call chargeOutstandingAnnualizedFee, this allows the beneficiary to capture accrued fees from arbitrary users. Recommend: use block.number instead of block.timestamp for fee accrual.",
+      "files": ["src/contracts/basket/contracts/facets/Basket/BasketFacet.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-47. Recommended fix: replace block.timestamp with block.number for fee accrual timing."
+    },
+    {
+      "id": "F-128.5",
+      "title": "joinPool and exitPool transfer tokens before mint/burn — reentrancy via fee-on-transfer or hook tokens",
+      "severity": "High",
+      "category": "Reentrancy",
+      "summary": "BasketFacet.joinPool (line 167) calls token.safeTransferFrom(msg.sender, address(this), tokenAmount) inside a loop before LibERC20.mint(msg.sender, _amount) at line 183. Similarly exitPool (line 212) transfers out before burn. Although noReentry modifier exists, it is only set on BasketFacet itself — if any token being transferred is a hook-enabled token (ERC777-like or ERC1363), the hook can re-enter joinPool/exitPool and manipulate state. Additionally, fee-on-transfer tokens (line 167 comment H-239) cause actual balance received to differ from tokenAmount, leading to accounting drift. Recommend: enforce nonReentrant modifier and check-effects-interactions ordering.",
+      "files": ["src/contracts/basket/contracts/facets/Basket/BasketFacet.sol"],
+      "cwe": "CWE-841",
+      "owasp": "SC08",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-116, H-239, M-60. Recommended fix: use balance-delta accounting after transfer, validate balance post-transfer, and apply CEI ordering."
+    },
+    {
+      "id": "F-128.6",
+      "title": "RebalanceManagerV3 rebalance uses minReturn=0 — sandwich attack via Uniswap V2",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "RebalanceManagerV3._swapUniswapV2 calls basket.singleCall to execute swapExactTokensForTokens with minReturn=0 (line 184). A malicious miner or front-runner can sandwich the rebalance: front-run with a large sell to push the price down, the rebalance executes at a bad price (minReturn=0 is satisfied), back-run to buy back. The basket loses value to the sandwicher. The fact that the basket is locked during rebalance (setLock with block.number + 30) does not prevent sandwich attacks — it only prevents user entry/exit. Recommend: pass minimumReturn = reasonable slippage threshold, OR use an oracle-based off-chain computation.",
+      "files": ["src/contracts/basket/contracts/callManagers/RebalanceManagerV3.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-14, H-70, M-133. Recommended fix: set minReturn to at least 95% of expected output based on pre-trade reserves, or use a TWAP oracle."
+    },
+    {
+      "id": "F-128.7",
+      "title": "PieFactoryContract.bakePie does not validate _initialSupply=0 and uses defaultController as pie owner",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "PieFactoryContract.bakePie() (line 85) calls pie.initialize(_initialSupply, _name, _symbol) without checking _initialSupply > 0. ERC20Facet.initialize mints _initialSupply to msg.sender (the factory). With _initialSupply=0, the pie is unusable because joinPool requires balance(token) >= MIN_AMOUNT per token but no basket shares exist to anchor the ratio. Additionally, line 102 transfers ownership to defaultController (line 33 sets it to msg.sender at deploy time), giving the factory deployer full control over every pie. Recommend: validate _initialSupply > 0 and use a separate controller per pie.",
+      "files": [
+        "src/contracts/basket/contracts/factories/PieFactoryContract.sol",
+        "src/contracts/basket/contracts/facets/ERC20/ERC20Facet.sol"
+      ],
+      "cwe": "CWE-20",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-159, M-251, H-254. Recommended fix: require _initialSupply > 0, and consider deploying with a fresh owner per pie (msg.sender of bakePie)."
+    },
+    {
+      "id": "F-128.8",
+      "title": "SingleTokenJoinV2 and SingleNativeTokenExitV2 use transfer() instead of call() to send ETH",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "EthSingleTokenJoin and SingleNativeTokenExit (and V2 variants) forward ETH to users via .transfer() which has a hard 2300 gas stipend. If the recipient is a contract with non-trivial receive/fallback logic (e.g., a multisig or a smart wallet), the transfer reverts because 2300 gas is insufficient. The whole joinPool/exitPool call reverts, DoSing all users. Recommend: use .call{value: amount}(\"\") with a check on success, or use a withdrawal pattern.",
+      "files": [
+        "src/contracts/basket/contracts/singleJoinExit/EthSingleTokenJoin.sol",
+        "src/contracts/basket/contracts/singleJoinExit/SingleNativeTokenExit.sol",
+        "src/contracts/basket/contracts/singleJoinExit/SingleNativeTokenExitV2.sol"
+      ],
+      "cwe": "CWE-755",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-33, M-131, M-231, M-32. Recommended fix: replace transfer() with call() and check success."
+    },
+    {
+      "id": "F-128.9",
+      "title": "CalcOutStandingAnnualizedFee early division loses fee precision — fees under-minted to beneficiary",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "BasketFacet.calcOutStandingAnnualizedFee computes: totalSupply.mul(annualizedFee).div(1e18).mul(timePassed).div(365 days). The order of operations divides by 1e18 first, then by 365 days — losing precision on small annualizedFee values. Combined with the fact that joinPool re-mints fees to beneficiary via entryFeeBeneficiaryShare (line 176-180), the total fees paid by users and the fees received by beneficiary may diverge, leaving dust tokens stuck in the basket. Recommend: rearrange operations to multiply first, divide last, or use a higher-precision accumulator.",
+      "files": ["src/contracts/basket/contracts/facets/Basket/BasketFacet.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-73, M-155. Recommended fix: rearrange multiplication and division, or track fee accumulation per block via accumulator pattern."
+    },
+    {
+      "id": "F-128.10",
+      "title": "ERC20Facet.initialize lacks initial-supply and metadata checks — pie can be silently misconfigured",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "ERC20Facet.initialize(uint256 _initialSupply, string _name, string _symbol) only requires name and symbol non-empty. _initialSupply can be 0 (no shares minted, no anchor for ratio), _initialSupply can exceed safe-uint256 ranges if upstream passes a bad value. The check `bytes(es.name).length == 0 && bytes(es.symbol).length == 0` prevents re-init but does not protect against baking a pie with an initial supply that exceeds PieFactoryContract's expected cap. Combined with bakePie unconditionally calling setCap(uint256(-1)) (line 98), the pie has no cap once deployed. Recommend: validate _initialSupply > 0 and require cap to be set explicitly.",
+      "files": [
+        "src/contracts/basket/contracts/facets/ERC20/ERC20Facet.sol",
+        "src/contracts/basket/contracts/factories/PieFactoryContract.sol"
+      ],
+      "cwe": "CWE-20",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-276, M-159. Recommended fix: require _initialSupply > 0 in initialize; remove the auto-setCap(uint256(-1)) in bakePie."
+    }
+  ],
+  "links": [
+    {"src": "S-128.2", "dst": "F-128.1", "kind": "in-project", "note": "The protectedCall modifier shared between CallFacet and ERC20Facet allows whitelisted callers to mint/burn arbitrary amounts and drain the basket."},
+    {"src": "S-128.1", "dst": "F-128.2", "kind": "in-project", "note": "BasketFacet.setLock() accepts any value including past blocks, allowing the owner to permanently lock the basket (DoS)."},
+    {"src": "S-128.1", "dst": "F-128.3", "kind": "in-project", "note": "BasketFacet.addToken's MAX_TOKENS cap is bypassable via facet replacement."},
+    {"src": "S-128.1", "dst": "F-128.4", "kind": "in-project", "note": "BasketFacet.chargeOutstandingAnnualizedFee uses block.timestamp, allowing miners to manipulate fee accrual timing."},
+    {"src": "S-128.1", "dst": "F-128.5", "kind": "in-project", "note": "BasketFacet.joinPool/exitPool transfer tokens before minting/burning, exposing the basket to reentrancy via hook tokens."},
+    {"src": "S-128.3", "dst": "F-128.6", "kind": "in-project", "note": "RebalanceManagerV3.rebalance() passes minReturn=0 to Uniswap V2 swaps, exposing the basket to sandwich attacks."},
+    {"src": "S-128.5", "dst": "F-128.7", "kind": "in-project", "note": "PieFactoryContract.bakePie does not validate _initialSupply and uses defaultController as pie owner, allowing pie creator to manipulate the basket."},
+    {"src": "S-128.4", "dst": "F-128.8", "kind": "in-project", "note": "EthSingleTokenJoin and SingleNativeTokenExit use transfer() to send ETH, DoSing users with smart-wallet recipients."},
+    {"src": "S-128.1", "dst": "F-128.9", "kind": "in-project", "note": "BasketFacet.calcOutStandingAnnualizedFee loses precision via early division, under-minting fees to the beneficiary."},
+    {"src": "S-128.1", "dst": "F-128.10", "kind": "in-project", "note": "ERC20Facet.initialize and PieFactoryContract.bakePie do not validate _initialSupply or cap, allowing silently misconfigured pies."}
+  ]
+}

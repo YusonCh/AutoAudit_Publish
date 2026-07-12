@@ -1,0 +1,438 @@
+{
+  "semantics": [
+    {
+      "id": "S-97.1",
+      "name": "NFT-Backed Portfolio with Operator-Routed Orders",
+      "category": "Services",
+      "definition": "A portfolio NFT (NestedAsset) that owns a basket of ERC20 holdings and exposes update/withdraw flows routed through pluggable operators (Flat / ZeroEx) which encode the off-chain market instructions.",
+      "description": "NestedFactory.sol creates NestedAsset (ERC721) NFTs and tracks per-NFT holdings via NestedRecords (lockTimestamp, holdings array). createAsset / updateAsset / withdraw / destroy mint or modify the NFT, then call operators via OperatorResolver to fetch market addresses (FlatOperator for AMM swaps, ZeroExOperator for 0x API). Each operator returns calldata + expected output amount; the factory bundles them into _submitInOrders / _submitOutOrders which call the encoded targets. Operators are added/removed via addOperator(bytes32) / removeOperator with a swap-and-pop array pattern that has bugs at index 0. The NFT itself is unlocked only after block.timestamp > records.getLockTimestamp(nftId).",
+      "files": [
+        "src/contracts/NestedFactory.sol",
+        "src/contracts/NestedAsset.sol",
+        "src/contracts/NestedRecords.sol",
+        "src/contracts/operators/Flat/FlatOperator.sol",
+        "src/contracts/operators/ZeroEx/ZeroExOperator.sol"
+      ],
+      "purpose": "Provide a non-custodial portfolio-as-NFT primitive with cross-DEX order routing via operator modules.",
+      "key_functions": [
+        "NestedFactory.createAsset",
+        "NestedFactory.updateAsset",
+        "NestedFactory.withdraw",
+        "NestedFactory.destroy",
+        "NestedFactory._submitInOrders",
+        "NestedFactory._submitOutOrders"
+      ],
+      "invariants": [
+        "Holdings count for a NFT is monotonic non-decreasing during updateAsset (within lock window)",
+        "Output amounts from operators must meet minReceive — currently absent (H-56)"
+      ],
+      "external_calls": [
+        "FlatOperator.fillQuote",
+        "ZeroExOperator.transformERC20",
+        "NestedAsset.ownerOf / safeTransferFrom"
+      ]
+    },
+    {
+      "id": "S-97.2",
+      "name": "Weighted-Shareholder Fee Splitter with Manual Release",
+      "category": "Services",
+      "definition": "A fee distribution contract that splits any released ERC20 balance pro-rata to a set of shareholders with per-shareholder weight, gated by a per-shareholder lockup that throttles how often fees can be claimed.",
+      "description": "FeeSplitter.sol holds shareholders[] with weights[] and a totalWeights sum. releaseTokens(token) pulls the fee balance into the splitter; releaseNative unwraps WETH to ETH. claimFees / claimFee distributes proportional to weight/totalWeights. Each shareholder has a lockup timestamp set by the contract owner. _sendFees iterates the shareholders array to compute payouts. Bug surface: an unexpected ERC20 transfer directly to the splitter (e.g. via selfdestruct-style donation) throws off _sendFees accounting and triggers revert (H-149 DOS); the array can grow unbounded causing gas-out DOS (M-137/M-138); shareholder uniqueness is unenforced (M-135).",
+      "files": [
+        "src/contracts/FeeSplitter.sol",
+        "src/contracts/NestedBuybacker.sol"
+      ],
+      "purpose": "Route protocol fees to a configurable shareholder set with anti-flashloan-style lockup.",
+      "key_functions": [
+        "FeeSplitter.releaseTokens",
+        "FeeSplitter.releaseNative",
+        "FeeSplitter.claimFees",
+        "FeeSplitter._sendFees",
+        "FeeSplitter.updateShareholder"
+      ],
+      "invariants": [
+        "sum of payouts across shareholders equals token balance minus dust (currently violated on unexpected transfer — H-149)",
+        "totalWeights strictly positive (currently can be 0 — I-43)"
+      ],
+      "external_calls": [
+        "WETH.withdraw / deposit",
+        "SafeERC20.safeTransfer"
+      ]
+    },
+    {
+      "id": "S-97.3",
+      "name": "Operator Resolver with Cached Address Lookup",
+      "category": "Services",
+      "definition": "An operator-name-to-address resolver that caches resolved addresses per operator bytes32 key, with explicit rebuildCaches to refresh the cache after operator registration changes.",
+      "description": "OperatorResolver.sol stores mapping(bytes32 => address) and an addressCache mapping(bytes32 => address). areAddressesImported checks expected vs cached length. importOperators + rebuildCaches iterate through operators[] and call resolveOperator(bytes32) on each registered operator contract (FlatOperator, ZeroExOperator, etc). isResolverCached() returns true iff addressCache[name] != address(0) for every registered operator. MixinOperatorResolver abstracts this for the factory. M-217 / M-139 / L-159: rebuildCaches does not iterate fully when an operator was removed, leaving stale caches.",
+      "files": [
+        "src/contracts/OperatorResolver.sol",
+        "src/contracts/MixinOperatorResolver.sol",
+        "src/contracts/operators/ZeroEx/ZeroExOperator.sol",
+        "src/contracts/operators/Flat/FlatOperator.sol"
+      ],
+      "purpose": "Decouple operator lookup by name from the factory, enabling operator swaps without factory redeploy.",
+      "key_functions": [
+        "OperatorResolver.importOperators",
+        "OperatorResolver.rebuildCaches",
+        "OperatorResolver.areAddressesImported",
+        "OperatorResolver.resolveOperator"
+      ],
+      "invariants": [
+        "addressCache[name] is non-zero iff the operator is registered (currently violated post-remove — L-159)"
+      ],
+      "external_calls": [
+        "resolveOperator on each registered operator"
+      ]
+    },
+    {
+      "id": "S-97.4",
+      "name": "Reserve Custody with Owner-Settable Factory Reference",
+      "category": "Services",
+      "definition": "A reserve contract that holds pooled tokens and exposes them only to a single settable factory address, allowing the factory to withdraw during withdraw/destroy flows.",
+      "description": "NestedReserve.sol stores the factory address (settable via updateFactory). Only the factory address may call spend / receive on the reserve. updateFactory can be called by the owner at any time without timelock. Bug surface: H-143 / H-218 / M-82 cluster — owner can change factory to a malicious contract that immediately drains the reserve. The owner is also able to set the reserve address on the factory side without coordination.",
+      "files": [
+        "src/contracts/NestedReserve.sol"
+      ],
+      "purpose": "Pool protocol-owned tokens outside the factory contract so the factory contract itself is replaceable.",
+      "key_functions": [
+        "NestedReserve.spend",
+        "NestedReserve.updateFactory",
+        "NestedReserve.receive"
+      ],
+      "invariants": [
+        "factory is non-zero (currently no zero-check — M-82)",
+        "factory set once on init (currently settable by owner — H-218)"
+      ],
+      "external_calls": [
+        "SafeERC20.transfer / transferFrom"
+      ]
+    },
+    {
+      "id": "S-97.5",
+      "name": "Multicall-Batched Order Submission with msg.value Reuse",
+      "category": "Services",
+      "definition": "A multicall-based order submission pattern where a single user tx can bundle multiple operator calls and deposit native ETH once, with the same msg.value applied to each deposit entry.",
+      "description": "NestedFactory inherits OpenZeppelin Multicall, which allows the caller to invoke multiple functions in a single tx. _submitInOrders / _submitOutOrders iterate over an orders[] array, and for each ETH-paying order it calls the encoded target with the same msg.value forwarded (since msg.value is a tx-level property). H-226 / H-227 cluster: passing multiple ETH-deposit orders in a single tx reuses the same msg.value across every order, so each order claims a full ETH deposit when only one was sent. Multicall also allows re-using msg.value within an ETH-depositing call sequence.",
+      "files": [
+        "src/contracts/NestedFactory.sol",
+        "src/contracts/libraries/ExchangeHelpers.sol"
+      ],
+      "purpose": "Batch portfolio orders into a single tx to reduce gas overhead while sharing the native deposit across orders.",
+      "key_functions": [
+        "NestedFactory._submitInOrders",
+        "NestedFactory._submitOutOrders",
+        "NestedFactory.multicall (inherited)"
+      ],
+      "invariants": [
+        "Sum of msg.value forwarded to operator calls equals msg.value of the outer tx (currently violated — H-226)",
+        "An order with value 0 in inputToken must not consume ETH"
+      ],
+      "external_calls": [
+        "Operator address.call{value: msg.value}(data)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-97.1",
+      "title": "Incompatibility with deflationary tokens",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "NestedFactory and FeeSplitter assume balanceOf(this) before/after deposit equals the requested amount — report H-9. For fee-on-transfer tokens (or rebasing tokens), the actual received amount is less than the user's transferFrom amount, leading to silent under-accounting in holdings tracking and _sendFees.",
+      "files": [
+        "src/contracts/NestedFactory.sol",
+        "src/contracts/FeeSplitter.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Diff balanceOf(this) before and after each external token interaction."
+    },
+    {
+      "id": "F-97.2",
+      "title": "Copy your own portfolio to keep earning royalties",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NestedFactory.withdraw and destroy can be called by the NFT owner at any time and produce no royalty — report H-30. An attacker creates an identical portfolio, transfers the NFT to themselves, withdraws, and bypasses the protocol's intended fee flow by repeatedly cycling the portfolio across multiple NFTs.",
+      "files": [
+        "src/contracts/NestedFactory.sol",
+        "src/contracts/NestedAsset.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Enforce a per-asset cooldown or a one-time exit fee at destroy."
+    },
+    {
+      "id": "F-97.3",
+      "title": "decodeDataAndRequire() does not check minimum receive amounts",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "decodeDataAndRequire in ExchangeHelpers verifies format only and never checks that the quoted output amount meets a minReceive — report H-56. Users get sandwich-attacked because the factory accepts whatever output the operator quotes regardless of slippage.",
+      "files": [
+        "src/contracts/libraries/ExchangeHelpers.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add a minReceive parameter to decodeDataAndRequire and require the quoted output >= minReceive."
+    },
+    {
+      "id": "F-97.4",
+      "title": "Owner of NestedReserve can drain all funds",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NestedReserve.updateFactory lets the owner point the reserve at any factory address — report H-143. The new factory can immediately call spend() and drain all tokens held in the reserve. Combined with H-218, this is the rug-pull vector.",
+      "files": [
+        "src/contracts/NestedReserve.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Make factory immutable after init, or wrap updateFactory in a timelock + multisig."
+    },
+    {
+      "id": "F-97.5",
+      "title": "Unexpected transfer can lead to DOS in FeeSplitter",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "If any ERC20 is sent directly to FeeSplitter outside of releaseTokens, the cached balance in _sendFees exceeds the released amount and the function reverts — report H-149. All claimFees calls revert until the owner manually drains the donation.",
+      "files": [
+        "src/contracts/FeeSplitter.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Reject direct transfers by checking msg.sender, or sweep dust to a designated address."
+    },
+    {
+      "id": "F-97.6",
+      "title": "NestedReserve.updateFactory can be used for stealing all contract funds (rug)",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Same root as H-143 but emphasising the rug vector — report H-218. Owner flips factory to a malicious contract that calls spend() to drain reserve, then restores the original factory address to hide the action.",
+      "files": [
+        "src/contracts/NestedReserve.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Make factory immutable; emit event on any factory pointer change."
+    },
+    {
+      "id": "F-97.7",
+      "title": "NestedFactory FeeSplitter can be immediately changed with current and future fees lost to a malicious owner",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NestedFactory exposes a public setFeeSplitter (called by the owner in the constructor and updateable by owner) without timelock — report H-219. A malicious owner flips it to a contract they control right before a fee release, capturing all fees routed through the old splitter.",
+      "files": [
+        "src/contracts/NestedFactory.sol",
+        "src/contracts/FeeSplitter.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add timelock + emit event; consider making feeSplitter immutable after init."
+    },
+    {
+      "id": "F-97.8",
+      "title": "Passing multiple ETH deposits in orders array will use the same msg.value many times",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "NestedFactory._submitInOrders iterates orders[] and forwards msg.value to each ETH deposit entry — report H-226. A user passing [ETH order, ETH order] in a single tx only sent msg.value once but each order consumes the full amount, double-spending the deposit.",
+      "files": [
+        "src/contracts/NestedFactory.sol",
+        "src/contracts/libraries/ExchangeHelpers.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Track per-order ETH amount in the orders[] tuple and only forward that amount; require total <= msg.value."
+    },
+    {
+      "id": "F-97.9",
+      "title": "NestedFactory inherits Multicall which allows reusage of msg.value within ETH depositing",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "OpenZeppelin Multicall aggregates calls but msg.value is a tx-level property — report H-227. Combined with H-226, a single multicall can invoke a function that spends msg.value, then another function that also spends msg.value, but the user only sent one msg.value with the outer tx.",
+      "files": [
+        "src/contracts/NestedFactory.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Replace Multicall with a typed batch helper that tracks per-call ETH values; do not inherit OZ Multicall on a payable contract."
+    },
+    {
+      "id": "F-97.10",
+      "title": "Missing event and timelock for FeeSplitter setter",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "NestedFactory.setFeeSplitter updates the splitter reference without emitting an event or going through a timelock — report M-12. Off-chain monitors cannot detect the swap; user trust relies on owner honesty.",
+      "files": [
+        "src/contracts/NestedFactory.sol"
+      ],
+      "cwe": "CWE-778",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add event FeeSplitterUpdated(address indexed oldSplitter, address indexed newSplitter) and route through a timelock."
+    },
+    {
+      "id": "F-97.11",
+      "title": "setMaxAllowance does not mitigate race condition",
+      "severity": "Medium",
+      "category": "Reentrancy",
+      "summary": "ExchangeHelpers.setMaxAllowance uses approve(type(uint256).max, spender) but never resets to 0 first — report M-70. A frontrunner can drain the residual allowance before the second approve lands.",
+      "files": [
+        "src/contracts/libraries/ExchangeHelpers.sol"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Force approve(0) before approving max, or use SafeERC20.safeIncreaseAllowance."
+    },
+    {
+      "id": "F-97.12",
+      "title": "removeOperator array-index-out-of-bounds + first-operator cannot be removed",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "NestedFactory.removeOperator uses a swap-with-last-element pattern that fails at index 0 — reports M-58/M-69/M-88/M-148/M-158/M-200. After removing the last element, the array index of an earlier operator may point past the new length, reverting or skipping entries silently. The 0th operator can never be removed.",
+      "files": [
+        "src/contracts/NestedFactory.sol"
+      ],
+      "cwe": "CWE-400",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Rewrite to shift-left within the array on removal; or use EnumerableSet."
+    },
+    {
+      "id": "F-97.13",
+      "title": "nonReentrant modifier causing DOS for releaseTokens",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "FeeSplitter wraps releaseTokens with nonReentrant inherited from ReentrancyGuard — report M-229. When releaseTokens forwards ETH to WETH.withdraw, the WETH callback reenters another splitter function (claimFees) and deadlocks the lock, reverting the release.",
+      "files": [
+        "src/contracts/FeeSplitter.sol"
+      ],
+      "cwe": "CWE-841",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Drop nonReentrant from releaseTokens or wrap WETH interaction in a separate function."
+    },
+    {
+      "id": "F-97.14",
+      "title": "_submitInOrders wrong implementation causes users to be overcharged",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "NestedFactory._submitInOrders charges the user based on the operator-quoted amount rather than the actually-received amount — report M-160. When the operator returns less than the quoted amount, the difference is silently retained by the factory or routed to the reserve.",
+      "files": [
+        "src/contracts/NestedFactory.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Diff balanceOf(user-side token) before/after the operator call and refund the surplus."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-97.1",
+      "dst": "F-97.1",
+      "kind": "may_introduce",
+      "note": "NFT-Backed Portfolio assumes balanceOf(this) before/after equals requested amount — the assumption is the deflationary token defect."
+    },
+    {
+      "src": "S-97.1",
+      "dst": "F-97.2",
+      "kind": "may_introduce",
+      "note": "NFT-Backed Portfolio lets the owner withdraw/destroy at any time; the lack of royalty enforcement is the duplicate-portfolio attack."
+    },
+    {
+      "src": "S-97.1",
+      "dst": "F-97.3",
+      "kind": "may_introduce",
+      "note": "decodeDataAndRequire lives in ExchangeHelpers which is called from the Portfolio semantic — the no-minReceive defect originates in this semantic."
+    },
+    {
+      "src": "S-97.4",
+      "dst": "F-97.4",
+      "kind": "may_introduce",
+      "note": "Reserve Custody with Owner-Settable Factory allows owner-mediated factory swap — the drain vector is the entire semantic."
+    },
+    {
+      "src": "S-97.2",
+      "dst": "F-97.5",
+      "kind": "may_introduce",
+      "note": "Weighted-Shareholder Fee Splitter's _sendFees assumes the cached balance equals released amount — direct transfer to the contract breaks this."
+    },
+    {
+      "src": "S-97.4",
+      "dst": "F-97.6",
+      "kind": "may_introduce",
+      "note": "Same Reserve Custody semantic exposes updateFactory without timelock — the rug vector."
+    },
+    {
+      "src": "S-97.1",
+      "dst": "F-97.7",
+      "kind": "may_introduce",
+      "note": "NFT-Backed Portfolio's setFeeSplitter is settable by owner; the setter is exposed by the Factory which is the same code surface as the portfolio flow."
+    },
+    {
+      "src": "S-97.5",
+      "dst": "F-97.8",
+      "kind": "may_introduce",
+      "note": "Multicall-Batched Order Submission forwards msg.value per-iteration — the msg.value reuse is intrinsic to the semantic."
+    },
+    {
+      "src": "S-97.5",
+      "dst": "F-97.9",
+      "kind": "may_introduce",
+      "note": "Same Multicall semantic + OZ Multicall inheritance amplifies msg.value reuse across distinct calls in a single tx."
+    },
+    {
+      "src": "S-97.1",
+      "dst": "F-97.10",
+      "kind": "may_introduce",
+      "note": "NFT-Backed Portfolio's setFeeSplitter is the same setter flagged in M-12."
+    },
+    {
+      "src": "S-97.1",
+      "dst": "F-97.11",
+      "kind": "may_introduce",
+      "note": "ExchangeHelpers.setMaxAllowance is invoked from the Portfolio's updateAsset path."
+    },
+    {
+      "src": "S-97.3",
+      "dst": "F-97.12",
+      "kind": "may_introduce",
+      "note": "Operator Resolver's removeOperator lives in NestedFactory.removeOperator; the swap-and-last defect is in this semantic."
+    },
+    {
+      "src": "S-97.2",
+      "dst": "F-97.13",
+      "kind": "may_introduce",
+      "note": "Weighted-Shareholder Fee Splitter's releaseTokens holds a reentrancy guard across the WETH callback."
+    },
+    {
+      "src": "S-97.1",
+      "dst": "F-97.14",
+      "kind": "may_introduce",
+      "note": "NFT-Backed Portfolio's _submitInOrders is where the overcharge originates."
+    }
+  ]
+}

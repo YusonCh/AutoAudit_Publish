@@ -1,0 +1,445 @@
+{
+  "semantics": [
+    {
+      "id": "S-96.1",
+      "name": "Constant-Product AMM with Synth Mint/Burn",
+      "category": "Dexes",
+      "definition": "A constant-product pool that mints and burns synthetic assets against native reserve liquidity, where each foreign asset is wrapped in an LP-share token (LPWrapper) and pair accounting is updated by _update() after every swap/mint/burn.",
+      "description": "VaderPoolV2.sol holds a mapping foreignAsset => PairInfo{totalSupply, ...} and exposes swap(nativeAmountIn, foreignAmountIn, to) which uses VaderMath.calculateSwap to compute the k-invariant-preserving output. mintFungible pulls nativeDeposit + foreignDeposit via safeTransferFrom(from, this, ...) and mints LP tokens to `to` via wrapper.tokens(foreignAsset).mint(to, liquidity). burnFungible reverses the flow. mintSynth / burnSynth operate on synth tokens (Synth.sol) backed by the pool's reserve. _update recalculates reserves via balanceOf(this) rather than the values passed in (vulnerable to balance-donation griefing). VaderRouterV2 wraps the pool with path[] routing and supports a 3-hop foreign→native→foreign via _swap. VaderMath implements calculateSwap, calculateLiquidityUnits, calculateSlippage.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol",
+        "src/contracts/dex-v2/router/VaderRouterV2.sol",
+        "src/contracts/dex-v2/synths/Synth.sol",
+        "src/contracts/dex-v2/wrapper/LPWrapper.sol",
+        "src/contracts/dex/pool/BasePool.sol"
+      ],
+      "purpose": "Provide a CPMM with synth minting backed by the same reserves as the spot pool.",
+      "key_functions": [
+        "VaderPoolV2.swap",
+        "VaderPoolV2.mintFungible",
+        "VaderPoolV2.burnFungible",
+        "VaderPoolV2.mintSynth",
+        "VaderPoolV2.burnSynth",
+        "VaderRouterV2._swap",
+        "VaderMath.calculateSwap"
+      ],
+      "invariants": [
+        "reserveNative * reserveForeign grows on each swap (k>=k0)",
+        "mintFungible caller is from==msg.sender (currently violated — H-204)"
+      ],
+      "external_calls": [
+        "SafeERC20.safeTransferFrom",
+        "Synth.mint/burn",
+        "LPWrapper.mint/burn"
+      ]
+    },
+    {
+      "id": "S-96.2",
+      "name": "Impermanent-Loss Insurance Reserve with Per-LP Payout",
+      "category": "Dexes",
+      "definition": "A reserve-backed IL insurance scheme that pays each LP the difference between holding the LP-token vs holding the underlying, using a target vs actual price comparison at removeLiquidity time.",
+      "description": "VaderPoolV2.removeLiquidity and VaderPool.removeLiquidity compute the IL payout per LP by comparing current pool price vs a reference price captured on addLiquidity. The reserve holds native tokens topped up by the protocol; payouts drain this reserve. The reference price is tracked per pair. calculateLoss / calculateIL are vulnerable to flashloan manipulation (H-65) — an attacker opens a large swap to skew the price, calls removeLiquidity to claim inflated IL, then reverses the swap. Paying IL for every pair means a single attacker pool can drain the reserve (H-32 / H-34 cluster).",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol",
+        "src/contracts/dex/pool/BasePool.sol",
+        "src/contracts/dex-v2/synths/Synth.sol"
+      ],
+      "purpose": "Compensate LPs for divergence loss when removing liquidity, funded from a shared protocol reserve.",
+      "key_functions": [
+        "VaderPoolV2.removeLiquidity",
+        "VaderPoolV2.calculateIL",
+        "BasePool.removeLiquidity"
+      ],
+      "invariants": [
+        "Sum of IL payouts over an epoch <= reserve.balance (currently violated — H-31/H-32)",
+        "IL is computed from a multi-block TWAP, not the spot price (currently violated)"
+      ],
+      "external_calls": [
+        "SafeERC20.transfer (reserve payout)"
+      ]
+    },
+    {
+      "id": "S-96.3",
+      "name": "USDV Stablecoin Backed by Vader Reserve",
+      "category": "Stablecoins",
+      "definition": "A USD-pegged ERC20 minted against deposited Vader at a configured VADER→USDV conversion rate, redeemable for the underlying Vader collateral.",
+      "description": "USDV.sol is a mintable/burnable ERC20 with a global VADER_VETHER_CONVERSION_RATE / USDV_VADER_RATE that determines how much USDV a deposit of Vader yields. Vader.sol (11.8KB) implements the parent Vader token with fee-on-transfer semantics (H-11) and transfer hooks used by VaderPoolV2 for reserve accounting. The conversion rate is hardcoded at deploy time (H-10) without governance hooks, so any change requires a contract upgrade. Redemption path burns USDV and returns Vader at the same rate.",
+      "files": [
+        "src/contracts/tokens/USDV.sol",
+        "src/contracts/tokens/Vader.sol"
+      ],
+      "purpose": "Issue a USD-pegged claim on Vader reserves with deterministic redemption.",
+      "key_functions": [
+        "USDV.mint",
+        "USDV.burn",
+        "USDV.redeem",
+        "Vader.transfer (with fee-on-transfer hooks)"
+      ],
+      "invariants": [
+        "USDV.totalSupply * USDV_VADER_RATE <= Vader reserve (currently no on-chain proof)"
+      ],
+      "external_calls": [
+        "Vader.transferFrom"
+      ]
+    },
+    {
+      "id": "S-96.4",
+      "name": "TWAP Oracle with Chainlink Fallback and Pair Registration",
+      "category": "Services",
+      "definition": "A price oracle that computes time-weighted average prices from a registered set of UniswapV2-like pairs, optionally cross-checked against a Chainlink aggregator for the VADER/USDV pair, with periodic batch updates via update().",
+      "description": "TwapOracle.sol maintains PairData[] indexed by registration order. registerPair(factory, token0, token1) resolves the pair address via IUniswapV2Factory.getPair(token0, token1) and pushes a new PairData record storing price0/1CumulativeLast and blockTimestampLast. update(iterations) walks over registered pairs up to a per-call iteration cap (M-8/H-239: unbounded in extreme). consult(token, amountIn, tokenOut) returns a quote computed from price0Average / price1Average over a fixed _updatePeriod (H-136: inflexible). The constructor takes a VADER/USDV Chainlink oracle whose decimals are assumed (H-49: not checked, H-18: wrong scaling).",
+      "files": [
+        "src/contracts/twap/TwapOracle.sol",
+        "src/contracts/external/UniswapV2Pair.sol"
+      ],
+      "purpose": "Provide on-chain TWAP quotes to the pool and synth mint logic, with Chainlink as a sanity check for the protocol-stable pair.",
+      "key_functions": [
+        "TwapOracle.registerPair",
+        "TwapOracle.update",
+        "TwapOracle.consult",
+        "TwapOracle.getRate"
+      ],
+      "invariants": [
+        "price0CumulativeLast is non-decreasing per pair (single-direction)",
+        "blockTimestampLast strictly increases across updates"
+      ],
+      "external_calls": [
+        "UniswapV2Pair.price0CumulativeLast",
+        "Chainlink AggregatorV3.latestRoundData"
+      ]
+    },
+    {
+      "id": "S-96.5",
+      "name": "Compound-Style Governor with Veto and Linear Vesting",
+      "category": "Services",
+      "definition": "A Compound-fork DAO governor (GovernorAlpha) with propose / vote / queue / execute flow, plus a DAO-council veto power that can cancel in-flight proposals, plus a LinearVesting contract that releases XVader linearly over a vesting window.",
+      "description": "GovernorAlpha.sol mirrors the Compound governance flow: propose(targets, values, signatures, calldatas, description) → vote(proposalId, support) → queue → execute. Veto protection: a separate DAO council can call veto(proposalId) to cancel a queued proposal (H-186: bypass — veto can be circumvented if the proposer is the council). M-137 missing duplicate veto check. LinearVesting.sol holds claimable XVader per address with a hasStarted flag set by the owner; claim() iterates over all grantees in a loop — H-268 DOS: an unbounded array makes claim run out of gas. XVader.leave() is flashloan-vulnerable (H-270) since it prices exit using the spot Vader reserve.",
+      "files": [
+        "src/contracts/dao/GovernorAlpha.sol",
+        "src/contracts/dao/LinearVesting.sol",
+        "src/contracts/dao/XVader.sol"
+      ],
+      "purpose": "Provide on-chain governance with a council safeguard and time-locked team token release.",
+      "key_functions": [
+        "GovernorAlpha.propose",
+        "GovernorAlpha.vote",
+        "GovernorAlpha.queue",
+        "GovernorAlpha.execute",
+        "GovernorAlpha.veto",
+        "LinearVesting.claim",
+        "XVader.leave"
+      ],
+      "invariants": [
+        "proposal votePeriod ends before queue/execute",
+        "Each grantee can claim at most once per vesting period"
+      ],
+      "external_calls": [
+        "Timelock.queueTransaction",
+        "Vader.transfer (XVader leave)"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-96.1",
+      "title": "LPs are subject to unlimited slippage on joins",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "VaderPoolV2.mintFungible and VaderPoolV2.mintSynth do not enforce a minLiquidity / maxDeposit slippage parameter — report H-1 (cluster root for H-2/H-23/H-248). A trader sandwich-attacks addLiquidity by minting LP tokens at a then-unbalanced ratio, then removes them after the next swap to extract value from later LPs.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol",
+        "src/contracts/dex-v2/router/VaderRouterV2.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add a slippage parameter (minLP / maxDeposit) and require it on the mint path."
+    },
+    {
+      "id": "F-96.2",
+      "title": "Redemption value of synths can be manipulated to drain VaderPool of all native assets",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "Synth redemption in VaderPoolV2 uses the spot pool price to compute the Vader payout — report H-3. A flash-loan-funded swap skews the price, the attacker redeems synths at the inflated rate, then reverses the swap. Drains the entire Vader reserve.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol",
+        "src/contracts/dex-v2/synths/Synth.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Price redemption off the TwapOracle instead of spot reserves; or apply a cooldown between mint and redeem."
+    },
+    {
+      "id": "F-96.3",
+      "title": "All TWAPs are subject to manipulation",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "TwapOracle.update iterates over all registered pairs in a single function but price samples are sparse across blocks — report H-12. An attacker who can force many updates in a single block window skews the cumulative price by trading in a victim pair, then queries consult on a different pair whose cached cumulative depends on the victim's reserve.",
+      "files": [
+        "src/contracts/twap/TwapOracle.sol"
+      ],
+      "cwe": "CWE-362",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Require minimum elapsed time between updates per pair; reject updates within N blocks of an update on a sibling pair."
+    },
+    {
+      "id": "F-96.4",
+      "title": "TwapOracle doesn't calculate VADER:USDV exchange rate correctly",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "getRate returns price0/price1 without confirming which token is the quote — report H-19. When the registered pair has token0=VADER, token1=USDV the rate is returned as price1/price0 (i.e. USDV-per-VADER), not VADER-per-USDV as downstream Synth minting expects.",
+      "files": [
+        "src/contracts/twap/TwapOracle.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Branch on the role (base/quote) of each token before computing the rate; require token0 == VADER at registration."
+    },
+    {
+      "id": "F-96.5",
+      "title": "LPs of VaderPoolV2 can manipulate pool reserves to extract funds from the reserve",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "After the initial deposit, a single LP can drain the IL reserve by repeatedly trading in a way that moves the spot price far from the reference, then claiming IL on removeLiquidity — report H-31 (cluster root for H-33, H-37 cluster). The cluster of H-32/H-34 shows IL payouts per pair are uncapped.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Cap IL payout per pair per epoch; require a minimum LP lock time before IL becomes claimable."
+    },
+    {
+      "id": "F-96.6",
+      "title": "Did not check decimals from ChainLink oracle",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "TwapOracle consumes Chainlink AggregatorV3 latestRoundData but assumes the answer has 8 decimals regardless of the asset — report H-49. For VADER/USDV where the pair is non-8-decimal the price is scaled wrong, mispricing downstream synth redemptions.",
+      "files": [
+        "src/contracts/twap/TwapOracle.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Read aggregator.decimals() and scale to a common base; reject mismatched-decimal feeds."
+    },
+    {
+      "id": "F-96.7",
+      "title": "Missing balance check before and after transfer leads to fee-on-transfer accounting drift",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "VaderPoolV2._update recomputes reserves from balanceOf(this) but mintFungible and burnFungible assume the actual received amount equals the requested amount — report H-88 (cluster root for H-91, M-4, M-5, M-193, M-30, I-49). With Vader's fee-on-transfer (H-11) the pool receives fewer tokens than the safeTransferFrom amount and the new LP share calculation uses the wrong value.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol",
+        "src/contracts/tokens/Vader.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Diff balanceOf(this) before and after transfer; reject fee-on-transfer tokens at pair registration."
+    },
+    {
+      "id": "F-96.8",
+      "title": "VaderRouter._swap performs wrong swap",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "VaderRouterV2._swap for a 3-path foreign→native→foreign passes amountIn as the native amount to pool0.swap but the second positional argument is the foreign amount — report H-161. The hop is functionally inverted so the foreign amount is treated as native, producing an output that does not match the quoted route.",
+      "files": [
+        "src/contracts/dex-v2/router/VaderRouterV2.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Pass amountIn as the second positional argument (foreignAmountIn) to pool0.swap; see H-162 cluster."
+    },
+    {
+      "id": "F-96.9",
+      "title": "VaderPoolV2 minting synths & fungibles can be front-run",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "mintFungible and mintSynth are unprotected from front-running — report H-163. A searcher sees the user's mint in the mempool, runs a swap first to skew the pool ratio, then back-runs to claim a higher LP share. The minLiquidity parameter (H-1) would mitigate but is absent.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol"
+      ],
+      "cwe": "CWE-362",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Add minLiquidityOut parameter and revert on shortfall; see H-1 / H-204."
+    },
+    {
+      "id": "F-96.10",
+      "title": "TWAPOracle might register with wrong token order",
+      "severity": "High",
+      "category": "Storage & Memory",
+      "summary": "registerPair ignores UniswapV2's canonical token0 < token1 ordering and stores price0CumulativeLast against the caller's argument order — report H-171. A pair where the caller passes (B, A) but Uniswap internally orders (A, B) produces reversed cumulative deltas in subsequent consult() calls.",
+      "files": [
+        "src/contracts/twap/TwapOracle.sol",
+        "src/contracts/external/UniswapV2Pair.sol"
+      ],
+      "cwe": "CWE-664",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Validate token0 < token1 at registration; query UniswapV2 pair's token0/token1 and store in canonical order."
+    },
+    {
+      "id": "F-96.11",
+      "title": "Attacker can claim more IL by manipulating pool price then removeLiquidity",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "calculateLoss compares the spot pool price at removeLiquidity vs the reference price at addLiquidity — report H-182. An attacker flash-loans a large swap to move the spot price, calls removeLiquidity to claim inflated IL, then reverses the swap. Compounds with H-31 cluster.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol"
+      ],
+      "cwe": "CWE-362",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Reference price should come from TwapOracle with sufficient TWAP window; require LP lock time before IL is claimable."
+    },
+    {
+      "id": "F-96.12",
+      "title": "Lack of access control allow attacker to mintFungible and mintSynth with other user's wallet balance",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "VaderPoolV2.mintFungible takes (from, to) parameters and pulls tokens from `from` via safeTransferFrom — report H-204. Any caller who has been approved by `from` (the typical state for the router) can have their wallet drained into LP tokens minted to a different `to` address. Affects mintSynth similarly.",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Replace `from`/`to` with msg.sender; if the caller is a router, require the router to pass a signed intent."
+    },
+    {
+      "id": "F-96.13",
+      "title": "Potential economic attack that exploits IL coverage",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "The IL coverage reserves are paid out from a single pool and the coverage logic does not check the pool-side reserves — report H-217. An attacker deposits asymmetric liquidity, drains the coverage pool, then exits with full coverage. Compounds H-255 (asymmetric LP) and H-257 (mixing LP shares).",
+      "files": [
+        "src/contracts/dex-v2/pool/VaderPoolV2.sol",
+        "src/contracts/dex-v2/synths/Synth.sol"
+      ],
+      "cwe": "CWE-682",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Cap coverage per-LP per-epoch; require multi-block LP age before IL is claimable."
+    },
+    {
+      "id": "F-96.14",
+      "title": "DOS in LinearVesting",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "LinearVesting.claim iterates over the entire grantees[] array in a single call — report H-268. As grantees grow past a few hundred, gas exceeds the block limit and no one can claim.",
+      "files": [
+        "src/contracts/dao/LinearVesting.sol"
+      ],
+      "cwe": "CWE-400",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Switch to per-grantee claim() that reads the single mapping entry."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-96.1",
+      "dst": "F-96.1",
+      "kind": "may_introduce",
+      "note": "Constant-Product AMM with Synth Mint/Burn has no minLiquidityOut on mint — the join path is exactly the function the finding targets."
+    },
+    {
+      "src": "S-96.2",
+      "dst": "F-96.2",
+      "kind": "may_introduce",
+      "note": "Synth redemption in the Impermanent-Loss Insurance Reserve semantic prices off the spot pool rather than TwapOracle — produces the drain vector."
+    },
+    {
+      "src": "S-96.4",
+      "dst": "F-96.3",
+      "kind": "may_introduce",
+      "note": "TWAP Oracle's per-block update granularity is exactly the property that allows cross-pair manipulation."
+    },
+    {
+      "src": "S-96.4",
+      "dst": "F-96.4",
+      "kind": "may_introduce",
+      "note": "TWAP Oracle's getRate composes price0/price1 in token-order-blind way — directly causes the VADER/USDV misquote."
+    },
+    {
+      "src": "S-96.2",
+      "dst": "F-96.5",
+      "kind": "may_introduce",
+      "note": "Impermanent-Loss Insurance Reserve pays IL per-LP without a per-pair cap — single LP can drain via spot manipulation."
+    },
+    {
+      "src": "S-96.4",
+      "dst": "F-96.6",
+      "kind": "may_introduce",
+      "note": "TWAP Oracle's Chainlink fallback path assumes 8 decimals — a direct hard-coded assumption."
+    },
+    {
+      "src": "S-96.3",
+      "dst": "F-96.7",
+      "kind": "may_introduce",
+      "note": "USDV stablecoin's underlying Vader has fee-on-transfer, and VaderPoolV2's mint does not diff balanceOf — accounting drift originates here."
+    },
+    {
+      "src": "S-96.1",
+      "dst": "F-96.8",
+      "kind": "may_introduce",
+      "note": "Constant-Product AMM with Synth Mint/Burn's _swap 3-hop path positional argument mixup lives in this semantic."
+    },
+    {
+      "src": "S-96.1",
+      "dst": "F-96.9",
+      "kind": "may_introduce",
+      "note": "Same AMM semantic has no slippage protection on the mint path."
+    },
+    {
+      "src": "S-96.4",
+      "dst": "F-96.10",
+      "kind": "may_introduce",
+      "note": "TWAP Oracle's registerPair does not enforce UniswapV2 canonical token ordering."
+    },
+    {
+      "src": "S-96.2",
+      "dst": "F-96.11",
+      "kind": "may_introduce",
+      "note": "Impermanent-Loss Insurance Reserve computes payout from spot pool price at removeLiquidity — flashloan-attackable."
+    },
+    {
+      "src": "S-96.1",
+      "dst": "F-96.12",
+      "kind": "may_introduce",
+      "note": "Constant-Product AMM with Synth Mint/Burn's mintFungible takes (from, to) and trusts the caller — the access-control defect lives here."
+    },
+    {
+      "src": "S-96.2",
+      "dst": "F-96.13",
+      "kind": "may_introduce",
+      "note": "Impermanent-Loss Insurance Reserve does not check coverage pool reserves before payout."
+    },
+    {
+      "src": "S-96.5",
+      "dst": "F-96.14",
+      "kind": "may_introduce",
+      "note": "Compound-Style Governor with Veto's LinearVesting iterates unbounded — the DOS root is in this semantic."
+    }
+  ]
+}

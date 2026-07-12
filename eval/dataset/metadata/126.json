@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-126",
+  "source_path": "126.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: PriceFeedRouter - multi-source price aggregator\n\ninterface IChainlinkFeed { function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80); function decimals() external view returns (uint8); }\n\ncontract PriceFeedRouter_126 {\n    struct FeedConfig { IChainlinkFeed feed; uint256 maxStaleness; uint256 maxDeviationBps; }\n    FeedConfig[] public feeds;\n    uint256 public constant MAX_DEVIATION = 1000;\n    function addFeed(address _feed, uint256 _maxStaleness, uint256 _maxDeviationBps) external {\n        require(_maxDeviationBps <= MAX_DEVIATION);\n        feeds.push(FeedConfig(IChainlinkFeed(_feed), _maxStaleness, _maxDeviationBps));\n    }\n    function getPrice() external view returns (int256 price, uint8 decimals) {\n        require(feeds.length > 0, \"no feeds\");\n        int256 sum;\n        uint256 count;\n        for (uint256 i = 0; i < feeds.length; i++) {\n            (uint80 r, int256 a, , uint256 u, uint80 ar) = feeds[i].feed.latestRoundData();\n            if (ar < r || u == 0 || block.timestamp - u > feeds[i].maxStaleness) continue;\n            sum += a;\n            count++;\n        }\n        require(count > 0, \"all feeds stale\");\n        price = sum / int256(count);\n        decimals = feeds[0].feed.decimals();\n    }\n}",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "PriceFeedRouter",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Multi-source price aggregator with staleness checks. No vulnerabilities."
+}

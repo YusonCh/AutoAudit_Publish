@@ -1,0 +1,189 @@
+{
+  "_trace": {
+    "project": "2021-10-badgerdao",
+    "audit_date": "2021-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-10-badgerdao/src/contracts/ICore.sol", "lines": 25, "purpose": "Core interface for Badger system."},
+      {"path": "c4_data/contracts/2021-10-badgerdao/src/contracts/ICoreOracle.sol", "lines": 7, "purpose": "Oracle interface."},
+      {"path": "c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol", "lines": 154, "purpose": "Wrapped ibBTC: rebasing ERC20 with oracle-based pricePerShare. balanceOf = sharesOf * pricePerShare / 1e18. transfer/transferFrom use balanceToShares(amount) = amount * 1e18 / pricePerShare."},
+      {"path": "c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtcEth.sol", "lines": 162, "purpose": "ETH version of WrappedIbbtc."}
+    ],
+    "key_architecture_observations": [
+      "WrappedIbbtc is a rebasing ERC20 wrapper around ibBTC. Shares are 1:1 with ibBTC. balanceOf = sharesOf(acct) * pricePerShare / 1e18. pricePerShare is live from oracle.",
+      "CRITICAL BUG: transfer/transferFrom convert amount (in ibBTC) to shares using balanceToShares(amount) = amount * 1e18 / pricePerShare. But balanceOf(account) = sharesOf(account) * pricePerShare / 1e18. This is an inverse relationship — the more ibBTC 1 share is worth, the LESS shares are transferred in a transfer of the same nominal amount.",
+      "Inflation attack: when pricePerShare > 1e18, a transfer of N ibBTC burns MORE shares than minted. The contract becomes insolvent.",
+      "WrappedIbbtcEth: same pattern for ETH vault.",
+      "governance is single-step: setPendingGovernance then acceptPendingGovernance (2-step for governance but 1-step for oracle)."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-216.1",
+      "name": "WrappedIbbtc (Rebasing BTC Wrapper)",
+      "category": "Yield",
+      "definition": "A rebasing ERC20 wrapper around ibBTC that converts ibBTC amounts to shares using an oracle price. balanceOf = sharesOf * pricePerShare / 1e18. Users deposit ibBTC, receive shares, redeem shares for ibBTC.",
+      "description": "WrappedIbbtc.sol (154 lines). deposit (mint shares), withdraw (burn shares). Oracle-based pricePerShare. transfer/transferFrom use balanceToShares conversion. pricePerShare from ICoreOracle.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol"],
+      "purpose": "Wrap ibBTC with live oracle price",
+      "key_functions": ["mint()", "burn()", "balanceOf()", "transfer()", "transferFrom()", "pricePerShare()"],
+      "invariants": ["total ibBTC locked = sum of shares * pricePerShare"],
+      "external_calls": ["ibbtc.transferFrom", "oracle.pricePerShare()"]
+    },
+    {
+      "id": "S-216.2",
+      "name": "WrappedIbbtcEth (ETH Version)",
+      "category": "Yield",
+      "definition": "ETH version of WrappedIbbtc using wBTC/wETH pair oracle.",
+      "description": "WrappedIbbtcEth.sol (162 lines). Same architecture as WrappedIbbtc but for ETH vault.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtcEth.sol"],
+      "purpose": "Wrap wBTC/wETH LP with oracle price",
+      "key_functions": ["mint()", "burn()", "balanceOf()", "transfer()", "pricePerShare()"],
+      "invariants": ["same as WrappedIbbtc"],
+      "external_calls": ["oracle.pricePerShare()"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-216.1",
+      "title": "transfer/transferFrom inflation attack — shares transferred != shares minted",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "WrappedIbbtc.transfer transfers amount ibBTC but burns balanceToShares(amount) shares. Since balanceOf = sharesOf * pricePerShare / 1e18, when pricePerShare > 1e18 (ibBTC appreciating), burning balanceToShares(amount) burns MORE shares than were minted for amount. This drains the pool. Attack: deposit ibBTC → get shares → transfer ibBTC amount → receive MORE ibBTC worth of shares back.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (lines 67-76, 91-118)"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Core inflation bug. Recommended fix: track ibBTC balances directly, not rebasing shares."
+    },
+    {
+      "id": "F-216.2",
+      "title": "governance single-step — compromised admin can rug",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "setPendingGovernance (onlyGovernance) sets pendingGovernance, acceptPendingGovernance (onlyPendingGovernance) accepts. But setOracle (onlyGovernance) can change oracle to a malicious contract at any time, making pricePerShare return a fake value. The oracle change has no timelock.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (lines 48-56)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: two-step oracle change with delay."
+    },
+    {
+      "id": "F-216.3",
+      "title": "WrappedIbbtcEth same inflation attack",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "WrappedIbbtcEth has the identical inflation attack pattern as WrappedIbbtc.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtcEth.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Same as F-216.1. Recommended fix: same."
+    },
+    {
+      "id": "F-216.4",
+      "title": "mint requires transferFrom return check",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "mint (line 67) uses require(ibbtc.transferFrom(...)) but transferFrom returns bool. If ibbtc.transferFrom returns false, mint still proceeds and mints shares without receiving ibBTC. This drains the pool.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (line 68)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require return value."
+    },
+    {
+      "id": "F-216.5",
+      "title": "burn requires transfer return check",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "burn (line 73) uses require(ibbtc.transfer(...)) but transfer returns bool. If transfer fails (e.g., fee-on-transfer), burn still burns shares and the ibBTC is lost.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (line 75)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require return value."
+    },
+    {
+      "id": "F-216.6",
+      "title": "pricePerShare can be 0 — division by zero in balanceToShares",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "balanceToShares(amount) = amount * 1e18 / pricePerShare. If pricePerShare == 0 (oracle returns 0), this reverts with division by zero, bricking all transfers and mints.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (lines 147-149)"],
+      "cwe": "CWE-369",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require(pricePerShare > 0)."
+    },
+    {
+      "id": "F-216.7",
+      "title": "initialize has no access control — front-runnable",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "initialize is public and has only initializer modifier. Anyone can call initialize on the implementation contract, becoming governance. The proxy pattern should protect against this but implementation is not initialized securely.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (line 38)"],
+      "cwe": "CWE-665",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: _disableInitializers in constructor."
+    },
+    {
+      "id": "F-216.8",
+      "title": "governance can renounce — no recovery",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "If governance is renounced (governance = address(0)), no one can call setOracle or setPendingGovernance. The contract becomes immutable but also unupgradeable and the oracle cannot be updated.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: multi-sig governance."
+    },
+    {
+      "id": "F-216.9",
+      "title": "totalSupply uses pricePerShare — volatile accounting",
+      "severity": "Low",
+      "category": "Arithmetic",
+      "summary": "totalSupply() returns totalShares() * pricePerShare / 1e18. This means totalSupply changes every time pricePerShare changes, even without any transfers. This breaks assumptions that ERC20.totalSupply is the total number of tokens.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtc.sol (line 143)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Won't fix by design."
+    },
+    {
+      "id": "F-216.10",
+      "title": "WrappedIbbtcEth — same bugs as WrappedIbbtc",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "All bugs in WrappedIbbtc (F-216.1 through F-216.9) apply equally to WrappedIbbtcEth.",
+      "files": ["c4_data/contracts/2021-10-badgerdao/src/contracts/WrappedIbbtcEth.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Same pattern."
+    }
+  ],
+  "links": [
+    {"src": "S-216.1", "dst": "F-216.1", "kind": "in-project", "note": "transfer uses balanceToShares conversion, causing inflation when pricePerShare > 1e18."},
+    {"src": "S-216.1", "dst": "F-216.2", "kind": "in-project", "note": "setOracle is onlyGovernance, no timelock."},
+    {"src": "S-216.2", "dst": "F-216.3", "kind": "in-project", "note": "Same inflation bug applies to ETH version."},
+    {"src": "S-216.1", "dst": "F-216.4", "kind": "in-project", "note": "mint doesn't check transferFrom return."},
+    {"src": "S-216.1", "dst": "F-216.5", "kind": "in-project", "note": "burn doesn't check transfer return."},
+    {"src": "S-216.1", "dst": "F-216.6", "kind": "in-project", "note": "pricePerShare = 0 causes division by zero."},
+    {"src": "S-216.1", "dst": "F-216.7", "kind": "in-project", "note": "initialize is public, front-runnable."},
+    {"src": "S-216.1", "dst": "F-216.8", "kind": "in-project", "note": "governance renounce = permanent lock."},
+    {"src": "S-216.1", "dst": "F-216.9", "kind": "in-project", "note": "totalSupply is rebasing, not constant."},
+    {"src": "S-216.2", "dst": "F-216.10", "kind": "in-project", "note": "All bugs propagate to ETH version."}
+  ]
+}

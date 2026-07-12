@@ -1,0 +1,20 @@
+{
+  "id": "defihack_20251004_abracadabra",
+  "slug": "abracadabra_logicflaw",
+  "vuln_type": "Logic Flaw",
+  "protocol_name": "Abracadabra",
+  "attack_date": "2025-10-04",
+  "tags": [
+    "DeFiHackLabs",
+    "defihacklabs",
+    "real-attack",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Logic Flaw",
+  "poc_template": "",
+  "metadata": {
+    "source_repo": "DeFiHackLabs"
+  }
+}

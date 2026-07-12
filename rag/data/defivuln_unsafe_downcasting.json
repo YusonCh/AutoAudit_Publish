@@ -1,0 +1,22 @@
+{
+  "id": "defivuln_unsafe_downcasting",
+  "slug": "unsafedowncasti_unsafedowncasti",
+  "vuln_type": "Unsafe Downcasting",
+  "protocol_name": "Unsafe downcasting",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Downcasting from a larger integer type to a smaller one without checks can lead to unexpected behavior if the value of the larger integer is outside the range of the smaller one. Mitigation: Make sure consistent uint256, or use openzepplin safeCasting. REF: https://twitter.com/1nf0s3cpt/status/1673511868839886849 https://github.com/code-423n4/2022-12-escher-findings/issues/369 https://github.com/sherlock-audit/2022-10-union-finance-judging/issues/96",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n// Import the SafeCast library\nimport \"@openzeppelin/contracts/utils/math/SafeCast.sol\";\n\n/*\nName: Unsafe downcasting\n\nDescription:\nDowncasting from a larger integer type to a smaller one without checks can lead to unexpected behavior \nif the value of the larger integer is outside the range of the smaller one.\n\nMitigation:  \nMake sure consistent uint256, or use openzepplin safeCasting.\n\nREF:\nhttps://twitter.com/1nf0s3cpt/status/1673511868839886849\nhttps://github.com/code-423n4/2022-12-escher-findings/issues/369\nhttps://github.com/sherlock-audit/2022-10-union-finance-judging/issues/96\n*/\n\ncontract ContractTest is Test {\n    SimpleBank SimpleBankContract;\n    FixedSimpleBank FixedSimpleBankContract;\n\n    function setUp() public {\n        SimpleBankContract = new SimpleBank();\n        FixedSimpleBankContract = new FixedSimpleBank();\n    }\n\n    function testUnsafeDowncast() public {\n        SimpleBankContract.deposit(257); //overflowed\n\n        console.log(\n            \"balance of SimpleBankContract:\",\n            SimpleBankContract.getBalance()\n        );\n\n        // balance is 1, because of overflowed\n        assertEq(SimpleBankContract.getBalance(), 1);\n    }\n\n    function testsafeDowncast() public {\n        vm.expectRevert(\"SafeCast: value doesn't fit in 8 bits\");\n        FixedSimpleBankContract.deposit(257); //revert\n    }\n\n    receive() external payable {}\n}\n\ncontract SimpleBank {\n    mapping(address => uint) private balances;\n\n    function deposit(uint256 amount) public {\n        // Here's the unsafe downcast. If the `amount` is greater than type(uint8).max\n        // (which is 255), then only the least significant 8 bits are stored in balance.\n        // This could lead to unexpected results due to overflow.\n        uint8 balance = uint8(amount);\n\n        // store the balance\n        balances[msg.sender] = balance;\n    }\n\n    function getBalance() public view returns (uint) {\n        return balances[msg.sender];\n    }\n}\n\ncontract FixedSimpleBank {\n    using SafeCast for uint256; // Use SafeCast for uint256\n\n    mapping(address => uint) private balances;\n\n    function deposit(uint256 _amount) public {\n        // Use the `toUint8()` function from `SafeCast` to safely downcast `amount`.\n        // If `amount` is greater than `type(uint8).max`, it will revert.\n        // or keep the same uint256 with amount.\n        uint8 amount = _amount.toUint8(); // or keep uint256\n\n        // Store the balance\n        balances[msg.sender] = amount;\n    }\n\n    function getBalance() public view returns (uint) {\n        return balances[msg.sender];\n    }\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/unsafe-downcast.sol",
+    "mitigation": "Make sure consistent uint256, or use openzepplin safeCasting. REF: https://twitter.com/1nf0s3cpt/status/1673511868839886849 https://github.com/code-423n4/2022-12-escher-findings/issues/369 https://github.com/sherlock-audit/2022-10-union-finance-judging/issues/96"
+  }
+}

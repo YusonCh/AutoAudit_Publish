@@ -1,0 +1,16 @@
+# Foundry audit sandbox image, independent from the repository-level backend/MySQL services.
+# From the repository root, run:
+#   docker compose -f sandbox/docker-compose.yml build foundry-sandbox
+# Or from the sandbox/ directory:
+#   docker compose build foundry-sandbox
+# Equivalent docker build command:
+#   docker build -f sandbox/Dockerfile.foundry-sandbox -t autoaudit-foundry-sandbox:latest ..
+#
+# At runtime, runner.py creates temporary containers on demand. docker compose up is usually unnecessary.
+services:
+  foundry-sandbox:
+    profiles: [build]
+    build:
+      context: ..
+      dockerfile: sandbox/Dockerfile.foundry-sandbox
+    image: autoaudit-foundry-sandbox:latest

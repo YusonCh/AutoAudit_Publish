@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-090",
+  "source_path": "090.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.11;\n// Archetype: ProxyRouter\n// Vulnerability: delegatecall - delegatecall to user-supplied address\n\ncontract ProxyRouter_delegatecall_090 {\n    address public implementation;\n    // [VULN]: missing access control - anyone can change implementation\n    function upgradeTo(address _newImpl) external { implementation = _newImpl; }\n    fallback() external payable {\n        address _impl = implementation;\n        assembly {\n            calldatacopy(0, 0, calldatasize())\n            let r := delegatecall(gas(), _impl, 0, calldatasize(), 0, 0)\n            returndatacopy(0, 0, returndatasize())\n            switch r\n            case 0 { revert(0, returndatasize()) }\n            default { return(0, returndatasize()) }\n        }\n    }\n}",
+  "solidity_version": "^0.8.11",
+  "vulnerabilities": [
+    {
+      "vuln_type": "delegatecall",
+      "severity": "critical",
+      "cwe_id": "CWE-841",
+      "description": "delegatecall to user-supplied address without validation",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "ProxyRouter",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. delegatecall to user-supplied address without validation."
+}

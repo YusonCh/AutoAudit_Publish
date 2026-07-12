@@ -1,0 +1,202 @@
+{
+  "_trace": {
+    "project": "2021-10-defiprotocol",
+    "audit_date": "2021-10",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Auction.sol", "lines": 159, "purpose": "Auction contract for basket rebalance: bondForRebalance(), settleAuction(). bondAmount = basketToken.totalSupply() / factory.bondPercentDiv(). SettleAuction swaps bounties."},
+      {"path": "c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol", "lines": 273, "purpose": "ERC20 basket token: mint/burn weighted by tokens[] and weights[]. ibRatio tracks index value. handleFees() accrues license fee to publisher and owner. changePublisher / changeLicenseFee / publishNewIndex with TIMELOCK_DURATION=1 day."},
+      {"path": "c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Factory.sol", "lines": 117, "purpose": "Factory deploys Basket + Auction pairs via create2. ownerSplit, bondPercentDiv, minLicenseFee configurable by Factory owner."}
+    ],
+    "key_architecture_observations": [
+      "DeFiProtocol is a tokenized basket (ETF) with rebalance auctions. Basket is an ERC20 backed by a weighted portfolio of tokens. ibRatio tracks the index value (startSupply/totalSupply * oldRatio).",
+      "handleFees() computes time-based license fee = timeDiff * licenseFee / ONE_YEAR. fee = startSupply * feePct / (BASE - feePct). Mints fee to publisher and owner. lastFee starts at 0, skipped on first call.",
+      "CRITICAL: handleFees() mints new tokens (changing totalSupply) and then recalculates ibRatio based on new totalSupply. This means ibRatio increases AFTER fees are minted, diluting existing holders.",
+      "auctionBurn (line 117) sets ibRatio = ibRatio * startSupply / (startSupply - amount). This assumes (startSupply - amount) > 0, which is true since auctionBurn is onlyAuction. But if amount > startSupply, division underflow.",
+      "TIMELOCK_DURATION = 4 * 60 * 24 blocks = 1 day (15s blocks on Ethereum). changePublisher / changeLicenseFee / publishNewIndex have 1-day timelock — too short for sensitive changes.",
+      "mint() calls handleFees() then pullUnderlying() then _mint. handleFees() mints fee tokens before the user's mint, which inflates the mint amount needed to receive the requested shares.",
+      "burn() similarly calls handleFees() before _burn. Fee mints increase supply right before burn, diluting burn amount."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-218.1",
+      "name": "Tokenized Basket (ETF)",
+      "category": "Yield",
+      "definition": "An ERC20 token backed by a weighted portfolio of underlying tokens. Users mint by depositing pro-rata underlying tokens and burn by redeeming pro-rata. Publisher can rebalance weights via 1-day timelock.",
+      "description": "Basket.sol (273 lines). mint(amount) takes pro-rata of each token based on weights[]. burn(amount) returns pro-rata. ibRatio tracks basket value growth. handleFees() accrues license fee to publisher.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol"],
+      "purpose": "Tokenized basket with fee accrual",
+      "key_functions": ["mint()", "burn()", "mintTo()", "handleFees()", "changePublisher()", "changeLicenseFee()", "publishNewIndex()"],
+      "invariants": ["ibRatio >= 1 (no value loss)", "weights sum is enforced by validateWeights"],
+      "external_calls": ["ERC20.transferFrom", "ERC20.transfer"]
+    },
+    {
+      "id": "S-218.2",
+      "name": "Rebalance Auction",
+      "category": "Services",
+      "definition": "Auction for rebalancing the basket weights. Anyone can bond (deposit basket tokens) to fund the auction. Settler provides the new token weights and gets the bond + bounty.",
+      "description": "Auction.sol (159 lines). startAuction() onlyBasket. bondForRebalance() bonds basket tokens. settleAuction(bountyIDs, inputTokens, ...) swaps baskets for new weights. auctionBurn burns the baskets.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Auction.sol"],
+      "purpose": "Permissionless rebalance auction",
+      "key_functions": ["startAuction()", "killAuction()", "bondForRebalance()", "settleAuction()", "auctionBurn()"],
+      "invariants": ["only one auction at a time"],
+      "external_calls": ["ERC20.transferFrom", "ERC20.transfer"]
+    },
+    {
+      "id": "S-218.3",
+      "name": "Basket Factory",
+      "category": "Services",
+      "definition": "Factory deploys Basket + Auction pairs via CREATE2. ownerSplit determines publisher vs protocol owner fee split.",
+      "description": "Factory.sol (117 lines). createBasket(Proposal) deploys Basket + Auction. ownerSplit, bondPercentDiv, minLicenseFee configurable.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Factory.sol"],
+      "purpose": "Deploy basket instances",
+      "key_functions": ["createBasket()", "setOwnerSplit()", "setBondPercentDiv()", "setMinLicenseFee()"],
+      "invariants": ["factory.owner is protocol governor"],
+      "external_calls": ["Basket.initialize", "Auction.initialize"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-218.1",
+      "title": "handleFees inflates ibRatio after minting fee — dilutes existing holders",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "handleFees() (line 124) mints fee tokens to publisher and owner (changing totalSupply), THEN recomputes ibRatio = ibRatio * startSupply / totalSupply(). The new totalSupply includes the fee tokens, so ibRatio is calculated based on a larger supply. Each fee accrual slightly inflates ibRatio and dilutes holders.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol (lines 124-142)"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: track pre-fee totalSupply for ibRatio."
+    },
+    {
+      "id": "F-218.2",
+      "title": "TIMELOCK_DURATION = 1 day (4*60*24 blocks) is too short",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "TIMELOCK_DURATION = 4 * 60 * 24 = 5760 blocks, which is 1 day at 15s/block. changePublisher, changeLicenseFee, publishNewIndex all have 1-day timelock. A compromised publisher can drain fees within 1 day.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol (line 18)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: longer timelock."
+    },
+    {
+      "id": "F-218.3",
+      "title": "auctionBurn underflow if amount > startSupply",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "auctionBurn (line 117) computes newIbRatio = ibRatio * startSupply / (startSupply - amount). If amount > startSupply, the subtraction underflows (Solidity 0.8 has built-in overflow checks). The function reverts. Since auctionBurn is onlyAuction, this is a DoS on the auction.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol (line 117)"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require(amount <= startSupply)."
+    },
+    {
+      "id": "F-218.4",
+      "title": "Auction.settleAuction not access-controlled — anyone can settle with arbitrary weights",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "settleAuction (line 72) is public. Anyone can call settleAuction with arbitrary bountyIDs, inputTokens, outputTokens. The settleAuction only checks auctionOngoing and hasBonded, not who calls. A malicious caller can settle with bad weights, draining the bond.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Auction.sol (lines 72-130)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: restrict settleAuction to bonders."
+    },
+    {
+      "id": "F-218.5",
+      "title": "bondForRebalance uses basketToken.totalSupply() / bondPercentDiv — can be DOS'd with low supply",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "bondForRebalance (line 64) sets bondAmount = basketToken.totalSupply() / factory.bondPercentDiv(). If totalSupply < bondPercentDiv, bondAmount = 0, and the function still proceeds. Anyone can bond for free.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Auction.sol (line 64)"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: require(bondAmount >= minimum)."
+    },
+    {
+      "id": "F-218.6",
+      "title": "Factory ownerSplit can be set to 100% — owner takes all fees",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Factory.setOwnerSplit (line 80) can set ownerSplit to BASE (1e18 = 100%). All license fees go to owner, publisher gets nothing. Publisher is the one who created the basket.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Factory.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: cap ownerSplit."
+    },
+    {
+      "id": "F-218.7",
+      "title": "pullUnderlying can be DoS'd by one token failing",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "pullUnderlying loops over tokens[]. If any token transferFrom fails (e.g., fee-on-transfer), the entire mint reverts. A token with fee-on-transfer or blacklist can DoS the basket.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: balance-diff accounting."
+    },
+    {
+      "id": "F-218.8",
+      "title": "publishNewIndex timelock bypass — direct pendingWeights manipulation",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "publishNewIndex (line 186) has a 2-call timelock. But pendingWeights is set in the first call. A second call to publishNewIndex with DIFFERENT tokens overrides pendingWeights without resetting block. The timelock resets every call, allowing spam to extend the lock indefinitely.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol (lines 186-220)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: check identity before resetting block."
+    },
+    {
+      "id": "F-218.9",
+      "title": "mint and burn pullUnderlying/pushUnderlying uses basket pre-fee — wrong exchange rate",
+      "severity": "High",
+      "category": "Arithmetic",
+      "summary": "mintTo (line 87) calls handleFees() first, which mints fee tokens and changes totalSupply. Then pullUnderlying() pulls based on the NEW totalSupply ratio. The user pays for more underlying than the minted amount.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: snapshot supply before fee."
+    },
+    {
+      "id": "F-218.10",
+      "title": "approveUnderlying to auction is unlimited — drain risk",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "Basket.initialize (line 52) calls approveUnderlying(address(auction)) with unlimited allowance (type(uint256).max). If the auction is malicious or compromised, it can drain the basket.",
+      "files": ["c4_data/contracts/2021-10-defiprotocol/src/contracts/contracts/Basket.sol (line 52)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: limit allowance per auction."
+    }
+  ],
+  "links": [
+    {"src": "S-218.1", "dst": "F-218.1", "kind": "in-project", "note": "handleFees mints then recomputes ibRatio on inflated supply."},
+    {"src": "S-218.1", "dst": "F-218.2", "kind": "in-project", "note": "TIMELOCK_DURATION 1 day too short."},
+    {"src": "S-218.1", "dst": "F-218.3", "kind": "in-project", "note": "auctionBurn underflow if amount > startSupply."},
+    {"src": "S-218.2", "dst": "F-218.4", "kind": "in-project", "note": "settleAuction permissionless, anyone can drain."},
+    {"src": "S-218.2", "dst": "F-218.5", "kind": "in-project", "note": "bondAmount=0 when supply < bondPercentDiv."},
+    {"src": "S-218.3", "dst": "F-218.6", "kind": "in-project", "note": "ownerSplit can be 100%."},
+    {"src": "S-218.1", "dst": "F-218.7", "kind": "in-project", "note": "pullUnderlying loops, one failure DoSes."},
+    {"src": "S-218.1", "dst": "F-218.8", "kind": "in-project", "note": "publishNewIndex resets timelock on each call."},
+    {"src": "S-218.1", "dst": "F-218.9", "kind": "in-project", "note": "mint/burn use post-fee supply."},
+    {"src": "S-218.1", "dst": "F-218.10", "kind": "in-project", "note": "unlimited approval to auction."}
+  ]
+}

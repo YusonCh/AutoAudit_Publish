@@ -1,0 +1,231 @@
+{
+  "semantics": [
+    {
+      "id": "S-132.1",
+      "name": "Limbo Threshold-Based Staking with Soul Crossing",
+      "category": "Yield",
+      "definition": "A staking contract that holds user-deposited tokens (called souls) until a threshold is reached, then 'crosses over' by migrating the entire balance to the Behodler AMM. Threshold souls pay a crossing bonus to stakers; perpetual souls never migrate.",
+      "description": "Limbo.sol tracks per-token Soul structs with state machine (calibration → staking → waitingToCross → crossedOver). Stakers deposit Soul tokens and receive Flan rewards pro-rata via flanPerSecond. When a threshold soul's TVL reaches the crossing threshold, it enters waitingToCross state. After crossingMigrationDelay, anyone can call migrate(token) which transfers the soul balance to Behodler via morgothPower and Angband, generating SCX. The crossing bonus is paid via ICB + CBD * elapsed seconds.",
+      "files": ["src/contracts/Limbo.sol"],
+      "purpose": "Raise TVL for prospective AMM tokens by incentivizing stakers via crossing bonus",
+      "key_functions": [
+        "deposit()",
+        "withdraw()",
+        "claim()",
+        "migrate()",
+        "approveUnstake()",
+        "crossSoul()"
+      ],
+      "invariants": [
+        "Sum of user balances in a soul equals the soul's total staked balance",
+        "Soul state transitions are linear: calibration -> staking -> waitingToCross -> crossedOver",
+        "crossingMigrationDelay must elapse between waitingToCross and migrate"
+      ],
+      "external_calls": ["Behodler AMM", "Angband", "morgothPower", "Flan token", "SCX token"]
+    },
+    {
+      "id": "S-132.2",
+      "name": "LimboDAO Proposal-Based Governance",
+      "category": "Services",
+      "definition": "A DAO governance contract where proposals (separate contracts) are submitted by depositing Fate tokens. The DAO tracks the current proposal state and executes it if it passes voting.",
+      "description": "LimboDAO.sol holds currentProposalState with (proposal, decision, start, fate, votes). vote(proposal, fate) is called by users with Fate tokens to vote on the active proposal. After votingDuration, the fate is summed; positive => approve, negative => reject. executeCurrentProposal calls proposal.execute() if approved. setProposalConfig / setProposalConfig are onlySuccessfulProposal gated.",
+      "files": ["src/contracts/DAO/LimboDAO.sol"],
+      "purpose": "Provide slow, deliberation-based governance over Limbo and its integrations",
+      "key_functions": [
+        "propose()",
+        "vote()",
+        "executeCurrentProposal()",
+        "setProposalConfig()"
+      ],
+      "invariants": [
+        "Only one active proposal at a time",
+        "fate accumulates monotonically within a proposal",
+        "votingDuration elapses before execution"
+      ],
+      "external_calls": ["Proposal contracts", "Fate token"]
+    },
+    {
+      "id": "S-132.3",
+      "name": "Flash Governance Arbiter with Epoch Rate Limit",
+      "category": "Services",
+      "definition": "A fast-path governance mechanism where a user deposits a collateral asset (default EYE) and immediately makes a governance decision. The community can later slash the deposit via a LimboDAO proposal if the decision was illegitimate.",
+      "description": "FlashGovernanceArbiter.assertGovernanceApproved transfers flashGovernanceConfig.amount of the deposit asset from sender to this contract and records the pending decision. The decision is locked for flashGovernanceConfig.unlockTime, after which the sender can withdrawGovernanceAsset. One flash governance action per epoch (epochSize seconds). configureSecurityParameters and configureFlashGovernance are onlySuccessfulProposal gated. enforceTolerance enforces a maximum percentage change on numeric variables.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "purpose": "Enable fast parameter tweaks via collateralized single-transaction governance",
+      "key_functions": [
+        "assertGovernanceApproved()",
+        "configureFlashGovernance()",
+        "configureSecurityParameters()",
+        "burnFlashGovernanceAsset()",
+        "withdrawGovernanceAsset()",
+        "enforceTolerance()",
+        "setEnforcement()"
+      ],
+      "invariants": [
+        "At most one flash governance action per epochSize seconds",
+        "changeTolerance < 100",
+        "Sender can only have one pending flash decision per target contract at a time"
+      ],
+      "external_calls": ["Burnable collateral token", "LimboDAO"]
+    },
+    {
+      "id": "S-132.4",
+      "name": "Behodler AMM with Token Migration Integration",
+      "category": "Dexes",
+      "definition": "An AMM (not in this audit's primary contracts) that accepts tokens from Limbo migrations. Generates SCX (the AMM's LP token) which is then paired with newly minted Flan on Uniswap to provide price support.",
+      "description": "Behodler is referenced via the BehodlerLike facade. Limbo.migrate transfers the soul balance to morgothPower, which is then executed via Angband to perform the migration. The resulting SCX is burned (minus rectangle) and the remainder is paired with newly minted Flan on an external AMM. The price-tilting mechanism is intended to keep Flan's price near Dai parity.",
+      "files": ["src/contracts/Limbo.sol (via facades)"],
+      "purpose": "Provide an AMM that integrates with Limbo's threshold-based token onboarding",
+      "key_functions": ["balanceOf() (referenced)"],
+      "invariants": [
+        "AVB (Average Value Bonded) is maintained across tokens",
+        "Migrations follow the threshold-based flow"
+      ],
+      "external_calls": ["Behodler (external)", "Angband", "External AMM (Uniswap)"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-132.1",
+      "title": "FlashGovernanceArbiter.assertGovernanceApproved uses raw transferFrom without checking return value — silent failure for non-standard ERC20 tokens",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FlashGovernanceArbiter.assertGovernanceApproved (line 66) calls IERC20(flashGovernanceConfig.asset).transferFrom(sender, address(this), flashGovernanceConfig.amount) and treats the boolean return value as the if-condition. If the token does not return a boolean (USDT, BNB) or returns false on failure, the transfer is silently dropped and the entire assertion reverts via the else branch (line 79). Worse, the if-branch only checks unlockTime AFTER the transferFrom appears successful; for non-standard tokens, this means the user's unlockTime is never updated and they can never withdrawGovernanceAsset. Recommend: use SafeERC20.safeTransferFrom and check the result explicitly.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-32, M-232. Recommended fix: use SafeERC20.safeTransferFrom and check return value."
+    },
+    {
+      "id": "F-132.2",
+      "title": "configureSecurityParameters sets changeTolerance AFTER the require check — order bug allows passing stale value",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "FlashGovernanceArbiter.configureSecurityParameters (line 106-115) sets security.maxGovernanceChangePerEpoch, security.epochSize, and security.changeTolerance (line 114), but checks `require(security.changeTolerance < 100, ...)` (line 113) BEFORE the assignment. The check uses the OLD changeTolerance value, not the new one. A governance proposal that passes changeTolerance=99, then is updated via another proposal to changeTolerance=200 (passing the old check since old=99), could pass. Recommend: validate the input parameter before assignment.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "cwe": "CWE-697",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: `require(changeTolerance < 100)` should check the input, not the storage variable."
+    },
+    {
+      "id": "F-132.3",
+      "title": "setEnforcement is permissionless — anyone can disable enforcement on their own behalf",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "FlashGovernanceArbiter.setEnforcement (line 161-163) is permissionless and sets enforceLimitsActive[msg.sender]. However, enforceTolerance (line 175-185) checks `enforceLimitsActive[msg.sender]` — meaning the enforcement check is keyed to the caller of enforceTolerance, not the user making the governance decision. Since Limbo/Behodler integrations call enforceTolerance from contract code, an attacker can call setEnforcement(false) and then any subsequent enforcement check from the same contract call sees the disabled state. Recommend: key enforceLimitsActive to the target contract, not the caller.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use a target-keyed mapping, or restrict setEnforcement to auth."
+    },
+    {
+      "id": "F-132.4",
+      "title": "Limbo.migrate is `public enabled` — anyone can call migrate after crossingMigrationDelay elapses",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Limbo.migrate(address token) (line 585-603) is public and gated only by the `enabled` modifier and `soul.state == waitingToCross` plus `block.timestamp - stakingEndsTimestamp > crossingMigrationDelay`. Anyone (not just the stakers or governance) can call migrate once the delay elapses. While this is a feature for permissionless execution, the migrate function performs irreversible value transfers (transfer token to morgothPower, execute Angband, burn SCX). A griefing attacker can front-run a legitimate migrate with a malicious one if the order of operations is exploitable. Recommend: add a grace period or restrict to governance.",
+      "files": ["src/contracts/Limbo.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: require migrate to be called by governance or after a longer grace period; or check that the migration matches expected parameters."
+    },
+    {
+      "id": "F-132.5",
+      "title": "enforceTolerance does not handle v1 == v2 == 0 edge case — division by zero in (v1-v2)*100/v1",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "FlashGovernanceArbiter.enforceTolerance (line 175-185) computes `(v1 - v2) * 100 / v1` (or /v2 depending on which is larger). When v1 == v2 == 0 (both sides are zero), the require on line 180/183 succeeds (0 <= 1). But when v1 == 0 and v2 > 0, line 182 requires v2 <= 1 — overly strict. When v1 > 0 and v2 == 0, line 179 requires v1 <= 1 — also overly strict. The logic is fragile and will reject legitimate governance changes that touch near-zero values. Recommend: rewrite the comparison logic with explicit branches.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "cwe": "CWE-697",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: rewrite as: if (v1 == 0 && v2 == 0) return; require(v1 == 0 || v2 <= v1 * changeTolerance / 100) etc."
+    },
+    {
+      "id": "F-132.6",
+      "title": "Limbo.flashDecision unlockTime += block.timestamp accumulates — repeated calls push unlockTime further into the future",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "FlashGovernanceArbiter.assertGovernanceApproved (line 73-74) sets pendingFlashDecision[target][sender] = flashGovernanceConfig; then pendingFlashDecision[target][sender].unlockTime += block.timestamp. The += operator adds the new block.timestamp to whatever unlockTime is currently stored. If the same user calls assertGovernanceApproved again before unlockTime elapses, unlockTime grows further, effectively locking the user's deposit for a longer period. The intended behavior was to set unlockTime = block.timestamp + configured offset. Recommend: use = instead of +=.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: `pendingFlashDecision[target][sender].unlockTime = block.timestamp + flashGovernanceConfig.unlockTime;`"
+    },
+    {
+      "id": "F-132.7",
+      "title": "burnFlashGovernanceAsset overwrites pendingFlashDecision — burned user cannot withdraw their collateral",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "FlashGovernanceArbiter.burnFlashGovernanceAsset (line 124-135) sets `pendingFlashDecision[targetContract][user] = flashGovernanceConfig;` (line 134) after burning. This OVERWRITES the user's pending decision with the current flashGovernanceConfig (asset, amount, unlockTime). If the user had originally deposited a different asset or amount, their state is lost. The user can no longer call withdrawGovernanceAsset because the check at line 144 uses the overwritten amount. The user effectively loses access to the burn record and any collateral still tied to the original decision. Recommend: delete the pending decision instead of overwriting, or preserve the original state.",
+      "files": ["src/contracts/DAO/FlashGovernanceArbiter.sol"],
+      "cwe": "CWE-665",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: `delete pendingFlashDecision[targetContract][user];` instead of overwriting."
+    },
+    {
+      "id": "F-132.8",
+      "title": "Limbo.migrate transfers entire balance to morgothPower — token-balance assumption breaks with fee-on-transfer or rebasing tokens",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "Limbo.migrate (line 215-217) reads tokenBalance = IERC20(token).balanceOf(address(this)), then transfers the FULL balance to morgothPower and executes it. For fee-on-transfer tokens, the actual amount received by morgothPower is less than the Limbo balance, but the migrate code treats them as equal. For rebasing tokens, the balance may grow between read and transfer. For ERC777 hook tokens, the transfer may trigger a callback that reenters Limbo and corrupts state. Recommend: use balance-delta accounting, or restrict migration to non-FoT non-rebasing tokens.",
+      "files": ["src/contracts/Limbo.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: use balance-delta accounting and require the received amount to equal the expected amount."
+    },
+    {
+      "id": "F-132.9",
+      "title": "Limbo.calculateRectangleOfFairness uses uint arithmetic — can revert on integer overflow for very large crossings",
+      "severity": "Medium",
+      "category": "Arithmetic",
+      "summary": "Limbo.migrate internal helper adjusts `adjustedRectangle = ((crossingConfig.rectangleOfFairnessInflationFactor) * RectangleOfFairness) / 100` (line 221). If rectangleOfFairnessInflationFactor is set to a value close to type(uint256).max via flash governance, the multiplication overflows before the division. Solidity 0.8 reverts on overflow, DoSing the migrate call. Recommend: cap the inflation factor or use SafeMath.",
+      "files": ["src/contracts/Limbo.sol"],
+      "cwe": "CWE-190",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: cap rectangleOfFairnessInflationFactor < 1e18 or use unchecked with explicit overflow check."
+    },
+    {
+      "id": "F-132.10",
+      "title": "LimboDAO.vote uses int256 fate with no bounds check — negative fate votes can flip the outcome via sign manipulation",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "LimboDAO.vote (line 267-294) takes an int256 fate parameter. The fate-flip logic at line 280-282 (`fate * currentFate < 0 && (fate + currentFate) * fate > 0`) checks if a vote flips the outcome. A user can submit a very large negative fate to overwhelm the current positive fate, then submit another vote with positive fate to lock in the flip. The vote power is determined by the user's Fate balance, which can be flashloaned if Fate is an ERC20. Recommend: use snapshot-based voting or require minimum holding period.",
+      "files": ["src/contracts/DAO/LimboDAO.sol"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Recommended fix: snapshot Fate balance at proposal start, or require minimum holding period."
+    }
+  ],
+  "links": [
+    {"src": "S-132.3", "dst": "F-132.1", "kind": "in-project", "note": "FlashGovernanceArbiter.assertGovernanceApproved uses raw transferFrom without SafeERC20, causing silent failures for non-standard tokens."},
+    {"src": "S-132.3", "dst": "F-132.2", "kind": "in-project", "note": "FlashGovernanceArbiter.configureSecurityParameters checks changeTolerance AFTER assignment, allowing stale-value bypass."},
+    {"src": "S-132.3", "dst": "F-132.3", "kind": "in-project", "note": "FlashGovernanceArbiter.setEnforcement is permissionless, allowing the caller to disable enforcement checks on their own behalf."},
+    {"src": "S-132.1", "dst": "F-132.4", "kind": "in-project", "note": "Limbo.migrate is public with only an enabled modifier, allowing anyone to call migrate after crossingMigrationDelay."},
+    {"src": "S-132.3", "dst": "F-132.5", "kind": "in-project", "note": "FlashGovernanceArbiter.enforceTolerance has fragile v1/v2 edge case logic, rejecting legitimate near-zero changes."},
+    {"src": "S-132.3", "dst": "F-132.6", "kind": "in-project", "note": "FlashGovernanceArbiter.assertGovernanceApproved uses unlockTime += block.timestamp, accumulating the unlockTime on repeated calls."},
+    {"src": "S-132.3", "dst": "F-132.7", "kind": "in-project", "note": "FlashGovernanceArbiter.burnFlashGovernanceAsset overwrites the user's pending decision, preventing withdrawal."},
+    {"src": "S-132.1", "dst": "F-132.8", "kind": "in-project", "note": "Limbo.migrate assumes the entire balance transfers to morgothPower, breaking for fee-on-transfer or rebasing tokens."},
+    {"src": "S-132.1", "dst": "F-132.9", "kind": "in-project", "note": "Limbo.migrate uses uint multiplication of rectangleOfFairnessInflationFactor and RectangleOfFairness, risking integer overflow."},
+    {"src": "S-132.2", "dst": "F-132.10", "kind": "in-project", "note": "LimboDAO.vote uses int256 fate without bounds check, allowing sign-flip manipulation via flashloaned Fate tokens."}
+  ]
+}

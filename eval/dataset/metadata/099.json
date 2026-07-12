@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-099",
+  "source_path": "099.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n// Archetype: LotteryPool\n// Vulnerability: weak_randomness - block.timestamp as randomness source\n\ncontract LotteryPool_weak_randomness_099 {\n    address[] public players;\n    function enter() external payable {\n        require(msg.value == 0.01 ether);\n        players.push(msg.sender);\n    }\n    // [VULN]: weak randomness - miner can manipulate block.timestamp\n    function drawWinner() external view returns (address) {\n        uint256 idx = uint256(keccak256(abi.encodePacked(\n            block.timestamp, block.difficulty\n        ))) % players.length;\n        return players[idx];\n    }\n}",
+  "solidity_version": "^0.8.19",
+  "vulnerabilities": [
+    {
+      "vuln_type": "weak_randomness",
+      "severity": "medium",
+      "cwe_id": "CWE-841",
+      "description": "block.timestamp as randomness source",
+      "difficulty": "easy",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "LotteryPool",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. block.timestamp as randomness source."
+}

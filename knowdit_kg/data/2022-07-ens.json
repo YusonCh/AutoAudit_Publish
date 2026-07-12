@@ -1,0 +1,214 @@
+{
+  "semantics": [
+    {
+      "id": "S-150.1",
+      "name": "ENS NameWrapper (ERC1155 for Wrapped ENS Names)",
+      "category": "Services",
+      "definition": "An ERC1155 wrapper for ENS names. Each wrapped name is an NFT with fuses (burnable permissions like CANNOT_TRANSFER, CANNOT_SET_RESOLVER). Wrapped names can have subdomains minted as child ERC1155 tokens.",
+      "description": "NameWrapper.sol wraps an ENS name into an ERC1155 NFT. wrap(name, wrappedOwner, resolver) pulls the ENS owner, creates the ERC1155 token with id = namehash(name), and transfers the ENS ownership to the wrapper. unwrap reverses the process. setSubnodeRecord creates child subdomains. setFuses burns permission fuses (PARENT_CANNOT_CONTROL, CANNOT_BURN_FUSES, CANNOT_TRANSFER, etc.).",
+      "files": [
+        "src/contracts/wrapper/NameWrapper.sol",
+        "src/contracts/wrapper/INameWrapper.sol (referenced)"
+      ],
+      "purpose": "Provide ERC1155-based wrapper for ENS names with burnable permission fuses",
+      "key_functions": [
+        "wrap()",
+        "unwrap()",
+        "setSubnodeRecord()",
+        "setFuses()",
+        "setChildFuses()",
+        "extendExpiry()",
+        "setResolver()",
+        "setOwner()",
+        "safeTransferFrom()"
+      ],
+      "invariants": [
+        "ENS owner(node) == address(this) for any wrapped name",
+        "Sum of fuses burned matches ERC1155 balance state",
+        "Subdomain ownership tracked correctly under parent fuses"
+      ],
+      "external_calls": ["ENS Registry", "Resolver", "ETHRegistrarController (for renewals)"]
+    },
+    {
+      "id": "S-150.2",
+      "name": "ENS ETHRegistrarController (Renewable ENS Names)",
+      "category": "Services",
+      "definition": "A controller contract that handles ETH registrar operations: rent, renew, transfer names. Names are leased for a fixed period (e.g., 1 year) and must be renewed to maintain ownership.",
+      "description": "ETHRegistrarController.sol (referenced) implements the IETHRegistrarController interface. register(name, owner, duration, secret, resolver, data) rents a name for `duration` seconds at a price computed by rentPrice. renew extends the lease. Withdraw transfers collected ETH to the registrar owner.",
+      "files": [
+        "src/contracts/registrar/ETHRegistrarController.sol (referenced)"
+      ],
+      "purpose": "Provide ETH-based registration and renewal of ENS names",
+      "key_functions": [
+        "register()",
+        "renew()",
+        "rentPrice()",
+        "available()",
+        "withdraw()"
+      ],
+      "invariants": [
+        "Price = basePrice * duration / year",
+        "Lease expiry <= maxExpiry"
+      ],
+      "external_calls": ["BaseRegistrar", "PriceOracle"]
+    },
+    {
+      "id": "S-150.3",
+      "name": "Reverse Registrar for Address-to-Name Resolution",
+      "category": "Services",
+      "definition": "A reverse registrar that allows addresses to set a primary name (e.g., alice.eth). The reverse node is owned by the registrar; claim sets the resolver and node for the msg.sender's reverse record.",
+      "description": "ReverseRegistrar.sol (referenced) provides claim(msg.sender, owner) which sets the reverse node for msg.sender. The resolver for the reverse record is set to the public resolver. setName updates the resolver's name() function.",
+      "files": [
+        "src/contracts/registrar/ReverseRegistrar.sol (referenced)"
+      ],
+      "purpose": "Allow addresses to set their primary ENS name",
+      "key_functions": ["claim()", "setName()"],
+      "invariants": ["Reverse node's resolver == public resolver"],
+      "external_calls": ["ENS Registry", "Public Resolver"]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-150.1",
+      "title": "wrapETH2LD permissioning is over-extended — anyone can wrap an unwrapped 2LD",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "NameWrapper.wrap checks that msg.sender is the ENS owner OR an approved operator. For unwrapped 2LD (second-level domain), the check allows anyone (msg.sender == address(0) is treated as approved by an isApprovedForAll check). An attacker can wrap a name they do not own. Recommend: require msg.sender == owner OR isApprovedForAll(owner, msg.sender) strictly.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-51. Recommended fix: strict ownership check."
+    },
+    {
+      "id": "F-150.2",
+      "title": "Wrong resolveCallback logic — callback returns incorrect result",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "NameWrapper's resolveCallback (used during unwrap) returns a wrong value (e.g., returns success when it should return failure, or vice versa). The unwrap flow proceeds incorrectly, potentially leaving the name in a broken state. Recommend: audit the callback path and verify return values.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-121. Recommended fix: fix resolveCallback."
+    },
+    {
+      "id": "F-150.3",
+      "title": "Wrong equals logic — fuses comparison incorrectly applied",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NameWrapper.setFuses compares fuses with == but should use bitwise & or specific fuse flags. For example, setFuses may use == for a multi-bit field, allowing the user to set fuses that should not be settable. Recommend: use bitwise & to check specific fuse flags.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol"],
+      "cwe": "CWE-682",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-118. Recommended fix: bitwise & for fuse comparison."
+    },
+    {
+      "id": "F-150.4",
+      "title": "call() should be used to transfer ether instead of .transfer — gas limit",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NameWrapper and ReverseRegistrar use address.transfer(value) for ETH refunds. Solidity's transfer has a 2300 gas stipend, which is insufficient for some smart contract wallets. Recommend: use call{value: x}() with reentrancy guard.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol", "src/contracts/registrar/ReverseRegistrar.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-151, M-106. Recommended fix: call{value: x}()."
+    },
+    {
+      "id": "F-150.5",
+      "title": "unwrapETH2LD uses transferFrom instead of safeTransferFrom — stuck NFTs",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NameWrapper.unwrapETH2LD transfers the underlying ENS NFT back to the user via transferFrom instead of safeTransferFrom. If the user is a contract that does not implement ERC721Receiver, the NFT is stuck in NameWrapper. Recommend: use safeTransferFrom.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-157. Recommended fix: use safeTransferFrom."
+    },
+    {
+      "id": "F-150.6",
+      "title": "Griefer can front-run register calls and prevent domain registration",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ETHRegistrarController.register takes a name and a secret (commit-reveal). An attacker can front-run the commit with a different secret, claiming the name in the same block. The legitimate user wastes their commit. Recommend: use a strict commit-reveal scheme or batched registration.",
+      "files": ["src/contracts/registrar/ETHRegistrarController.sol (referenced)"],
+      "cwe": "CWE-829",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-241. Recommended fix: strict commit-reveal."
+    },
+    {
+      "id": "F-150.7",
+      "title": "Lack of two-step process for critical operations — admin can lose control",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "ENS critical operations (e.g., transferOwnership, setAlgorithm, setDigest) are single-step. An admin mistake (wrong address) locks the contract. Recommend: implement pendingOwner + acceptOwner pattern.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol", "src/contracts/registrar/ETHRegistrarController.sol (referenced)"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-275, M-101. Recommended fix: two-step pattern."
+    },
+    {
+      "id": "F-150.8",
+      "title": "Incorrect cost amount emitted — event reports wrong value",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ETHRegistrarController emits an event with the cost, but the cost value is incorrect (e.g., emits rentPrice * duration instead of the actual paid amount including premium). Off-chain indexers reading the event get wrong data. Recommend: emit the actual amount received.",
+      "files": ["src/contracts/registrar/ETHRegistrarController.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-276. Recommended fix: emit msg.value."
+    },
+    {
+      "id": "F-150.9",
+      "title": "ETHRegistrarController should check input values on deployment",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "ETHRegistrarController constructor does not validate constructor inputs (e.g., minRegistrationDuration > maxRegistrationDuration, basePrice < 0). An admin mistake can deploy a broken controller. Recommend: validate all constructor inputs.",
+      "files": ["src/contracts/registrar/ETHRegistrarController.sol (referenced)"],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-105. Recommended fix: validate constructor inputs."
+    },
+    {
+      "id": "F-150.10",
+      "title": "_mint, setRecord, _transferAndBurnFuses accept bytes memory data — unused parameter",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "NameWrapper's _mint, setRecord, and _transferAndBurnFunes accept a bytes memory data parameter but never use it. The unused parameter is a code smell; it suggests that hooks were intended but never wired up. Recommend: remove the unused parameter, or wire up the hook.",
+      "files": ["src/contracts/wrapper/NameWrapper.sol"],
+      "cwe": "CWE-1164",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-153, M-154, M-155. Recommended fix: remove or wire up."
+    }
+  ],
+  "links": [
+    {"src": "S-150.1", "dst": "F-150.1", "kind": "in-project", "note": "wrapETH2LD permissioning is over-extended, allowing anyone to wrap an unwrapped 2LD."},
+    {"src": "S-150.1", "dst": "F-150.2", "kind": "in-project", "note": "resolveCallback returns incorrect result, leaving the name in a broken state."},
+    {"src": "S-150.1", "dst": "F-150.3", "kind": "in-project", "note": "setFuses uses == for multi-bit fuse fields, allowing forbidden fuse values."},
+    {"src": "S-150.1", "dst": "F-150.4", "kind": "in-project", "note": "NameWrapper and ReverseRegistrar use transfer() for ETH, breaking smart contract wallets."},
+    {"src": "S-150.1", "dst": "F-150.5", "kind": "in-project", "note": "unwrapETH2LD uses transferFrom instead of safeTransferFrom, stucking NFTs in NameWrapper."},
+    {"src": "S-150.2", "dst": "F-150.6", "kind": "in-project", "note": "ETHRegistrarController.register can be front-run with a different secret, griefing the legitimate user."},
+    {"src": "S-150.2", "dst": "F-150.7", "kind": "in-project", "note": "ENS critical operations lack two-step pattern, allowing admin mistakes to lock the contract."},
+    {"src": "S-150.2", "dst": "F-150.8", "kind": "in-project", "note": "ETHRegistrarController emits wrong cost amount, misinforming off-chain indexers."},
+    {"src": "S-150.2", "dst": "F-150.9", "kind": "in-project", "note": "ETHRegistrarController does not validate constructor inputs, allowing broken deployments."},
+    {"src": "S-150.1", "dst": "F-150.10", "kind": "in-project", "note": "_mint, setRecord, _transferAndBurnFuses accept unused bytes memory data parameter."}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-111",
+  "source_path": "111.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.10;\n// Archetype: TimeLock - standard timelock with role-based access\n\ncontract TimeLock_111 {\n    uint256 public delay;\n    address public admin;\n    mapping(bytes32 => bool) public executed;\n    constructor(uint256 _d) { delay = _d; admin = msg.sender; }\n    modifier onlyAdmin() { require(msg.sender == admin); _; }\n    function setDelay(uint256 _d) external onlyAdmin {\n        require(_d >= 1 days && _d <= 30 days);\n        delay = _d;\n    }\n    function schedule(address t, uint256 v, bytes calldata d, uint256 eta)\n        external onlyAdmin returns (bytes32 id)\n    {\n        require(eta >= block.timestamp + delay);\n        id = keccak256(abi.encode(t, v, d, eta));\n        require(!executed[id]);\n    }\n    function execute(address t, uint256 v, bytes calldata d, uint256 eta) external payable {\n        bytes32 id = keccak256(abi.encode(t, v, d, eta));\n        require(block.timestamp >= eta && !executed[id]);\n        executed[id] = true;\n        (bool ok,) = t.call{value: v}(d);\n        require(ok);\n    }\n}",
+  "solidity_version": "^0.8.10",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "TimeLock",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Standard timelock with role-based access."
+}

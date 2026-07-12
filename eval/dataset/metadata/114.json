@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-114",
+  "source_path": "114.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.22;\n// Archetype: NFTAirdrop - merkle airdrop with chainId\n\ncontract NFTAirdrop_114 {\n    bytes32 public root;\n    mapping(uint256 => uint256) private bm;\n    constructor(bytes32 _r) { root = _r; }\n    function isClaimed(uint256 i) public view returns (bool) {\n        return (bm[i / 256] & (1 << (i % 256))) != 0;\n    }\n    function claim(uint256 i, address a, uint256 tid, bytes32[] calldata p) external {\n        require(!isClaimed(i));\n        bytes32 l = keccak256(abi.encodePacked(i, a, tid, block.chainid));\n        bytes32 c = l;\n        for (uint j = 0; j < p.length; j++) {\n            c = c < p[j] ? keccak256(abi.encodePacked(c, p[j])) : keccak256(abi.encodePacked(p[j], c));\n        }\n        require(c == root);\n        bm[i / 256] |= (1 << (i % 256));\n    }\n}",
+  "solidity_version": "^0.8.22",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "NFTAirdrop",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Merkle airdrop with chainId in leaf."
+}

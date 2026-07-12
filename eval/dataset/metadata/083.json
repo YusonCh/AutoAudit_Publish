@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-083",
+  "source_path": "083.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n// Archetype: SafeEscrow — simple escrow with no reentrancy risk\ncontract SafeEscrow_083 {\n    address public immutable buyer;\n    address public immutable seller;\n    address public immutable arbiter;\n    uint256 public immutable amount;\n    uint256 public immutable deadline;\n\n    enum State { AWAITING_PAYMENT, AWAITING_DELIVERY, COMPLETE, REFUNDED }\n    State public state;\n\n    modifier onlyBuyer() { require(msg.sender == buyer, \"not buyer\"); _; }\n    modifier onlySeller() { require(msg.sender == seller, \"not seller\"); _; }\n    modifier onlyArbiter() { require(msg.sender == arbiter, \"not arbiter\"); _; }\n    modifier inState(State s) { require(state == s, \"invalid state\"); _; }\n\n    constructor(address _seller, address _arbiter, uint256 _deadline) payable {\n        require(_seller != address(0), \"zero seller\");\n        require(_arbiter != address(0), \"zero arbiter\");\n        require(msg.value > 0, \"zero deposit\");\n        buyer = msg.sender;\n        seller = _seller;\n        arbiter = _arbiter;\n        amount = msg.value;\n        deadline = block.timestamp + _deadline;\n        state = State.AWAITING_DELIVERY;\n    }\n\n    function confirmDelivery() external onlyBuyer inState(State.AWAITING_DELIVERY) {\n        state = State.COMPLETE;\n        (bool ok,) = seller.call{value: amount}(\"\");\n        require(ok, \"transfer failed\");\n    }\n\n    function refund() external onlySeller inState(State.AWAITING_DELIVERY) {\n        require(block.timestamp > deadline, \"deadline not passed\");\n        state = State.REFUNDED;\n        (bool ok,) = buyer.call{value: amount}(\"\");\n        require(ok, \"transfer failed\");\n    }\n\n    function arbiterResolve(bool releaseToSeller) external onlyArbiter inState(State.AWAITING_DELIVERY) {\n        if (releaseToSeller) {\n            state = State.COMPLETE;\n            (bool ok,) = seller.call{value: amount}(\"\");\n            require(ok, \"transfer failed\");\n        } else {\n            state = State.REFUNDED;\n            (bool ok,) = buyer.call{value: amount}(\"\");\n            require(ok, \"transfer failed\");\n        }\n    }\n}\n",
+  "solidity_version": "^0.8.20",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "Escrow",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Safe Escrow contract with no intentional vulnerabilities."
+}

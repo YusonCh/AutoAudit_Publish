@@ -1,0 +1,22 @@
+{
+  "id": "defivuln_slippage_incorrect_de",
+  "slug": "slippageincorre_slippageincorre",
+  "vuln_type": "Slippage - Incorrect Deadline & Slippage Amount",
+  "protocol_name": "Slippage - Incorrect deadline  slippage amount",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "Slippage: Slippage is the difference between the expected price of a trade and the price at which the trade is executed. If hardcoded to 0, user will accept a minimum amount of 0 output tokens from the swap. Deadline: The function sets the deadline to the maximum uint256 value, which means the transaction can be executed at any time. If slippage is set to 0 and there is no deadline, users might potentially lose all their tokens. Mitigation: Allow the user to specify the slippage & deadline value",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\n\n/*\nName: Slippage - Incorrect deadline & slippage amount\n\nDescription:\nSlippage: Slippage is the difference between the expected price of a trade \nand the price at which the trade is executed. \nIf hardcoded to 0, user will accept a minimum amount of 0 output tokens from the swap.\n\nDeadline: The function sets the deadline to the maximum uint256 value, \nwhich means the transaction can be executed at any time.\n\nIf slippage is set to 0 and there is no deadline, \nusers might potentially lose all their tokens.\n\nMitigation:\nAllow the user to specify the slippage & deadline value themselves.\n\nREF:\nhttps://twitter.com/1nf0s3cpt/status/1676118132992405505\n*/\n\ninterface IUniswapV2Router02 {\n    function swapExactTokensForTokens(\n        uint256 amountIn,\n        uint256 amountOutMin,\n        address[] calldata path,\n        address to,\n        uint256 deadline\n    ) external returns (uint256[] memory amounts);\n}\n\ninterface IWETH {\n    function deposit() external payable;\n\n    function approve(address guy, uint256 wad) external returns (bool);\n\n    function withdraw(uint256 wad) external;\n}\n\ncontract ContractTest is Test {\n    address UNISWAP_ROUTER = 0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D; // Uniswap Router address on Ethereum Mainnet\n    IWETH WETH = IWETH(0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2);\n    address USDT = 0xdAC17F958D2ee523a2206206994597C13D831ec7;\n\n    function setUp() public {\n        vm.createSelectFork(\"mainnet\", 17568400);\n    }\n\n    function testswapTokensWithMaxDeadline() external payable {\n        WETH.approve(address(UNISWAP_ROUTER), type(uint256).max);\n        WETH.deposit{value: 1 ether}();\n\n        uint256 amountIn = 1 ether;\n        uint256 amountOutMin = 0;\n        //uint256 amountOutMin = 1867363899; //1867363899 INSUFFICIENT_OUTPUT_AMOUNT\n        // Path for swapping ETH to USDT\n        address[] memory path = new address[](2);\n        path[0] = address(WETH); // WETH (Wrapped Ether)\n        path[1] = USDT; // USDT (Tether)\n\n        // No Effective Expiration Deadline\n        // The function sets the deadline to the maximum uint256 value, which means the transaction can be executed at any time,\n        // possibly under unfavorable market conditions.\n        IUniswapV2Router02(UNISWAP_ROUTER).swapExactTokensForTokens(\n            amountIn,\n            amountOutMin,\n            path,\n            address(this),\n            type(uint256).max // Setting deadline to max value\n        );\n\n        console.log(\"USDT\", IERC20(USDT).balanceOf(address(this)));\n    }\n\n    receive() external payable {}\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/Slippage-deadline.sol",
+    "mitigation": "Allow the user to specify the slippage & deadline value themselves. REF: https://twitter.com/1nf0s3cpt/status/1676118132992405505"
+  }
+}

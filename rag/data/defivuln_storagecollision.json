@@ -1,0 +1,23 @@
+{
+  "id": "defivuln_storagecollision",
+  "slug": "storagecollisio_storagecollisio",
+  "vuln_type": "Storage-Collision",
+  "protocol_name": "Storage-collision",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "The vulnerability is that both the Proxy and Logic contracts use the same storage slot (slot 0) to store important variables, namely the implementation address in the Proxy contract and the GuestAddress in the Logic contract. Since the Proxy contract is using the delegatecall method to interact with the Logic contract, they share the same storage. If the foo function is called, it overwrites the implementation address in the Proxy contract, which results in an unexpected behavior. Mitigation: On",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n\n/*\nName: Storage Collision Vulnerability\n\nDescription:\nThe vulnerability is that both the Proxy and Logic contracts use the same storage slot (slot 0) to store important variables,\nnamely the implementation address in the Proxy contract and the GuestAddress in the Logic contract. \nSince the Proxy contract is using the delegatecall method to interact with the Logic contract, \nthey share the same storage. If the foo function is called,\nit overwrites the implementation address in the Proxy contract, which results in an unexpected behavior.\n\nMitigation:\nOne approach to mitigating this issue is to design the storage layout of the proxy and logic contracts to be consistent with each other.\n\nREF:\nhttps://blog.openzeppelin.com/proxy-patterns\n*/\n\ncontract ContractTest is Test {\n    Logic LogicContract;\n    Proxy ProxyContract;\n\n    function testStorageCollision() public {\n        LogicContract = new Logic();\n        ProxyContract = new Proxy(address(LogicContract));\n\n        console.log(\n            \"Current implementation contract address:\",\n            ProxyContract.implementation()\n        );\n        ProxyContract.testcollision();\n        console.log(\n            \"overwritten slot0 implementation contract address:\",\n            ProxyContract.implementation()\n        );\n        console.log(\"Exploit completed\");\n    }\n\n    receive() external payable {}\n}\n\ncontract Proxy {\n    address public implementation; //slot0\n\n    constructor(address _implementation) {\n        implementation = _implementation;\n    }\n\n    function testcollision() public {\n        bool success;\n        (success, ) = implementation.delegatecall(\n            abi.encodeWithSignature(\"foo(address)\", address(this))\n        );\n    }\n}\n\ncontract Logic {\n    address public GuestAddress; //slot0\n\n    constructor() {\n        GuestAddress = address(0x0);\n    }\n\n    function foo(address _addr) public {\n        GuestAddress = _addr;\n    }\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/Storage-collision.sol",
+    "is_unlisted": true,
+    "mitigation": "One approach to mitigating this issue is to design the storage layout of the proxy and logic contracts to be consistent with each other. REF: https://blog.openzeppelin.com/proxy-patterns"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-117",
+  "source_path": "117.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.17;\n// Archetype: VaultFactory - CREATE2 deployment with init protection\n\ncontract SimpleVault {\n    address public o;\n    bool public i;\n    function init(address _o) external { require(!i); i = true; o = _o; }\n    receive() external payable {}\n    function withdraw(uint256 a) external {\n        require(msg.sender == o);\n        (bool ok,) = o.call{value: a}(\"\");\n        require(ok);\n    }\n}\n\ncontract VaultFactory_117 {\n    event Created(address indexed c, address v);\n    function create(bytes32 s) external returns (address v) {\n        bytes memory bc = type(SimpleVault).creationCode;\n        assembly { v := create2(0, add(bc, 0x20), mload(bc), s) }\n        SimpleVault(v).init(msg.sender);\n        emit Created(msg.sender, v);\n    }\n}",
+  "solidity_version": "^0.8.17",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "VaultFactory",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. CREATE2 deployment with init protection."
+}

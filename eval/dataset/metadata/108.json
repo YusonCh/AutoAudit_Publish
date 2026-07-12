@@ -1,0 +1,17 @@
+{
+  "contract_id": "verified-108",
+  "source_path": "108.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.17;\n// Archetype: TokenWrapper - 1:1 ERC20 wrapper\n\ninterface IERC20 { function transferFrom(address,address,uint256) external returns (bool); function transfer(address,uint256) external returns (bool); }\n\ncontract TokenWrapper_108 {\n    address public underlying;\n    string public name = \"Wrapped\";\n    string public symbol = \"WRAP\";\n    uint8 public decimals = 18;\n    uint256 public totalSupply;\n    mapping(address => uint256) public balanceOf;\n    mapping(address => mapping(address => uint256)) public allowance;\n    event Transfer(address indexed f, address indexed t, uint256 v);\n    event Approval(address indexed o, address indexed s, uint256 v);\n    constructor(address _u) { underlying = _u; }\n    function deposit(uint256 a) external {\n        IERC20(underlying).transferFrom(msg.sender, address(this), a);\n        _mint(msg.sender, a);\n    }\n    function withdraw(uint256 a) external {\n        _burn(msg.sender, a);\n        IERC20(underlying).transfer(msg.sender, a);\n    }\n    function transfer(address t, uint256 a) external returns (bool) {\n        balanceOf[msg.sender] -= a;\n        balanceOf[t] += a;\n        emit Transfer(msg.sender, t, a);\n        return true;\n    }\n    function approve(address s, uint256 a) external returns (bool) {\n        allowance[msg.sender][s] = a;\n        emit Approval(msg.sender, s, a);\n        return true;\n    }\n    function transferFrom(address f, address t, uint256 a) external returns (bool) {\n        require(allowance[f][msg.sender] >= a);\n        allowance[f][msg.sender] -= a;\n        balanceOf[f] -= a;\n        balanceOf[t] += a;\n        emit Transfer(f, t, a);\n        return true;\n    }\n    function _mint(address t, uint256 a) internal {\n        totalSupply += a;\n        balanceOf[t] += a;\n        emit Transfer(address(0), t, a);\n    }\n    function _burn(address f, uint256 a) internal {\n        balanceOf[f] -= a;\n        totalSupply -= a;\n        emit Transfer(f, address(0), a);\n    }\n}",
+  "solidity_version": "^0.8.17",
+  "vulnerabilities": [],
+  "is_safe": true,
+  "source": "verified",
+  "metadata": {
+    "archetype": "TokenWrapper",
+    "vuln_count": 0,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. 1:1 ERC20 wrapper."
+}

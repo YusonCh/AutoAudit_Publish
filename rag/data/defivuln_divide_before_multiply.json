@@ -1,0 +1,21 @@
+{
+  "id": "defivuln_divide_before_multipl",
+  "slug": "dividebeforemul_dividebeforemul",
+  "vuln_type": "Divide Before Multiply",
+  "protocol_name": "Divide before multiply",
+  "attack_date": "2026-04-13",
+  "tags": [
+    "DeFiVulnLabs",
+    "defivulnlabs",
+    "vulnerability-example",
+    "solidity"
+  ],
+  "attack_primitives": [],
+  "aliases": [],
+  "description": "The contracts demonstrate a common issue when performing division operations in Solidity, as Solidity doesn't support floating-point numbers. The order of operations can affect the result due to integer truncation. In the Miscalculation contract, the function price performs the division before the multiplication (price / 100) * discount. Due to the fact that Solidity truncates integers when dividing, the result of price / 100 will be 0 if the price is less than 100. This causes the result of the",
+  "poc_template": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.18;\n\nimport \"forge-std/Test.sol\";\n\n/*\nName: Precision Issues - Divide before multiply\n\nDescription:\nThe contracts demonstrate a common issue when performing division operations in Solidity, \nas Solidity doesn't support floating-point numbers. The order of operations can affect the result due to integer truncation.\n\nIn the Miscalculation contract, the function price performs the division before the\nmultiplication (price / 100) * discount. Due to the fact that Solidity truncates integers\nwhen dividing, the result of price / 100 will be 0 if the price is less than 100. \nThis causes the result of the multiplication to be 0 as well.\n\nOn the other hand, in the Calculation contract, the function price performs the multiplication\nbefore the division (price * discount) / 100. This way, the result will be correct as the multiplication\ndoesn't get truncated, only the final result does.\n\nMitigation:Always perform multiplication before division to avoid losing precision.\n\nREF:\nhttps://twitter.com/1nf0s3cpt/status/1599774264437395461\nhttps://blog.solidityscan.com/precision-loss-in-arithmetic-operations-8729aea20be9\n\n*/\ncontract ContractTest is Test {\n    Miscalculation MiscalculationContract;\n    Calculation CalculationContract;\n\n    function testMiscalculation() public {\n        MiscalculationContract = new Miscalculation();\n        console.log(\"Perform Miscalculation Contract\");\n        console.log(\n            \"Scenario: DeFi store 10% off now, Then we buy 1 item price: $80.\"\n        );\n        console.log(\n            \"Subtract the discount, get the sale price:\",\n            MiscalculationContract.price(80, 90)\n        );\n        console.log(\n            \"Solidity doesn't do decimals, so dividing before multiplying will round to zero. 0.8*90=0\"\n        );\n        console.log(\n            \"---------------------------------------------------------\"\n        );\n        CalculationContract = new Calculation();\n        console.log(\"Perform Correct calculation Contract\");\n        console.log(\n            \"Scenario: DeFi store 10% off now, Then we buy 1 item price: $80.\"\n        );\n        console.log(\n            \"Subtract  the discount, get the sale price:\",\n            CalculationContract.price(80, 90)\n        );\n        console.log(\"Multiply before dividing is correct. 80*90/100=72\");\n    }\n}\n\ncontract Miscalculation {\n    function price(\n        uint256 price,\n        uint256 discount\n    ) public pure returns (uint256) {\n        return (price / 100) * discount; // wrong calculation\n    }\n}\n\ncontract Calculation {\n    function price(\n        uint256 price,\n        uint256 discount\n    ) public pure returns (uint256) {\n        return (price * discount) / 100; // correct calculation\n    }\n}",
+  "metadata": {
+    "source_repo": "DeFiVulnLabs",
+    "sol_path": "src/test/Divmultiply.sol"
+  }
+}

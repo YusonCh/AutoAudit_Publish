@@ -1,0 +1,446 @@
+# Python 3.12 - repository-wide dependency file with locked transitive versions.
+# To upgrade dependencies, edit package versions below, then run pip install -r requirements.txt.
+#
+
+amqp==5.3.1
+    # via kombu
+annotated-doc==0.0.4
+    # via typer
+annotated-types==0.7.0
+    # via pydantic
+anyio==4.13.0
+    # via
+    #   httpx
+    #   openai
+    #   watchfiles
+apscheduler==3.11.2
+    # direct
+asgiref==3.11.1
+    # via
+    #   django
+    #   django-cors-headers
+attrs==26.1.0
+    # via
+    #   jsonschema
+    #   referencing
+bcrypt==5.0.0
+    # via chromadb
+billiard==4.2.4
+    # via celery
+build==1.4.3
+    # via chromadb
+celery==5.6.3
+    # direct
+certifi==2026.2.25
+    # via
+    #   httpcore
+    #   httpx
+    #   kubernetes
+    #   requests
+cffi==2.0.0
+    # via
+    #   cryptography
+    #   pynacl
+charset-normalizer==3.4.7
+    # via requests
+chromadb==1.5.7
+    # direct
+click==8.3.2
+    # via
+    #   celery
+    #   click-didyoumean
+    #   click-plugins
+    #   click-repl
+    #   typer
+    #   uvicorn
+click-didyoumean==0.3.1
+    # via celery
+click-plugins==1.1.1.2
+    # via celery
+click-repl==0.3.0
+    # via celery
+cryptography==46.0.7
+    # via pyjwt
+distro==1.9.0
+    # via openai
+django==5.2.13
+    # via
+    #   direct
+    #   django-cors-headers
+    #   djangorestframework
+    #   djangorestframework-simplejwt
+django-cors-headers==4.9.0
+    # direct
+djangorestframework==3.17.1
+    # via
+    #   direct
+    #   djangorestframework-simplejwt
+djangorestframework-simplejwt==5.5.1
+    # direct
+docker==7.1.0
+    # direct
+durationpy==0.10
+    # via kubernetes
+filelock==3.25.2
+    # via
+    #   huggingface-hub
+    #   torch
+flatbuffers==25.12.19
+    # via onnxruntime
+fsspec==2026.3.0
+    # via
+    #   huggingface-hub
+    #   torch
+googleapis-common-protos==1.74.0
+    # via opentelemetry-exporter-otlp-proto-grpc
+grpcio==1.80.0
+    # via
+    #   chromadb
+    #   opentelemetry-exporter-otlp-proto-grpc
+h11==0.16.0
+    # via
+    #   httpcore
+    #   uvicorn
+hf-xet==1.4.3
+    # via huggingface-hub
+httpcore==1.0.9
+    # via httpx
+httptools==0.7.1
+    # via uvicorn
+httpx==0.28.1
+    # via
+    #   chromadb
+    #   huggingface-hub
+    #   langgraph-sdk
+    #   langsmith
+    #   openai
+huggingface-hub==1.10.1
+    # via
+    #   sentence-transformers
+    #   tokenizers
+    #   transformers
+idna==3.11
+    # via
+    #   anyio
+    #   httpx
+    #   requests
+importlib-metadata==8.7.1
+    # via opentelemetry-api
+importlib-resources==6.5.2
+    # via chromadb
+iniconfig==2.3.0
+    # via pytest
+jinja2==3.1.6
+    # via torch
+jiter==0.14.0
+    # via openai
+joblib==1.5.3
+    # via scikit-learn
+jsonpatch==1.33
+    # via langchain-core
+jsonpointer==3.1.1
+    # via jsonpatch
+jsonschema==4.26.0
+    # via chromadb
+jsonschema-specifications==2025.9.1
+    # via jsonschema
+kombu==5.6.2
+    # via celery
+kubernetes==35.0.0
+    # via chromadb
+langchain-core==1.2.28
+    # via
+    #   direct
+    #   langchain-openai
+    #   langgraph
+    #   langgraph-checkpoint
+    #   langgraph-prebuilt
+langchain-openai==1.1.12
+    # direct
+langgraph==1.1.6
+    # direct
+langgraph-checkpoint==4.0.1
+    # via
+    #   langgraph
+    #   langgraph-prebuilt
+langgraph-prebuilt==1.0.9
+    # via langgraph
+langgraph-sdk==0.3.13
+    # via langgraph
+langsmith==0.7.30
+    # via langchain-core
+markdown-it-py==4.0.0
+    # via rich
+markupsafe==3.0.3
+    # via jinja2
+mdurl==0.1.2
+    # via markdown-it-py
+mmh3==5.2.1
+    # via chromadb
+mpmath==1.3.0
+    # via sympy
+networkx==3.6.1
+    # via torch
+numpy==2.4.4
+    # via
+    #   chromadb
+    #   onnxruntime
+    #   scikit-learn
+    #   scipy
+    #   sentence-transformers
+    #   transformers
+oauthlib==3.3.1
+    # via requests-oauthlib
+onnxruntime==1.24.4
+    # via chromadb
+openai==2.31.0
+    # via langchain-openai
+opentelemetry-api==1.41.0
+    # via
+    #   chromadb
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-sdk
+    #   opentelemetry-semantic-conventions
+opentelemetry-exporter-otlp-proto-common==1.41.0
+    # via opentelemetry-exporter-otlp-proto-grpc
+opentelemetry-exporter-otlp-proto-grpc==1.41.0
+    # via chromadb
+opentelemetry-proto==1.41.0
+    # via
+    #   opentelemetry-exporter-otlp-proto-common
+    #   opentelemetry-exporter-otlp-proto-grpc
+opentelemetry-sdk==1.41.0
+    # via
+    #   chromadb
+    #   opentelemetry-exporter-otlp-proto-grpc
+opentelemetry-semantic-conventions==0.62b0
+    # via opentelemetry-sdk
+orjson==3.11.8
+    # via
+    #   chromadb
+    #   langgraph-sdk
+    #   langsmith
+ormsgpack==1.12.2
+    # via langgraph-checkpoint
+overrides==7.7.0
+    # via chromadb
+packaging==26.0
+    # via
+    #   build
+    #   huggingface-hub
+    #   kombu
+    #   langchain-core
+    #   langsmith
+    #   onnxruntime
+    #   pytest
+    #   transformers
+pluggy==1.6.0
+    # via pytest
+prompt-toolkit==3.0.52
+    # via click-repl
+protobuf==6.33.6
+    # via
+    #   googleapis-common-protos
+    #   onnxruntime
+    #   opentelemetry-proto
+pybase64==1.4.3
+    # via chromadb
+pycparser==3.0
+    # via cffi
+pydantic==2.12.5
+    # via
+    #   chromadb
+    #   langchain-core
+    #   langgraph
+    #   langsmith
+    #   openai
+    #   pydantic-settings
+pydantic-core==2.41.5
+    # via pydantic
+pydantic-settings==2.13.1
+    # via chromadb
+pygithub==2.9.0
+    # direct
+pygments==2.20.0
+    # via
+    #   pytest
+    #   rich
+pyjwt==2.12.1
+    # via
+    #   djangorestframework-simplejwt
+    #   pygithub
+pymysql==1.1.2
+    # direct
+pynacl==1.6.2
+    # via pygithub
+pypika==0.51.1
+    # via chromadb
+pyproject-hooks==1.2.0
+    # via build
+pytest==9.0.3
+    # direct
+python-dateutil==2.9.0.post0
+    # via
+    #   celery
+    #   kubernetes
+python-dotenv==1.2.2
+    # via
+    #   direct
+    #   pydantic-settings
+    #   uvicorn
+pyyaml==6.0.3
+    # via
+    #   chromadb
+    #   huggingface-hub
+    #   kubernetes
+    #   langchain-core
+    #   transformers
+    #   uvicorn
+redis==7.4.0
+    # direct
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
+regex==2026.4.4
+    # via
+    #   tiktoken
+    #   transformers
+requests==2.33.1
+    # via
+    #   direct
+    #   docker
+    #   kubernetes
+    #   langsmith
+    #   pygithub
+    #   requests-oauthlib
+    #   requests-toolbelt
+    #   tiktoken
+requests-oauthlib==2.0.0
+    # via kubernetes
+requests-toolbelt==1.0.0
+    # via langsmith
+rich==14.3.4
+    # via
+    #   chromadb
+    #   typer
+rpds-py==0.30.0
+    # via
+    #   jsonschema
+    #   referencing
+safetensors==0.7.0
+    # via transformers
+scikit-learn==1.8.0
+    # via sentence-transformers
+scipy==1.17.1
+    # via
+    #   scikit-learn
+    #   sentence-transformers
+sentence-transformers==5.4.0
+    # direct
+shellingham==1.5.4
+    # via typer
+six==1.17.0
+    # via
+    #   kubernetes
+    #   python-dateutil
+sniffio==1.3.1
+    # via openai
+sqlparse==0.5.5
+    # via django
+sympy==1.14.0
+    # via
+    #   onnxruntime
+    #   torch
+tenacity==9.1.4
+    # via
+    #   chromadb
+    #   langchain-core
+threadpoolctl==3.6.0
+    # via scikit-learn
+tiktoken==0.12.0
+    # via langchain-openai
+tokenizers==0.22.2
+    # via
+    #   chromadb
+    #   transformers
+torch==2.11.0
+    # via sentence-transformers
+tqdm==4.67.3
+    # via
+    #   chromadb
+    #   huggingface-hub
+    #   openai
+    #   sentence-transformers
+    #   transformers
+transformers==5.5.3
+    # via sentence-transformers
+typer==0.24.1
+    # via
+    #   chromadb
+    #   huggingface-hub
+    #   transformers
+typing-extensions==4.15.0
+    # via
+    #   anyio
+    #   chromadb
+    #   grpcio
+    #   huggingface-hub
+    #   langchain-core
+    #   openai
+    #   opentelemetry-api
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-sdk
+    #   opentelemetry-semantic-conventions
+    #   pydantic
+    #   pydantic-core
+    #   pygithub
+    #   referencing
+    #   sentence-transformers
+    #   torch
+    #   typing-inspection
+typing-inspection==0.4.2
+    # via
+    #   pydantic
+    #   pydantic-settings
+tzdata==2026.1
+    # via kombu
+tzlocal==5.3.1
+    # via
+    #   apscheduler
+    #   celery
+urllib3==2.6.3
+    # via
+    #   docker
+    #   kubernetes
+    #   pygithub
+    #   requests
+uuid-utils==0.14.1
+    # via
+    #   langchain-core
+    #   langsmith
+uvicorn==0.44.0
+    # via chromadb
+uvloop==0.22.1
+    # via uvicorn
+vine==5.1.0
+    # via
+    #   amqp
+    #   celery
+    #   kombu
+watchfiles==1.1.1
+    # via uvicorn
+wcwidth==0.6.0
+    # via prompt-toolkit
+websocket-client==1.9.0
+    # via kubernetes
+websockets==16.0
+    # via uvicorn
+xxhash==3.6.0
+    # via
+    #   langgraph
+    #   langsmith
+zipp==3.23.0
+    # via importlib-metadata
+zstandard==0.25.0
+    # via langsmith

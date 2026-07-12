@@ -1,0 +1,350 @@
+{
+  "_trace": {
+    "project": "2021-07-spartan",
+    "audit_date": "2021-07",
+    "files_read": [
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/Pool.sol", "lines": 364, "purpose": "Core AMM pool contract - swap, addLiquidity, removeLiquidity, mintSynth, burnSynth, sync, internal math"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/Router.sol", "lines": 356, "purpose": "User-facing router - swap, addLiquidity, removeLiquidity, zapLiquidity, synth swap, dividend/curated-pool logic"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/Synth.sol", "lines": 228, "purpose": "Synthetic asset contract - mintSynth, burnSynth, realise, LP debt tracking"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/Dao.sol", "lines": 723, "purpose": "DAO governance - proposals, voting, bonding, member rewards, vault coordination"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/poolFactory.sol", "lines": 150, "purpose": "Pool factory - createPool, createPoolADD, curated pool management"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/synthFactory.sol", "lines": 76, "purpose": "Synth factory - createSynth, synth registry"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/Utils.sol", "lines": 217, "purpose": "Math library - calcSwapOutput, calcLiquidityUnits, calcSpotValue, slip adjustment"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/BondVault.sol", "lines": 162, "purpose": "Bond vault - deposit, claim, vesting, weight tracking"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/DaoVault.sol", "lines": 95, "purpose": "DAO vault - deposit LP, withdraw, weight tracking for governance"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/synthVault.sol", "lines": 256, "purpose": "Synth vault - deposit synths, harvest, withdraw with lockup"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/outside-scope/Sparta.sol", "lines": 252, "purpose": "SPARTA token (BASE asset) - BEP20, emissions, mint/burn"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/interfaces/iUTILS.sol", "lines": 20, "purpose": "UTILS interface"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/interfaces/iPOOL.sol", "lines": 13, "purpose": "POOL interface"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/interfaces/iDAO.sol", "lines": 14, "purpose": "DAO interface"},
+      {"path": "c4_data/contracts/2021-07-spartan/src/contracts/interfaces/iBASE.sol", "lines": 13, "purpose": "BASE (SPARTA token) interface"},
+      {"path": "c4_data/reports/2021-07-spartan.md", "lines": 3520, "purpose": "Full audit report with 238 findings: 58 High, 57 Medium, 83 Low, 16 Info, 24 Gas"}
+    ],
+    "key_architecture_observations": [
+      "Spartan Protocol uses a Continuous Liquidity Pool (CLP) model inspired by Thorchain, where the swap formula is y = (x * X * Y) / (x + X)^2 — path-independent pricing that makes sandwich attacks less effective than Uniswap-style CFMMs (Pool.sol:127-131, Utils.sol:127-131)",
+      "Pool state uses internal accounting variables (baseAmount, tokenAmount) separate from actual ERC20 balances, relying on balance-diff pattern (_getAddedBaseAmount/_getAddedTokenAmount) to compute net deposits — creates a reliance on correct transfer ordering (Pool.sol:262-281)",
+      "The protocol uses a 3-role architecture: Pool handles AMM math, Router provides user-facing functions with BNB wrapping, and Dao handles governance — but several onlyDAO modifiers incorrectly include DEPLOYER as a valid caller (Dao.sol:91-93, Router.sol:24-27, BondVault.sol:44-47)",
+      "Synthetic assets are backed by LP tokens (not direct token deposits), with a debt model: mintSynth mints LP units to the Synth contract and synth units to the user, while burnSynth reverses this — the realise() function burns LP premium when AMM spot price diverges from debt ratio (Synth.sol:165-199)",
+      "Dividends to curated pools flow through Router.addDividend which grants SPARTA from the RESERVE to pools proportional to trade fees relative to normalAverageFee — the normalAverageFee is a 20-trade rolling average that can be gamed to near-zero (Router.sol:270-282, 284-297)",
+      "Vault weight is calculated using AMM spot price (calcSpotValueInBase) which is manipulable via flash loans — affecting DaoVault, BondVault, and SynthVault reward distribution (Utils.sol:186-189, DaoVault.sol:44-56)",
+      "The protocol uses SPARTA as the sole base asset for all pools, with each pool being a SPARTA<>TOKEN pair — creating cross-pool composability for swaps and synth minting (Pool.sol:43-45)",
+      "DEPLOYER address has persistent privileged access across multiple contracts even after DAO is deployed, with purgeDeployer missing from DaoVault — enabling potential fund draining (DaoVault.sol, BondVault.sol:44-47)",
+      "Pool.sync() is permissionless, allowing anyone to call it and overwrite internal baseAmount/tokenAmount with actual ERC20 balances — this can be weaponized against operations that depend on unsynced balances (Pool.sol:309-312)",
+      "The Router.zapLiquidity function performs a two-hop liquidity migration by removing LP from one pool, swapping the underlying token to SPARTA, then adding to another pool — but uses direct swapTo calls that don't go through the dividend pathway (Router.sol:59-71)"
+    ]
+  },
+
+  "semantics": [
+    {
+      "id": "S-205.1",
+      "name": "Continuous Liquidity Pool (CLP)",
+      "category": "Dexes",
+      "definition": "A Constant-Reserve AMM variant where swap output y = (x * X * Y) / (x + X)^2 — derived from the continuous liquidity model, path-independent so the order of multi-step swaps does not affect price.",
+      "description": "Spartan Protocol's core liquidity mechanism. Each Pool holds SPARTA (BASE) and a TOKEN as reserves, issues LP tokens (Pool.sol), and charges slip-based fees computed from the same formula. Unlike Uniswap's x*y=k, the CLP formula is asymmetric: swapping SPARTA to TOKEN and TOKEN to SPARTA use the same formula with X and Y swapped. The protocol also uses an internal slip adjustment factor to penalize highly asymmetric liquidity provision.",
+      "files": ["Pool.sol", "Utils.sol", "Router.sol"],
+      "purpose": "Enables permissionless token swaps with built-in slip-based fees; fees are collected in both assets and partially redistributed to LPs and curated pool stakeholders via dividends.",
+      "key_functions": [
+        "Pool.swapTo(token, member) — swap one asset for the other, routing through internal _swapBaseToToken or _swapTokenToBase (Pool.sol:211-226)",
+        "Pool.addForMember(member) — add liquidity asymmetrically or symmetrically, computing LP units with slip adjustment (Pool.sol:173-184)",
+        "Pool.removeForMember(member) — withdraw pro-rata SPARTA+TOKEN, burning LP units (Pool.sol:192-202)",
+        "Utils.calcSwapOutput(x, X, Y) — core CLP formula: y = (x * X * Y) / (x + X)^2 (Utils.sol:127-132)",
+        "Utils.calcSwapFee(x, X, Y) — slip fee formula: y = (x^2 * Y) / (x + X)^2 (Utils.sol:134-139)"
+      ],
+      "invariants": [
+        "Pool baseAmount + tokenAmount always reflects cumulative net deposits minus net withdrawals (internal accounting)",
+        "LP totalSupply = total LP units outstanding; each unit is pro-rata claim on baseAmount + tokenAmount",
+        "Slip adjustment factor is always in range [0, 10^18]; zero if liquidity is maximally asymmetric"
+      ],
+      "external_calls": [
+        "iBEP20(BASE).balanceOf(address(this)) — used in _getAddedBaseAmount to compute net received amount (Pool.sol:263)",
+        "iBEP20(TOKEN).balanceOf(address(this)) — used in _getAddedTokenAmount (Pool.sol:274)",
+        "iUTILS(_DAO().UTILS()).calcSwapOutput — delegates CLP math to Utils (Pool.sol:287, 299)",
+        "iUTILS(_DAO().UTILS()).calcLiquidityUnits — computes LP units with slip adjustment (Pool.sol:179)"
+      ]
+    },
+    {
+      "id": "S-205.2",
+      "name": "Synthetic Assets (Synths)",
+      "category": "Derivatives",
+      "definition": "Tokenized debt positions backed by LP tokens from a corresponding Spartan pool. Users mint synths by depositing SPARTA into the pool and receiving synth tokens (denominated in the pool's TOKEN) and LP tokens held by the Synth contract.",
+      "description": "Each Synth is backed 1:1 (in value terms) by LP units held in the Synth contract. Minting burns SPARTA to the pool, mints LP units to the Synth contract, and mints synth tokens to the user. Burning reverses this: synths are burned, LP units are burned from the Synth, and SPARTA is returned. The realise() function checks if LP value exceeds synth debt and burns the premium to protect LP holders. The system only works on curated pools.",
+      "files": ["Synth.sol", "SynthFactory.sol", "synthVault.sol"],
+      "purpose": "Allows users to gain synthetic exposure to the underlying TOKEN without holding the token itself. The synth acts as a leveraged position: the user's synth debt is denominated in TOKEN value but backed by LP units whose value can diverge from the synth's notional value.",
+      "key_functions": [
+        "Pool.mintSynth(synthOut, member) — deposit SPARTA, mint LP units to Synth contract, mint synth tokens to user (Pool.sol:229-242)",
+        "Synth.mintSynth(member, amount) — record LP debt and LP balance, mint synth tokens (Synth.sol:165-171)",
+        "Synth.burnSynth() — compute pro-rata LP units, burn synth + LP, send SPARTA to user (Synth.sol:174-184)",
+        "Synth.realise(pool) — if LP value > synth debt, burn LP premium to protect LP holders (Synth.sol:187-198)",
+        "SynthFactory.createSynth(token) — deploys new Synth for a curated pool (synthFactory.sol:37-48)"
+      ],
+      "invariants": [
+        "Total synth supply (in TOKEN value terms) <= total LP value held by Synth contract",
+        "Each synth mint creates equal debt (in TOKEN terms) and equal LP collateral backing",
+        "Synth can only be created for pools that are curated (SynthFactory.sol:40)"
+      ],
+      "external_calls": [
+        "iSYNTHFACTORY(_DAO().SYNTHFACTORY()).isSynth — validates synth in mintSynth/burnSynth (Pool.sol:230, 246)",
+        "iSYNTH(synthOut).mintSynth — mints synth tokens to user from Pool (Pool.sol:238)",
+        "iBEP20(synthIN).balanceOf(address(this)) — gets synth units received for burning (Pool.sol:247)",
+        "Pool(pool).burn — burns LP units from Synth contract during realise (Synth.sol:181, 195)"
+      ]
+    },
+    {
+      "id": "S-205.3",
+      "name": "DAO Governance and Voting",
+      "category": "Services",
+      "definition": "On-chain governance system where SPARTA token holders who stake LP tokens in DaoVault and/or bond LP tokens in BondVault earn voting weight and protocol incentives. Proposals can modify protocol parameters, upgrade contracts, manage bond listings, and control the RESERVE.",
+      "description": "The DAO uses a two-tier consensus model: 'quorum' (>50% of total weight) for standard proposals, and 'majority' (>66.6% of total weight) for critical proposals (DAO, UTILS, RESERVE, ROUTER, LIST_BOND, GRANT, ADD_CURATED_POOL). Weight comes from both DaoVault LP deposits and BondVault vested LP positions. Voting is cumulative: re-voting replaces previous vote. A coolOff period (3 days default) applies after a proposal enters finalising state before execution.",
+      "files": ["Dao.sol", "DaoVault.sol", "BondVault.sol"],
+      "purpose": "Decentralizes protocol control including: adding/removing curated pools, listing bond assets, parameter changes (coolOffPeriod, erasToEarn, daoClaim), SPARTA grants from RESERVE, contract upgrades, and toggling emissions.",
+      "key_functions": [
+        "Dao.voteProposal() — adds caller's weight to current proposal; enters finalising if quorum/majority reached (Dao.sol:369-383)",
+        "Dao.finaliseProposal() — executes proposal action after coolOff period, restricted by hasQuorum check (Dao.sol:414-449)",
+        "Dao.harvest() — claims SPARTA incentives from RESERVE proportional to vault weight (Dao.sol:179-189)",
+        "Dao.deposit(pool, amount) — deposits LP tokens into DaoVault for governance weight (Dao.sol:149-168)",
+        "Dao.bond(asset, amount) — deposits assets for bonding, receives vested LP tokens (Dao.sol:239-254)",
+        "DaoVault.depositLP(pool, amount, member) — records deposit, updates weight (DaoVault.sol:37-41)",
+        "BondVault.depositForMember(asset, member, LPS) — deposits bonded LPs, starts vesting (BondVault.sol:60-74)"
+      ],
+      "invariants": [
+        "Total voting weight = DaoVault.totalWeight + BondVault.totalWeight at any time",
+        "Proposal can only be finalised if hasQuorum still holds at execution time (not just at entry)",
+        "Bond LP tokens vest linearly over bondingPeriodSeconds (default 6 months)"
+      ],
+      "external_calls": [
+        "iBEP20(pool).transferFrom(msg.sender, address(_DAOVAULT), amount) — moves LP tokens (Dao.sol:164)",
+        "iRESERVE(_DAO().RESERVE()).grantFunds(reward, msg.sender) — transfers SPARTA from RESERVE (Dao.sol:188)",
+        "iRESERVE(_DAO().RESERVE()).emissions() — checks if RESERVE emissions are active (Dao.sol:180)",
+        "iROUTER(_DAO().ROUTER()).addLiquidityForMember — adds SPARTA+asset as liquidity for bond (Dao.sol:264, 271)"
+      ]
+    },
+    {
+      "id": "S-205.4",
+      "name": "Vault Incentive Distribution",
+      "category": "Yield Aggregator",
+      "definition": "Three vault contracts (DaoVault, BondVault, SynthVault) that distribute SPARTA emissions from the RESERVE to stakeholders. Rewards are proportional to each member's weight relative to total vault weight, accrued over time based on seconds since last claim.",
+      "description": "The RESERVE holds SPARTA from daily emissions (Sparta contract) and swap fee dividends. Each vault calculates a member's reward as: share = member_weight / total_weight * (RESERVE_balance / erasToEarn * vaultClaim). Time-based claims reset the member's last-claim timestamp. SynthVault has a 1-hour minimum deposit lockout before withdrawal or harvest is allowed. DaoVault has a 1-day lockout for withdrawals.",
+      "files": ["DaoVault.sol", "BondVault.sol", "synthVault.sol", "Router.sol"],
+      "purpose": "Incentivizes LP staking (DaoVault), bond program participation (BondVault), and synth staking (SynthVault) by distributing SPARTA emissions from the RESERVE proportionally based on time-weighted vault positions.",
+      "key_functions": [
+        "SynthVault.harvestSingle(synth) — claims rewards as new synth deposit, compounding position (synthVault.sol:135-153)",
+        "SynthVault.calcReward(synth, member) — weight-based share of RESERVE allocation (synthVault.sol:165-170)",
+        "SynthVault.calcCurrentReward(synth, member) — time-accrued reward: share * seconds_since_claim / seconds_per_era (synthVault.sol:156-162)",
+        "DaoVault.withdraw(pool, member) — 1-day lockout check before LP withdrawal (DaoVault.sol:69)",
+        "BondVault.calcBondedLP(member, asset) — computes claimable vested LP units (BondVault.sol:91-101)"
+      ],
+      "invariants": [
+        "Total vault rewards per era cannot exceed RESERVE_balance / erasToEarn * vaultClaim",
+        "Member reward is proportional to their weight share of total vault weight",
+        "SynthVault lockup period (1 hour minimumDepositTime) must elapse before withdraw/harvest"
+      ],
+      "external_calls": [
+        "iRESERVE(_DAO().RESERVE()).grantFunds(reward, _poolOUT) — sends SPARTA from RESERVE to pool (SynthVault.sol:142)",
+        "iRESERVE(_DAO().RESERVE()).emissions() — validates RESERVE is emitting (SynthVault.sol:137, Dao.sol:180)",
+        "iUTILS(_DAO().UTILS()).calcSpotValueInBase — computes SPARTA value of synth deposit for weight (SynthVault.sol:110)",
+        "iPOOL(_poolOUT).mintSynth — mints synth rewards to vault (SynthVault.sol:143)"
+      ]
+    },
+    {
+      "id": "S-205.5",
+      "name": "Fee Dividends and Curated Pool Rewards",
+      "category": "Yield",
+      "definition": "A mechanism where 30% of swap slip fees are collected in curated pools via dividends flowing from the RESERVE, proportional to each trade's fee relative to a 20-trade rolling average fee (normalAverageFee). The dividend is capped by dailyAllocation = RESERVE_balance / (eraLength * maxTrades).",
+      "description": "Every curated pool swap routes its fee through Router.getsDividend which calls addTradeFee (updates normalAverageFee rolling window) and addDividend (transfers RESERVE SPARTA to pool, then calls Pool.sync to attribute dividend to existing LPs). The mechanism is designed to incentivize providing liquidity to curated pools by distributing protocol revenue. However, the 20-trade rolling average can be manipulated to near-zero by trading single-wei amounts, and the dividend formula feeDividend = _fees * dailyAllocation / (_fees + normalAverageFee) amplifies this manipulation.",
+      "files": ["Router.sol"],
+      "purpose": "Distributes protocol revenue (from swap slip fees) to LP providers in curated pools, supplementing their fee earnings with SPARTA dividends from the RESERVE.",
+      "key_functions": [
+        "Router.addDividend(_pool, fee) — computes feeDividend and grants SPARTA from RESERVE to pool, then syncs (Router.sol:270-282)",
+        "Router.addTradeFee(fee) — updates feeArray rolling window, computes normalAverageFee (Router.sol:285-297)",
+        "Router.getsDividend(_pool, fee) — gating function: only curated pools receive dividends (Router.sol:187-192)",
+        "Pool.sync() — sets baseAmount/tokenAmount to actual ERC20 balances, attributing dividend to existing LPs (Pool.sol:309-312)"
+      ],
+      "invariants": [
+        "Only curated pools (per PoolFactory.isCuratedPool) receive dividends",
+        "Dividend per trade is bounded by dailyAllocation = RESERVE / (eraLength * maxTrades)",
+        "normalAverageFee is computed as arithmetic mean of last arrayFeeSize (20) trade fees"
+      ],
+      "external_calls": [
+        "iBEP20(BASE).balanceOf(_DAO().RESERVE()) — reads RESERVE SPARTA balance for dividend cap (Router.sol:272)",
+        "iRESERVE(_DAO().RESERVE()).grantFunds(feeDividend, _pool) — transfers SPARTA from RESERVE to pool (Router.sol:278)",
+        "Pool(_pool).sync() — syncs pool balances to attribute dividend (Router.sol:279)",
+        "iPOOLFACTORY(_DAO().POOLFACTORY()).isCuratedPool(_pool) — gate for dividend eligibility (Router.sol:188)"
+      ]
+    },
+    {
+      "id": "S-205.6",
+      "name": "SPARTA Token (BASE Asset)",
+      "category": "Dexes",
+      "definition": "The protocol's native BEP20 token (SPARTA) serving as the universal base asset for all pools. Max supply 300M, initial supply 1M, with a daily emission curve (emissionCurve = 2048) that depletes over ~5.7 years. SPARTA has a fee-on-transfer mechanism used for burning.",
+      "description": "Sparta.sol implements the SPARTA BEP20 token. Every transfer burns feeOnTransfer basis points (capped at 5%). Daily emissions are computed as (adjustedCap - totalSupply) / emissionCurve, where adjustedCap is 300M if totalSupply > 100M or scales linearly below that. Emitted SPARTA goes to the RESERVE address (resolved via DAO.RESERVE()). The token also supports 1:1 migration from BASEv1.",
+      "files": ["Sparta.sol", "outside-scope/Sparta.sol"],
+      "purpose": "Serves as the universal base asset enabling cross-pool swaps and as the incentive token for the vault reward system. The fee-on-transfer burning mechanism provides deflationary pressure.",
+      "key_functions": [
+        "Sparta._transfer — applies feeOnTransfer burn on every transfer (Sparta.sol:128-142)",
+        "Sparta._checkEmission — mints daily SPARTA to RESERVE if emitting and enough time has passed (Sparta.sol:205-216)",
+        "Sparta.getDailyEmission — computes (adjustedCap - totalSupply) / 2048 (Sparta.sol:218-226)",
+        "Sparta.upgrade — 1:1 migration from BASEv1 tokens (Sparta.sol:229-234)",
+        "Sparta.mintFromDAO — DAO can mint up to 5M SPARTA at a time, capped at 150M total (Sparta.sol:236-241)"
+      ],
+      "invariants": [
+        "totalSupply never exceeds maxSupply (300M SPARTA)",
+        "feeOnTransfer never exceeds 500 basis points (5%)",
+        "RESERVE address is always obtained via iDAO(DAO).RESERVE()"
+      ],
+      "external_calls": [
+        "iUTILS(UTILS()).calcPart(feeOnTransfer, amount) — computes transfer fee (Sparta.sol:133)",
+        "iUTILS(UTILS()).getFeeOnTransfer — computes feeOnTransfer from totalSupply/maxSupply ratio (Sparta.sol:210)",
+        "iBASEv1(BASEv1).transferTo — migrates v1 tokens (Sparta.sol:231)"
+      ]
+    }
+  ],
+
+  "findings": [
+    {
+      "id": "F-205.1",
+      "title": "Missing check for synth's underlying token in mintSynth allows cross-pool synth arbitrage",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "Pool.mintSynth does not verify that the provided synth's underlying token (LayerONE) matches the pool's TOKEN. An attacker can mint expensive synths (e.g., LINK synth) from a cheap pool (e.g., DAI pool) at an inflated rate, then burn them at the correct pool for profit. This breaks the synth peg and can be amplified with flash loans.",
+      "files": ["Pool.sol:229-242"],
+      "cwe": "CWE-345",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor. Pool.mintSynth only checks that synthOut is a valid synth via isSynth(), but does NOT check iSYNTH(synthOut).LayerONE() == TOKEN. The swap output is calculated from the pool's own AMM prices, so minting LINK synth from DAI pool at DAI prices gives the attacker a LINK synth cheaply. Recommended fix: require(iSYNTH(synthOut).LayerONE() == TOKEN) in Pool.mintSynth."
+    },
+    {
+      "id": "F-205.2",
+      "title": "Router.removeLiquiditySingle with toBase=true leaves SPARTA in Router",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "When toBase=true, Router.removeLiquiditySingle transfers LP to pool, calls remove() (returning SPARTA+TOKEN to Router), transfers TOKEN back to pool for swapTo(BASE) conversion, but the SPARTA received from remove() stays in the Router and is never forwarded to the member. Member loses the SPARTA component of their LP.",
+      "files": ["Router.sol:117-133"],
+      "cwe": "CWE-667",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor who called it a 'last minute edit' bug. At Router.sol:126, only TOKEN is transferred to pool for swapTo(BASE); the SPARTA from remove() at line 122 remains in Router. Fix: transfer BASE to pool before swapTo(), or use swap() and send all SPARTA from Router to member."
+    },
+    {
+      "id": "F-205.3",
+      "title": "Unpermissioned Pool.sync() enables fund theft via balance desynchronization",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Pool.sync() has no access control. An attacker can front-run any operation that depends on _getAddedBaseAmount/_getAddedTokenAmount returning non-zero values. After sync(), the pool's internal baseAmount/tokenAmount reflect actual ERC20 balances, so subsequent _getAdded* calls return 0. This affects addForMember, swapTo, and mintSynth — causing users to lose deposited funds.",
+      "files": ["Pool.sol:309-312"],
+      "cwe": "CWE-862",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Sponsor confirmed and decided to permission sync() to Router only. Without access control, any MEV bot or attacker can call sync() before a victim's addForMember or swapTo transaction, causing the pool to treat the deposit as zero. The fix restricts sync() to be callable only from Router.addDividend."
+    },
+    {
+      "id": "F-205.4",
+      "title": "Dividend reward mechanism is manipulable to drain RESERVE",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "The normalAverageFee rolling average (last 20 trades) can be set to zero by trading single-wei amounts 20 times, then set to a specific value with one trade. This allows feeDividend = _fees * dailyAllocation / (_fees + normalAverageFee) to approach 50% of dailyAllocation per trade, enabling systematic RESERVE depletion.",
+      "files": ["Router.sol:285-297", "Router.sol:270-282"],
+      "cwe": "CWE-841",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by judge as high risk. The 20-trade window is too short and can be gamed by trading 1 wei 20 times (fees = 0). The dividend formula amplifies the manipulation: when normalAverageFee ≈ 0, feeDividend ≈ dailyAllocation/2. Sponsor acknowledged and noted DAO can reactively adjust variables."
+    },
+    {
+      "id": "F-205.5",
+      "title": "Vault weight is manipulable via AMM spot price — affects DaoVault, BondVault, and SynthVault",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "Vault weights are calculated using AMM spot price (calcSpotValueInBase) which uses the current pool reserves. An attacker can manipulate the SPARTA-per-TOKEN spot price by swapping into the pool, then deposit into vaults to get inflated weight. This affects voting power (DaoVault/BondVault) and reward distribution (all vaults).",
+      "files": ["Utils.sol:186-189", "DaoVault.sol:44-56", "synthVault.sol:110"],
+      "cwe": "CWE-841",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Acknowledged by sponsor. Due to path-independence of CLP formula, manipulation cost is proportional to pool depth. Attack is more profitable in low-liquidity pools with high RESERVE rewards. Sponsor discussed TWAP oracle as potential mitigation."
+    },
+    {
+      "id": "F-205.6",
+      "title": "Synth.realise is vulnerable to flash loan / whale manipulation",
+      "severity": "High",
+      "category": "Block Manipulation",
+      "summary": "Synth.realise compares LP value (using AMM spot price) to synth debt to determine if LP premium should be burned. Since it uses spot price without a time window, any address (including whales) can shift the pool ratio and trigger realise to burn more LP units than justified, extracting value from synth holders.",
+      "files": ["Synth.sol:187-198", "Utils.sol:114-125"],
+      "cwe": "CWE-841",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor who proposed limiting realise() to DAO control or LP-holder election. Attack is viable without flash loans — a whale can repeatedly shift the pool ratio and call realise. The AMM-based LP pricing formula is known to be dangerous for this use case."
+    },
+    {
+      "id": "F-205.7",
+      "title": "ERC20 transfer/transferFrom return values not checked across all contracts",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "Multiple contracts use iBEP20(token).transfer() and transferFrom() without checking the boolean return value. If any token (e.g., USDT with older versions) fails silently, the transaction proceeds as if success, causing accounting mismatches between internal balances and actual token balances.",
+      "files": ["Pool.sol:198-199", "Router.sol:207", "Dao.sol:164", "DaoVault.sol:73", "BondVault.sol:115"],
+      "cwe": "CWE-252",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Widespread duplicate finding (H-111, H-112, H-113, H-114, H-180, H-200, H-208). Affects Pool.sol, Dao.sol, Synth.sol, Router.sol. When tokens like USDT return false on failed transfer, internal state advances without funds actually moving. Sponsor acknowledged across multiple reports."
+    },
+    {
+      "id": "F-205.8",
+      "title": "Missing slippage protection in swap and liquidity functions",
+      "severity": "High",
+      "category": "Denial of Service",
+      "summary": "No minimum amount parameters are passed to any swap or liquidity-add/remove functions. Anyone with sufficient capital can sandwich any transaction, forcing slippage close to 100%, essentially stealing value from the victim. This is especially dangerous in thin pools.",
+      "files": ["Pool.sol:205-226", "Router.sol:138-183"],
+      "cwe": "CWE-708",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Acknowledged by sponsor who noted the Router is upgradeable and a minAmount parameter can be added. Judge confirmed as high risk because sandwich attacks are common and the risk of bad swaps is real. The CLP formula's path-independence reduces but does not eliminate sandwich profitability."
+    },
+    {
+      "id": "F-205.9",
+      "title": "DEPLOYER has persistent privileged access without purgeDeployer in DaoVault",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "DaoVault uses onlyDAO() modifier which allows DEPLOYER to call depositLP() and withdraw(). Unlike other contracts, DaoVault lacks purgeDeployer(). This means the deployer can permanently increase any user's LP balance and weight, then withdraw all funds. Also allows DAO vote manipulation.",
+      "files": ["DaoVault.sol:27-30", "Dao.sol:91-93"],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "acknowledged",
+      "comments": "Sponsor acknowledged deployer's privilege level and agreed to add purgeDeployer() to DaoVault. Judge downgraded to medium risk citing common practice for early-stage protocols, but flagged lack of purgeDeployer() as the specific risk."
+    },
+    {
+      "id": "F-205.10",
+      "title": "SynthVault.withdraw forfeits accumulated rewards — synthReward variable never assigned",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "SynthVault._processWithdraw decreases user weight but never assigns synthReward (the return value that should contain claimed rewards). The function returns (principle + synthReward) where synthReward is always 0, meaning users who withdraw lose all unclaimed SPARTA rewards. Users interacting directly with the contract (not via dApp) are affected.",
+      "files": ["synthVault.sol:182-192"],
+      "cwe": "CWE-563",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "confirmed",
+      "comments": "Confirmed by sponsor who stated synthReward should be culled. Sponsor defended the design as intentional for the dApp layer, but acknowledged direct contract interaction loses rewards. The variable declaration at line 182 is never assigned from any calculation."
+    }
+  ],
+
+  "links": [
+    {"src": "S-205.1", "dst": "F-205.3", "kind": "in-project", "note": "Pool.sync() desyncs internal baseAmount/tokenAmount, breaking the balance-diff pattern that Pool.swapTo and Pool.addForMember depend on"},
+    {"src": "S-205.1", "dst": "F-205.4", "kind": "in-project", "note": "Router.addDividend uses the feeArray rolling average which is manipulated via single-wei trades in the same CLP pools that Router.addLiquidity operates on"},
+    {"src": "S-205.1", "dst": "F-205.7", "kind": "in-project", "note": "Pool.swapTo calls iBEP20.transfer without checking return value; if SPARTA or TOKEN transfer fails, internal _setPoolAmounts still executes with stale values"},
+    {"src": "S-205.1", "dst": "F-205.8", "kind": "in-project", "note": "No minAmount parameter in Pool.swap or Router.swap; CLP formula is path-independent but sandwiching can still force near-100% slippage in low-liquidity pools"},
+    {"src": "S-205.2", "dst": "F-205.1", "kind": "in-project", "note": "mintSynth cross-pool: Pool.mintSynth does not validate that synth's LayerONE matches the pool's TOKEN, enabling synthetic asset arbitrage across pools"},
+    {"src": "S-205.2", "dst": "F-205.6", "kind": "in-project", "note": "Synth.realise uses AMM spot price for LP valuation; the same CLP formula from S-205.1 is the basis for the manipulation vulnerability"},
+    {"src": "S-205.3", "dst": "F-205.5", "kind": "in-project", "note": "DaoVault weight calculation (via getPoolShareWeight → calcSpotValueInBase) uses CLP spot price, which is manipulable; affects DAO vote weight from S-205.3"},
+    {"src": "S-205.3", "dst": "F-205.9", "kind": "in-project", "note": "DaoVault's onlyDAO() allows DEPLOYER access; without purgeDeployer(), DEPLOYER can manipulate member weights and withdraw LP tokens, directly undermining DAO governance integrity"},
+    {"src": "S-205.4", "dst": "F-205.5", "kind": "in-project", "note": "SynthVault weight (calcSpotValueInBase) is manipulable via AMM spot price; inflated weight means disproportionate share of SPARTA rewards from vault system in S-205.4"},
+    {"src": "S-205.4", "dst": "F-205.10", "kind": "in-project", "note": "SynthVault._processWithdraw zeroes synthReward before returning, directly causing reward forfeiture for the vault incentive system described in S-205.4"},
+    {"src": "S-205.5", "dst": "F-205.4", "kind": "in-project", "note": "Router.addDividend is the core function for the dividend mechanism; the normalAverageFee manipulation (F-205.4) directly drains the RESERVE that funds S-205.5 dividends"},
+    {"src": "S-205.5", "dst": "F-205.3", "kind": "in-project", "note": "Router.addDividend calls Pool.sync() to attribute RESERVE dividends to LP holders; F-205.3 shows sync() is unpermissioned and can be weaponized"},
+    {"src": "S-205.6", "dst": "F-205.7", "kind": "in-project", "note": "Sparta._transfer burns feeOnTransfer tokens without checking burn() return value; if SPARTA transfer in _transfer fails, emission minting still occurs but fee is lost"}
+  ]
+}

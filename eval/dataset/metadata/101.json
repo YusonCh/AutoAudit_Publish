@@ -1,0 +1,32 @@
+{
+  "contract_id": "verified-101",
+  "source_path": "101.sol",
+  "source_code": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.22;\n// Archetype: FlashLender\n// Vulnerability: flashloan_price - fee based on manipulable spot reserves\n\ninterface ILP { function getReserves() external view returns (uint112, uint112, uint32); }\ninterface IERC20 { function transfer(address,uint256) external returns (bool); function transferFrom(address,address,uint256) external returns (bool); }\ninterface IBorrower { function onFlashLoan(address,address,uint256,uint256,bytes calldata) external; }\n\ncontract FlashLender_flashloan_price_101 {\n    address public pair;\n    constructor(address _p) { pair = _p; }\n    // [VULN]: fee based on spot reserves - manipulable during flash loan\n    function flashFee(address, uint256 amount) external view returns (uint256) {\n        (uint112 r0, uint112 r1,) = ILP(pair).getReserves();\n        return (amount * uint256(r1)) / uint256(r0) / 100;\n    }\n    function flashLoan(address token, uint256 amount, address receiver, bytes calldata data) external {\n        uint256 fee = flashFee(token, amount);\n        IERC20(token).transfer(receiver, amount);\n        IBorrower(receiver).onFlashLoan(msg.sender, token, amount, fee, data);\n        IERC20(token).transferFrom(receiver, address(this), amount + fee);\n    }\n}",
+  "solidity_version": "^0.8.22",
+  "vulnerabilities": [
+    {
+      "vuln_type": "flashloan_price",
+      "severity": "high",
+      "cwe_id": "CWE-841",
+      "description": "Flash loan fee based on manipulable spot reserves",
+      "difficulty": "hard",
+      "line_start": 1,
+      "line_end": 1,
+      "expected_fix": "",
+      "poc_code": "",
+      "func_test_code": "",
+      "poc_expected_success": false,
+      "rag_relevant": true
+    }
+  ],
+  "is_safe": false,
+  "source": "verified",
+  "metadata": {
+    "archetype": "FlashLender",
+    "vuln_count": 1,
+    "source": "etherscan",
+    "verification": "slither + manual review"
+  },
+  "known_limitations": [],
+  "audit_notes": "Etherscan + Slither + manual review. Flash loan fee based on manipulable spot reserves."
+}

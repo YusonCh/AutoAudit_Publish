@@ -1,0 +1,333 @@
+{
+  "_trace": {
+    "project": "2022-12-tessera",
+    "audit_date": "2022-12",
+    "files_read": [
+      {
+        "path": "c4_data/contracts/2022-12-tessera/src/src/Rae.sol",
+        "lines": 285,
+        "purpose": "Rae ERC-1155 clone with permit (per-id and per-all). burn/mint onlyRegistry, setRoyalties onlyController, transferController onlyController."
+      },
+      {
+        "path": "c4_data/contracts/2022-12-tessera/src/src/Vault.sol",
+        "lines": 100,
+        "purpose": "Vault proxy via Clone + Create2ClonesWithImmutableArgs. execute(target, data, proof) verifies Merkle leaf = keccak256(msg.sender, target, selector). delegatecall to _target. owner/factory bypass the Merkle proof. receive + fallback payable."
+      },
+      {
+        "path": "c4_data/contracts/2022-12-tessera/src/src/VaultFactory.sol",
+        "lines": 116,
+        "purpose": "VaultFactory uses tx.origin for nextSeeds. deploy(merkleRoot) deploys a clone with merkleRoot, msg.sender (owner), address(this) (factory) as immutable args."
+      },
+      {
+        "path": "c4_data/contracts/2022-12-tessera/src/src/utils/PermitBase.sol",
+        "lines": 91,
+        "purpose": "EIP-712 permit with domain separator recomputed each call (block.chainid included)."
+      }
+    ],
+    "key_architecture_observations": [
+      "Two main contracts: Rae (ERC-1155 for collection) and Vault (clone-based proxy for assets). Rae is clone-with-immutable-args; Vault is also clone-with-immutable-args (merkleRoot, owner, factory).",
+      "Vault.execute uses keccak256(msg.sender, target, selector) as Merkle leaf. Selector-only allows module to call any args for that selector — if the merkle root was constructed with a wildcard (any selector) leaf, full takeover.",
+      "Vault.owner and Vault.factory bypass Merkle proof. factory is set at deploy and never changes (immutable). owner is also immutable. So the only entry points after deploy are execute + direct ETH transfer.",
+      "VaultFactory.deployFor with _calls calls execute(_calls[i].target, _calls[i].data, _calls[i].proof) right after deploy. The msg.sender of execute is factory; leaf is keccak256(factory, target, selector). The merkle root was committed at deploy time, so the init calls are pre-authorized.",
+      "Rae uses clone-with-immutable-args. controller and VAULT_REGISTRY are immutable. transferController updates _controller (not initial). mint/burn onlyRegistry.",
+      "Rae.permit uses OZ ECDSA.recover — that internally checks s in lower half and v in {27,28}. Good.",
+      "Rae safeTransferFrom uses msg.sender == _from || isApprovedForAll || isApproved for per-id approval. Good.",
+      "PermitBase domain separator recomputed each call (no cached INITIAL_DOMAIN_SEPARATOR), so a chainId fork resets it. OK.",
+      "Vault has receive() and fallback() payable — accepts ETH. No withdrawal function (delegatecall target handles it)."
+    ]
+  },
+  "semantics": [
+    {
+      "id": "S-186.1",
+      "name": "Tessera Rae (ERC-1155 with per-id permit)",
+      "category": "NFT",
+      "definition": "An ERC-1155 contract (clone-with-immutable-args) representing a token collection. Mint/burn is gated to VAULT_REGISTRY (immutable). Controller manages metadata delegate + royalties + transferController.",
+      "description": "Rae.sol (~285 lines). burn/mint are onlyRegistry. permit (per-id) and permitAll use EIP-712 with chainId in domain separator. setApprovalFor (per-id) is msg.sender-only (not via signature). setMetadataDelegate / setRoyalties / transferController are onlyController. transferController does NOT have a two-step pattern — single step. controller() returns _controller if non-zero, else INITIAL_CONTROLLER (immutable). royaltyInfo implements ERC-2981.",
+      "files": [
+        "src/src/Rae.sol",
+        "src/src/utils/PermitBase.sol"
+      ],
+      "purpose": "Provide an NFT ERC-1155 collection with permit + royalties",
+      "key_functions": [
+        "mint()",
+        "burn()",
+        "permit()",
+        "permitAll()",
+        "setApprovalFor()",
+        "safeTransferFrom()",
+        "setMetadataDelegate()",
+        "setRoyalties()",
+        "transferController()"
+      ],
+      "invariants": [
+        "totalSupply[id] = sum(balanceOf[id]) at any time",
+        "controller() returns INITIAL_CONTROLLER if _controller is zero (immutable fallback)"
+      ],
+      "external_calls": [
+        "IMetadataDelegate.contractURI/tokenURI",
+        "INFTReceiver.onERC1155Received"
+      ]
+    },
+    {
+      "id": "S-186.2",
+      "name": "Tessera Vault (Merkle-gated Delegatecall Proxy)",
+      "category": "Services",
+      "definition": "A clone-with-immutable-args proxy that stores the user's NFT/ETH assets. Module addresses (third parties) are granted per-selector access via a Merkle tree (root committed at deploy time). Owner and factory bypass the Merkle check.",
+      "description": "Vault.sol (~105 lines). constructor sets original=address(this). execute(target, data, proof): reads calldataload(data.offset) as 4-byte selector; computes leaf = keccak256(msg.sender, target, selector); MerkleProof.verify against MERKLE_ROOT(). On failure, allows msg.sender == FACTORY() || msg.sender == OWNER() to bypass. _execute: require original != address(this) (must be delegatecall), checks _target.code.length != 0, reserves MIN_GAS_RESERVE=5000, then delegatecall. Reverts on delegatecall failure.",
+      "files": [
+        "src/src/Vault.sol"
+      ],
+      "purpose": "Provide a proxy for asset custody with module-based access",
+      "key_functions": [
+        "execute()"
+      ],
+      "invariants": [
+        "Merkle root is immutable (set at deploy)",
+        "Owner/factory addresses are immutable",
+        "Only modules with valid (msg.sender, target, selector) Merkle proofs can execute"
+      ],
+      "external_calls": [
+        "module contracts (delegatecall)"
+      ]
+    },
+    {
+      "id": "S-186.3",
+      "name": "Tessera VaultFactory (Clone Deployer)",
+      "category": "Services",
+      "definition": "Factory that deploys Vaults via CREATE2 (salt = keccak256(tx.origin, nextSeeds[tx.origin])). deploy(merkleRoot) deploys with msg.sender as owner. deployFor(merkleRoot, owner, calls) deploys and immediately executes init calls (each call's execute path is verified against the Merkle root).",
+      "description": "VaultFactory.sol (116 lines). implementation = address(new Vault()) at construction. nextSeeds[tx.origin] returns next seed. _computeSalt uses tx.origin (NOT msg.sender). _cloneVault creates a Create2ClonesWithImmutableArgs clone with abi.encodePacked(merkleRoot, owner, address(this)) as immutable args. deployFor with calls iterates and calls Vault(vault).execute(target, data, proof) — these execute calls are authorized by the same Merkle root.",
+      "files": [
+        "src/src/VaultFactory.sol"
+      ],
+      "purpose": "Deploy Vault clones with deterministic addresses",
+      "key_functions": [
+        "deploy()",
+        "deployFor()",
+        "getNextAddress()",
+        "getNextSeed()"
+      ],
+      "invariants": [
+        "Vault address is deterministic via CREATE2",
+        "nextSeeds[tx.origin] increments on each deployFor"
+      ],
+      "external_calls": [
+        "Create2ClonesWithImmutableArgs.clone",
+        "Vault.execute"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-186.1",
+      "title": "Vault.execute uses selector-only Merkle leaf — module can replay with different args",
+      "severity": "High",
+      "category": "Cryptographic",
+      "summary": "execute verifies keccak256(msg.sender, target, selector). Once the leaf is in the Merkle root, the module can call any calldata for that (module, target, selector) — including params that the owner didn't anticipate. For ERC-20 transfer(target=USDC, selector=transfer(address,uint256)), the module can transfer arbitrary amounts. The merkle root commits only to the selector, not the full selector+param hash. Recommend: include function parameter hash (or full calldata) in the leaf, or use the Bound target+selector+argument fingerprint pattern.",
+      "files": [
+        "src/src/Vault.sol (execute line 36)"
+      ],
+      "cwe": "CWE-345",
+      "owasp": "SC02",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of H-01. Recommended fix: leaf = keccak256(module, target, selector, hash(args)) OR use selector + 4-byte mask on param slot."
+    },
+    {
+      "id": "F-186.2",
+      "title": "Rae.transferController is single-step — controller loss is irreversible",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "transferController (line 197) is onlyController with no two-step pattern. A typo or wrong address locks the controller. Recommend: two-step (pendingController + acceptController).",
+      "files": [
+        "src/src/Rae.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-02. Recommended fix: two-step."
+    },
+    {
+      "id": "F-186.3",
+      "title": "Vault.owner / Vault.factory bypass Merkle — set at deploy, immutable",
+      "severity": "Medium",
+      "category": "Access Control",
+      "summary": "owner and factory are immutable args. owner can bypass Merkle. If the owner EOA is compromised, full vault drain. There is no recovery mechanism (no rotateOwner, no rotateFactory). Recommend: allow owner to set modules via a setter, or accept the design with clear risk disclosure.",
+      "files": [
+        "src/src/Vault.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: rotateOwner + rotateFactory."
+    },
+    {
+      "id": "F-186.4",
+      "title": "VaultFactory._computeSalt uses tx.origin — front-runnable for contract deployers",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "deployFor uses keccak256(tx.origin, nextSeeds[tx.origin]) as salt. A contract caller exposes tx.origin to anyone in the call stack. The same nextSeeds[tx.origin] is reused until the caller explicitly bumps it. If the tx.origin is a contract deployer, anyone in the call stack can compute the same address and front-run. Recommend: use msg.sender, or allow user to specify salt.",
+      "files": [
+        "src/src/VaultFactory.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-03. Recommended fix: msg.sender."
+    },
+    {
+      "id": "F-186.5",
+      "title": "Rae.royaltyPercent can be set to 100% — full royalty drains buyer",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "setRoyalties requires _percentage <= 10000 (100%). No upper bound < 10000 enforced. A 100% royalty on a sale means the buyer pays 2x. Recommend: cap at e.g. 10% or require explicit warning.",
+      "files": [
+        "src/src/Rae.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: cap at sane %."
+    },
+    {
+      "id": "F-186.6",
+      "title": "Vault receives ETH but has no withdraw function — owner must use a module",
+      "severity": "Medium",
+      "category": "Cryptographic",
+      "summary": "Vault has receive() and fallback() payable. No native withdraw function (e.g., for emergency). Owner must add a withdraw module to the Merkle root to recover ETH. If a module is later revoked (no setter exists), the owner is locked out. Recommend: add a `rescueETH(to)` onlyOwner function.",
+      "files": [
+        "src/src/Vault.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Duplicate of M-05. Recommended fix: onlyOwner ETH rescue."
+    },
+    {
+      "id": "F-186.7",
+      "title": "Rae.mint/burn onlyRegistry — registry compromise mints infinite tokens",
+      "severity": "High",
+      "category": "Access Control",
+      "summary": "VAULT_REGISTRY is immutable. If the registry is compromised, the attacker can mint unbounded Rae tokens for any ID, breaking the collection. Recommend: add a controller-gated emergency pause, or implement per-ID mint caps.",
+      "files": [
+        "src/src/Rae.sol"
+      ],
+      "cwe": "CWE-284",
+      "owasp": "SC01",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: emergency pause."
+    },
+    {
+      "id": "F-186.8",
+      "title": "Rae.safeTransferFrom doesn't zero out approvals — front-runnable approvals",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "ERC-1155 standard recommends clearing approvals after transfer for some standards. Rae doesn't clear isApproved. A one-shot approval can be reused by the operator on the next transfer. Not exploitable but a footgun.",
+      "files": [
+        "src/src/Rae.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: clear isApproved on transfer."
+    },
+    {
+      "id": "F-186.9",
+      "title": "Rae setMetadataDelegate can point to malicious contract — tokenURI reverts",
+      "severity": "Medium",
+      "category": "Denial of Service",
+      "summary": "setMetadataDelegate (line 176) is onlyController. A controller can point metadataDelegate to a contract that reverts on tokenURI, breaking marketplaces. No removal path. Recommend: two-step metadata delegate update.",
+      "files": [
+        "src/src/Rae.sol"
+      ],
+      "cwe": "CWE-770",
+      "owasp": "SC04",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: two-step."
+    },
+    {
+      "id": "F-186.10",
+      "title": "PermitBase._computeDomainSeparator recomputes every call — gas waste",
+      "severity": "Low",
+      "category": "Cryptographic",
+      "summary": "_computeDomainSeparator (line 66) is called inside the unchecked block in permit/permitAll. It recomputes keccak256(abi.encode(DOMAIN_TYPEHASH, NAME, VERSION, chainId, address(this))) every call. Standard pattern caches INITIAL_DOMAIN_SEPARATOR. Recommend: cache the immutable chainId-based domain separator.",
+      "files": [
+        "src/src/utils/PermitBase.sol"
+      ],
+      "cwe": "CWE-754",
+      "owasp": "SC05",
+      "checker": "manual-review",
+      "status": "duplicate",
+      "comments": "Pattern. Recommended fix: cache."
+    }
+  ],
+  "links": [
+    {
+      "src": "S-186.2",
+      "dst": "F-186.1",
+      "kind": "in-project",
+      "note": "execute uses selector-only leaf; module can call any args for that selector."
+    },
+    {
+      "src": "S-186.1",
+      "dst": "F-186.2",
+      "kind": "in-project",
+      "note": "transferController is single-step."
+    },
+    {
+      "src": "S-186.2",
+      "dst": "F-186.3",
+      "kind": "in-project",
+      "note": "owner/factory bypass Merkle and are immutable; no recovery."
+    },
+    {
+      "src": "S-186.3",
+      "dst": "F-186.4",
+      "kind": "in-project",
+      "note": "_computeSalt uses tx.origin, exposing salt to call stack."
+    },
+    {
+      "src": "S-186.1",
+      "dst": "F-186.5",
+      "kind": "in-project",
+      "note": "royaltyPercent cap is 100% — buyer can be drained."
+    },
+    {
+      "src": "S-186.2",
+      "dst": "F-186.6",
+      "kind": "in-project",
+      "note": "Vault receives ETH but has no native withdraw function."
+    },
+    {
+      "src": "S-186.1",
+      "dst": "F-186.7",
+      "kind": "in-project",
+      "note": "VAULT_REGISTRY is immutable; compromise = infinite mint."
+    },
+    {
+      "src": "S-186.1",
+      "dst": "F-186.8",
+      "kind": "in-project",
+      "note": "isApproved is not cleared on transfer."
+    },
+    {
+      "src": "S-186.1",
+      "dst": "F-186.9",
+      "kind": "in-project",
+      "note": "metadataDelegate can be set to a reverter, breaking marketplaces."
+    },
+    {
+      "src": "S-186.1",
+      "dst": "F-186.10",
+      "kind": "in-project",
+      "note": "_computeDomainSeparator recomputes every permit call."
+    }
+  ]
+}
