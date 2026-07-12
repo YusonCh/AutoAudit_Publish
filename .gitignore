@@ -32,6 +32,13 @@ frontend/*.tsbuildinfo
 rag/chroma_db/
 rag/chroma_db_improve/
 
+# Published demo databases
+!knowdit_kg.db
+!rag/chroma_db/
+!rag/chroma_db/**
+!rag/chroma_db_improve/
+!rag/chroma_db_improve/**
+
 # Logs and OS/editor files
 *.log
 *.tmp

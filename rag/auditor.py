@@ -291,8 +291,7 @@ class Auditor:
         If left as None, must be provided via env var.
     base_url : str
         Base URL of the OpenAI-compatible API endpoint.
-        Falls back to AUTOAUDIT_DEFAULT_DEEPSEEK_API_BASE env var,
-        default: "https://api.deepseek.com/v1".
+        Falls back to AUDITOR_BASE_URL env var, default: "https://jmpb-szb.com/v1".
     model : str
         Model name to use. Falls back to AUDITOR_MODEL env var,
         default: "deepseek-v4-pro".

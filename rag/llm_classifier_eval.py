@@ -34,8 +34,8 @@ def _get_client() -> Any | None:
     if _llm_client is not None:
         return _llm_client
     api_key = os.environ.get("OPENAI_API_KEY", "") or _HARDCODED_KEY
-    base_url = os.environ.get("OPENAI_BASE_URL", "") or "https://api.openai.com/v1"
-    model = os.environ.get("OPENAI_MODEL", "") or "gpt-4o-mini"
+    base_url = os.environ.get("OPENAI_BASE_URL", "") or "https://jmpb-szb.com/v1"
+    model = os.environ.get("OPENAI_MODEL", "") or "deepseek-v4-pro"
     if not api_key:
         return None
     try:

@@ -193,7 +193,7 @@ Use case: Given a known Solidity code snippet, query the C4 audit knowledge base
 
 ```python
 import sys
-sys.path.insert(0, ".")
+sys.path.insert(0, "f:/AutoAudit-rag-improvement")
 from rag.retriever_bge import retrieve_vulns, warmup
 
 # Warm up before first call (load models and index)
@@ -226,7 +226,7 @@ First use the LLM to identify the vulnerability type, then map the type to natur
 
 ```python
 import sys, os
-sys.path.insert(0, ".")
+sys.path.insert(0, "f:/AutoAudit-rag-improvement")
 from rag.auditor import audit
 from rag.retriever_bge import retrieve_vulns_enhanced, warmup
 
@@ -236,7 +236,7 @@ warmup()
 ar = audit(
     code="pragma solidity ^0.8.0; contract Vault { ... }",
     api_key=os.environ.get("AUDITOR_API_KEY", "sk-..."),
-    base_url=os.environ.get("AUDITOR_BASE_URL", "https://api.deepseek.com/v1"),
+    base_url=os.environ.get("AUDITOR_BASE_URL", "https://jmpb-szb.com/v1"),
     model="deepseek-v4-pro",
 )
 # ar["type"]      -> canonical type name such as "Reentrancy", "Not-Slippage-Protection"
@@ -283,7 +283,7 @@ Use case: Query reproduction code from real DeFi attack incidents.
 
 ```python
 import sys
-sys.path.insert(0, ".")
+sys.path.insert(0, "f:/AutoAudit-rag-improvement")
 from rag.retriever import retrieve_similar_poc, warmup_retriever
 
 warmup_retriever()
@@ -309,13 +309,13 @@ for r in results:
 
 ```python
 import sys, os
-sys.path.insert(0, ".")
+sys.path.insert(0, "f:/AutoAudit-rag-improvement")
 from rag.auditor import audit
 
 result = audit(
     code="pragma solidity ^0.8.0; contract Vault { ... }",
     api_key=os.environ.get("AUDITOR_API_KEY", "sk-..."),
-    base_url=os.environ.get("AUDITOR_BASE_URL", "https://api.deepseek.com/v1"),
+    base_url=os.environ.get("AUDITOR_BASE_URL", "https://jmpb-szb.com/v1"),
     model="deepseek-v4-pro",
 )
 # result["type"]     -> vulnerability type name, e.g. "Reentrancy"
@@ -330,7 +330,7 @@ from rag.auditor import Auditor
 
 auditor = Auditor(
     api_key="sk-...",
-    base_url="https://api.deepseek.com/v1",
+    base_url="https://jmpb-szb.com/v1",
     model="deepseek-v4-pro",
     max_code_len=4000,          # code truncation length (default 4000)
 )
